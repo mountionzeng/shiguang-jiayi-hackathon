@@ -529,8 +529,15 @@ Page({
   onArticleTouchMove(event: WechatMiniprogram.TouchEvent) {
     const touch=event.touches[0], start=this.articleTouch;
     if (!touch || !start || start.dismissed || Math.hypot(touch.clientX-start.x,touch.clientY-start.y)<8) return;
+    const editor=this.selectComponent('#article-editor') as {data?:{editingBlock?:string;focused?:string};clear?:(options?:{preserveMerge?:boolean})=>void}|undefined;
+    // Keep the system selection menu: a focused paragraph with the keyboard open
+    // must not treat selection-handle jitter as a reading swipe.
+    if (this.data.keyboardHeight && (editor?.data?.editingBlock || editor?.data?.focused)) {
+      start.dismissed=true;
+      return;
+    }
     start.dismissed=true; this.articleCaretEpoch++;
-    this.selectComponent('#article-editor')?.clear({preserveMerge:true});
+    editor?.clear?.({preserveMerge:true});
     if (this.data.keyboardHeight) wx.hideKeyboard();
   },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {

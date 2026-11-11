@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { articleChapter } from '../miniprogram/services/articleModules';
 
 let componentDefinition: any;
@@ -233,4 +234,18 @@ test('deselecting, background tap and chapter switch cancel merge without modify
   assert.deepEqual(context.data.mergeIds,[]);assert.equal(events.filter(e=>e.name==='change').length,0);
   assert.deepEqual(chapter.content.map(b=>b.text),['甲','乙']);
  } finally {(globalThis as any).wx=previous;}
+});
+
+test('a focused paragraph unbinds catchlongpress and keeps a single mounted textarea', () => {
+  const template = readFileSync('miniprogram/components/article-editor/article-editor.wxml', 'utf8');
+  const binding = "catchlongpress=\"{{focused === module.blockId ? '' : 'beginMerge'}}\"";
+  assert.equal((template.match(/catchlongpress=/g) || []).length, 2, 'only the module shell and textarea bind longpress');
+  assert.equal(template.split(binding).length - 1, 2, 'both bindings unbind while the paragraph is focused');
+  assert.doesNotMatch(template, /catchlongpress="beginMerge"/, 'a static longpress handler would swallow the system copy menu even when focused');
+  const textareas = template.split('\n').filter(line => line.includes('<textarea'));
+  assert.equal(textareas.length, 1, 'do not split focused/unfocused textareas with wx:if; remounting steals the native caret');
+  assert.equal(textareas[0].includes(binding), true);
+  assert.match(template, /class="move-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
+  assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
+  assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
 });
