@@ -1,4 +1,5 @@
 const test = require('node:test');
+require('./helpers/computeWalletHarness').installComputeWalletForTests({operationType:'storyAudio'});
 const assert = require('node:assert/strict');
 const core = require('../cloudfunctions/storyAudio/core');
 const {capabilityConfigFromEnv}=require('../cloudfunctions/storyAudio/capabilities');

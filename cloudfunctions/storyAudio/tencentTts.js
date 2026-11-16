@@ -24,29 +24,40 @@ function subtitles(value) {
   return normalized;
 }
 
+function buildTencentTtsInput({text,sessionId,voiceType,fastVoiceType,speed=0}) {
+  if(!clean(text)||Array.from(text).length>150||!clean(sessionId)||!Number.isFinite(speed)||speed<-2||speed>2)fail('INVALID_INPUT','朗读参数无效');
+  const clone=clean(fastVoiceType);
+  if(!clone&&(!Number.isInteger(voiceType)||voiceType<=0))fail('INVALID_INPUT','朗读音色无效');
+  // TextToVoice officially supports 16 kHz/8 kHz. Requesting 24 kHz looks
+  // harmless in mocks but is rejected by the real Tencent endpoint.
+  return {Text:text,SessionId:sessionId,VoiceType:clone?200000000:voiceType,...(clone?{FastVoiceType:clone}:{}),Codec:'wav',SampleRate:16000,Speed:speed,Volume:0,EnableSubtitle:true};
+}
+
+function normalizeTencentTtsResponse(response) {
+  const audioBase64=clean(response?.Audio);
+  if(!audioBase64||!/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64))fail('TTS_PROVIDER_INVALID_RESPONSE','腾讯云没有返回有效音频');
+  return {audioBase64,subtitles:subtitles(response?.Subtitles)};
+}
+
 function createTencentTtsAdapter({client}) {
   if(!client)throw new Error('TENCENT_TTS_CLIENT_REQUIRED');
-  async function synthesize({text,sessionId,voiceType,fastVoiceType,speed=0}) {
-    if(typeof client.TextToVoice!=='function'||!clean(text)||Array.from(text).length>150||!clean(sessionId)||!Number.isFinite(speed)||speed<-2||speed>2)fail('INVALID_INPUT','朗读参数无效');
-    const clone=clean(fastVoiceType);
-    if(!clone&&(!Number.isInteger(voiceType)||voiceType<=0))fail('INVALID_INPUT','朗读音色无效');
-    // TextToVoice officially supports 16 kHz/8 kHz. Requesting 24 kHz looks
-    // harmless in mocks but is rejected by the real Tencent endpoint.
-    const input={Text:text,SessionId:sessionId,VoiceType:clone?200000000:voiceType,...(clone?{FastVoiceType:clone}:{}),Codec:'wav',SampleRate:16000,Speed:speed,Volume:0,EnableSubtitle:true};
-    const response=await require('./computeBilling').billCall({
+  async function synthesize(args) {
+    if(typeof client.TextToVoice!=='function')fail('INVALID_INPUT','朗读参数无效');
+    const input=buildTencentTtsInput(args);
+    const billing=require('./computeBilling');
+    const response=await billing.withStableBillingId(args.sessionId,()=>billing.billCall({
       model:'tencent-tts', url:'https://tts.tencentcloudapi.com',
       body:JSON.stringify({
-        SessionId:sessionId,VoiceType:input.VoiceType,FastVoiceType:input.FastVoiceType||'',
-        chars:Array.from(text).length,
-        textDigest:require('node:crypto').createHash('sha256').update(text).digest('hex'),
-        segmentId:sessionId,
+        SessionId:args.sessionId,VoiceType:input.VoiceType,FastVoiceType:input.FastVoiceType||'',
+        chars:Array.from(args.text).length,
+        textDigest:require('node:crypto').createHash('sha256').update(args.text).digest('hex'),
+        segmentId:args.sessionId,
       }),
       call:() => client.TextToVoice(input),
-    }),audioBase64=clean(response?.Audio);
-    if(!audioBase64||!/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64))fail('TTS_PROVIDER_INVALID_RESPONSE','腾讯云没有返回有效音频');
-    return {audioBase64,subtitles:subtitles(response?.Subtitles)};
+    }));
+    return normalizeTencentTtsResponse(response);
   }
   return {synthesize};
 }
 
-module.exports={createTencentTtsAdapter};
+module.exports={buildTencentTtsInput,createTencentTtsAdapter,normalizeTencentTtsResponse};

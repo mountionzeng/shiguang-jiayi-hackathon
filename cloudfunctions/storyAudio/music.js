@@ -78,8 +78,8 @@ function createMusicService({repo,workerRepo,storage,env=process.env,fetchBytes=
         const body=JSON.stringify({model:MODEL,prompt:'Create instrumental music only, no vocals, no spoken words. Match the mood and setting of this passage: '+operation.snapshot.text,lyrics:'[Intro]\n[Inst]\n[Outro]',stream:false,output_format:'url',audio_setting:{sample_rate:44100,bitrate:128000,format:'mp3'}});
         const billing=require('./computeBilling');
         const context=operation.billingIdentity || billing.contextForOpenid(operation.requesterOpenid, env);
-        if(billing.billingEnabled(env) && !context)throw Object.assign(new Error('配乐计费身份尚未冻结，不能继续生成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
-        const payload=context || billing.billingEnabled(env) ? await billing.billAs({
+        if(!context)throw Object.assign(new Error('配乐计费身份尚未冻结，不能继续生成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
+        const payload=await billing.billAs({
           operationType:'storyAudio', stableId:operation.id,
           context, env,
         }, () => billing.billCall({
@@ -95,16 +95,13 @@ function createMusicService({repo,workerRepo,storage,env=process.env,fetchBytes=
             } catch { throw Object.assign(new Error('配乐结果尚未确认，已保留预占'),{code:'MUSIC_RESULT_UNKNOWN'}); }
             return parsed;
           },
-        })) : await (async () => {
-            const parsed=JSON.parse((await fetchBytes('https://api.302.ai/minimaxi/v1/music_generation',{body,headers:{Authorization:'Bearer '+env.STORY_MUSIC_302_KEY,'Content-Type':'application/json'}})).toString('utf8'));
-            const audioUrl=safeAudioUrl(resultUrl(parsed));
-            mp3Duration(await fetchBytes(audioUrl,{maxBytes:20*1024*1024,timeoutMs:30000}));
-            return parsed;
-          })();
+        }));
         const sourceUrl=safeAudioUrl(resultUrl(payload));
         await workerRepo.updateOperation(operation.id,{status:'submitted'},{status:'storing',sourceUrl,updatedAt:now()});
       } catch (error) {
-        if (error?.definitelyNotSubmitted) {
+        if (error?.code==='COMPUTE_DISABLED' || error?.code==='PRICE_NOT_CONFIGURED') {
+          await workerRepo.updateOperation(operation.id,{status:'submitted'},{status:'queued',error:{code:error.code,message:error.message},updatedAt:now()});
+        } else if (error?.definitelyNotSubmitted) {
           await workerRepo.updateOperation(operation.id,{status:'submitted'},{status:'failed',error:{code:error.code||'MUSIC_NOT_SUBMITTED',message:error.message||'配乐还没有提交'},updatedAt:now()});
         } else {
           await workerRepo.updateOperation(operation.id,{status:'submitted'},{status:'unknown',error:{code:'MUSIC_RESULT_UNKNOWN',message:'配乐结果尚未确认，已保留请求，不会重复扣费'},updatedAt:now()});

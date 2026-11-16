@@ -70,11 +70,26 @@ function requireBillingEnabled(env = activeEnv()) {
   throw billingError("COMPUTE_DISABLED", "算力账本尚未开通，暂不能使用在线模型");
 }
 function walletGuarded(env = activeEnv()) {
-  if (env.SHIGUANG_COMPUTE_WALLET_GUARDED === "true") return true;
-  return Boolean(store.getStore()) && billingEnabled(env);
+  // Model entry points are fail-closed: a disabled switch or missing ledger
+  // must not passthrough to the provider. Non-model list/status handlers do
+  // not go through billAs, billCall, or instrumentFetch.
+  return true;
+}
+let testScopeFallback = null;
+function currentScope() {
+  return store.getStore() || testScopeFallback;
 }
 function activeEnv() {
-  return store.getStore()?.env || process.env;
+  return currentScope()?.env || process.env;
+}
+function enterScopeForTests(seed = {}) {
+  const box = createScope(seed);
+  testScopeFallback = box;
+  store.enterWith(box);
+  return box;
+}
+function clearTestScopeForTests() {
+  testScopeFallback = null;
 }
 function createScope(seed = {}) {
   return {
@@ -92,7 +107,7 @@ function runScope(box, fn) {
   return store.run(box, fn);
 }
 function noteBillingIdentity(identity, db) {
-  const box = store.getStore();
+  const box = currentScope();
   if (!box || !identity) return;
   const openid = String(identity.openid || "");
   const appId = String(identity.appId || box.env?.WECHAT_APP_ID || "");
@@ -102,7 +117,7 @@ function noteBillingIdentity(identity, db) {
   if (db) box.db = db;
 }
 async function withStableBillingId(stableId, fn) {
-  const box = store.getStore();
+  const box = currentScope();
   if (!box) return fn();
   return runScope({ ...box, stableId }, fn);
 }
@@ -112,10 +127,9 @@ function contextForOpenid(openid, env = process.env) {
   return { APPID: appId, OPENID: String(openid) };
 }
 async function billAs(seed, fn) {
-  const parent = store.getStore();
+  const parent = currentScope();
   const env = seed.env || parent?.env || process.env;
-  if (walletGuarded(env) && !billingEnabled(env)) requireBillingEnabled(env);
-  if (!billingEnabled(env)) return fn();
+  requireBillingEnabled(env);
   if (parent && !seed.context) return withStableBillingId(seed.stableId, fn);
   return runScope(createScope({
     operationType: seed.operationType || parent?.operationType || null,
@@ -425,7 +439,7 @@ async function loadHold(scope, operationId) {
   return null;
 }
 function poster(scope) {
-  return scope.post || postCompute;
+  return scope.post || require("./computeGateway").postCompute;
 }
 async function postSettle(scope, operationId, outcome) {
   const result = await poster(scope)(scope.context, "settle", { operationId, outcome });
@@ -530,7 +544,7 @@ async function observeQuery(prepared, payload) {
   if (!prepared || !prepared.record || !["reserved", "settle_pending"].includes(prepared.record.phase)) return;
   const duration = asrDurationMs(payload);
   if (!Number.isSafeInteger(duration) || duration <= 0) return;
-  const env = store.getStore()?.env || process.env;
+  const env = currentScope()?.env || process.env;
   const quote = quoteCall({
     url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
     model: prepared.quote && prepared.quote.model || "volc.seedasr.auc",
@@ -539,16 +553,15 @@ async function observeQuery(prepared, payload) {
   });
   const verified = quote && quote.verifiedMinor && quote.verifiedMinor(null, Date.now(), Date.now(), { durationMs: duration });
   if (!Number.isSafeInteger(verified) || verified < 0) return;
-  await finishHold(store.getStore(), prepared.record, { kind: "succeeded", verifiedCostMinor: verified });
+  await finishHold(currentScope(), prepared.record, { kind: "succeeded", verifiedCostMinor: verified });
 }
 
 function instrumentFetch(fetchImpl) {
   if (fetchImpl && fetchImpl.computeBilled) return fetchImpl;
   async function wrapped(url, options = {}) {
-    if (walletGuarded() && !billingEnabled(activeEnv())) requireBillingEnabled();
-    if (!billingEnabled(activeEnv())) return fetchImpl(url, options);
+    requireBillingEnabled();
     const model = messageShape(options.body)?.model || headerValue(options.headers, "X-Api-Resource-Id") || null;
-    const prepared = await prepareCall(store.getStore(), { url, body: options.body, model, headers: options.headers });
+    const prepared = await prepareCall(currentScope(), { url, body: options.body, model, headers: options.headers });
     if (prepared && prepared.passthrough) return fetchImpl(url, options);
     let response;
     try { response = await fetchImpl(url, options); }
@@ -609,9 +622,8 @@ function instrumentFetch(fetchImpl) {
  * or crashed response. billCall is for SDKs that return the payload directly.
  */
 async function billCall({ model, url, body, call }) {
-  if (walletGuarded() && !billingEnabled(activeEnv())) requireBillingEnabled();
-  if (!billingEnabled(activeEnv())) return call();
-  const prepared = await prepareCall(store.getStore(), { url, body, model });
+  requireBillingEnabled();
+  const prepared = await prepareCall(currentScope(), { url, body, model });
   let value;
   try { value = await call(); }
   catch (error) {
@@ -666,7 +678,7 @@ module.exports = {
   HY_VISION_INPUT_PER_1M_UNITS, HY_VISION_OUTPUT_PER_1M_UNITS, HY_VISION_RESERVE_UNITS,
   KNOWN_MODELS, MEDIA_PRICE_SOURCE, MUSIC_2_5_PER_SONG_UNITS, OPERATION_TYPES, PRICE_VERSION,
   asrDurationMs, canonicalBillingPath, SEEDASR_PER_MINUTE_UNITS, SEEDASR_UNKNOWN_RESERVE_MINUTES, TTS_PREMIUM_PER_100_CHARS_UNITS,
-  billAs, billCall, billingEnabled, contextForOpenid, createScope, instrumentFetch, loadComputeStatement,
+  billAs, billCall, billingEnabled, clearTestScopeForTests, contextForOpenid, createScope, currentScope, enterScopeForTests, instrumentFetch, loadComputeStatement,
   noteBillingIdentity, parseStatement, priceCatalog, quoteCall, requestHashFor, resetBillingStateForTests,
   runScope, tariffMicros, withStableBillingId,
 };

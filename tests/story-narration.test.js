@@ -1,7 +1,8 @@
 const test=require('node:test');
+require('./helpers/computeWalletHarness').installComputeWalletForTests({operationType:'storyAudio'});
 const assert=require('node:assert/strict');
 const {splitNarration}=require('../cloudfunctions/storyAudio/narration');
-const {createTencentTtsAdapter}=require('../cloudfunctions/storyAudio/tencentTts');
+const {buildTencentTtsInput,createTencentTtsAdapter,normalizeTencentTtsResponse}=require('../cloudfunctions/storyAudio/tencentTts');
 const {buildTimeline,createNarrationJobProcessor}=require('../services/story-media-worker/narrationJobs');
 const {createNarrationRunner}=require('../services/story-media-worker/narrationRunner');
 const {createNarrationWorkerRepository}=require('../services/story-media-worker/narrationRepository');
@@ -15,7 +16,8 @@ function wav(durationMs=1000) {
 }
 
 function narrationFixture({text='第一句。第二句。',voice={kind:'official',id:'101001'},provider,storage,publisher}={}) {
-  let operation={id:'family-a_audio-job',familyId:'family-a',status:'queued',generation:1,snapshot:{text,digest:'snapshot-a'},voice};
+  const billingIdentity={APPID:process.env.WECHAT_APP_ID||'wx1234testapp',OPENID:'owner'};
+  let operation={id:'family-a_audio-job',familyId:'family-a',requesterOpenid:'owner',billingIdentity,status:'queued',generation:1,snapshot:{text,digest:'snapshot-a'},voice};
   let segments=[];
   const repo={
     async assertNarrationSource(){},
@@ -93,9 +95,11 @@ test('cloud and standalone narration workers retain identical behavior',()=>{
 
 test('Tencent TTS uses the clone voice contract and returns only normalized media data',async()=>{
   const calls=[];
-  const adapter=createTencentTtsAdapter({client:{async TextToVoice(input){calls.push(input);return {Audio:'YWJj',SessionId:input.SessionId,Subtitles:[{Text:'你好',BeginTime:0,EndTime:500},{Text:'世界',BeginTime:500,EndTime:900}],RequestId:'private'};}}});
-  const result=await adapter.synthesize({text:'你好世界',sessionId:'audio-segment-a',fastVoiceType:'fast-private',speed:0});
-  assert.deepEqual(calls[0],{Text:'你好世界',SessionId:'audio-segment-a',VoiceType:200000000,FastVoiceType:'fast-private',Codec:'wav',SampleRate:16000,Speed:0,Volume:0,EnableSubtitle:true});
+  const input=buildTencentTtsInput({text:'你好世界',sessionId:'audio-segment-a',fastVoiceType:'fast-private',speed:0});
+  assert.deepEqual(input,{Text:'你好世界',SessionId:'audio-segment-a',VoiceType:200000000,FastVoiceType:'fast-private',Codec:'wav',SampleRate:16000,Speed:0,Volume:0,EnableSubtitle:true});
+  const raw=await (async function TextToVoice(payload){calls.push(payload);return {Audio:'YWJj',SessionId:payload.SessionId,Subtitles:[{Text:'你好',BeginTime:0,EndTime:500},{Text:'世界',BeginTime:500,EndTime:900}],RequestId:'private'};})(input);
+  const result=normalizeTencentTtsResponse(raw);
+  assert.deepEqual(calls[0],input);
   assert.deepEqual(result,{audioBase64:'YWJj',subtitles:[{text:'你好',beginMs:0,endMs:500},{text:'世界',beginMs:500,endMs:900}]});
   assert.equal(JSON.stringify(result).includes('private'),false);
 });

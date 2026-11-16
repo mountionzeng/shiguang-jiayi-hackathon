@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+require('./helpers/computeWalletHarness').installComputeWalletForTests({operationType:'chatInterview'});
 
 const biographyCloud = require("../cloudfunctions/generateBiography/index.js");
 const chatInterviewCloud = require("../cloudfunctions/chatInterview/index.js");
@@ -409,8 +410,10 @@ test("the cloud function surfaces non-success model responses", async () => {
   const previousFetch = global.fetch;
   const previousKey = process.env.AI_API_KEY;
   const previousModel = process.env.AI_MODEL;
+  const previousBaseUrl = process.env.AI_BASE_URL;
   process.env.AI_API_KEY = "test-key";
-  process.env.AI_MODEL = "test-model";
+  process.env.AI_MODEL = "deepseek/deepseek-flash";
+  process.env.AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async () => ({ ok: false, status: 429 });
 
   try {
@@ -427,6 +430,8 @@ test("the cloud function surfaces non-success model responses", async () => {
     else process.env.AI_API_KEY = previousKey;
     if (previousModel === undefined) delete process.env.AI_MODEL;
     else process.env.AI_MODEL = previousModel;
+    if (previousBaseUrl === undefined) delete process.env.AI_BASE_URL;
+    else process.env.AI_BASE_URL = previousBaseUrl;
   }
 });
 
@@ -434,8 +439,10 @@ test("the cloud function rejects an empty model chapter", async () => {
   const previousFetch = global.fetch;
   const previousKey = process.env.AI_API_KEY;
   const previousModel = process.env.AI_MODEL;
+  const previousBaseUrl = process.env.AI_BASE_URL;
   process.env.AI_API_KEY = "test-key";
-  process.env.AI_MODEL = "test-model";
+  process.env.AI_MODEL = "deepseek/deepseek-flash";
+  process.env.AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async () => ({
     ok: true,
     json: async () => ({ choices: [{ message: { content: "   " } }] }),
@@ -455,6 +462,8 @@ test("the cloud function rejects an empty model chapter", async () => {
     else process.env.AI_API_KEY = previousKey;
     if (previousModel === undefined) delete process.env.AI_MODEL;
     else process.env.AI_MODEL = previousModel;
+    if (previousBaseUrl === undefined) delete process.env.AI_BASE_URL;
+    else process.env.AI_BASE_URL = previousBaseUrl;
   }
 });
 
@@ -466,8 +475,8 @@ test("the cloud function returns a traceable chapter from the configured model",
   let requestBody;
 
   process.env.AI_API_KEY = "test-key";
-  process.env.AI_MODEL = "test-model";
-  process.env.AI_BASE_URL = "https://model.invalid/v1";
+  process.env.AI_MODEL = "deepseek/deepseek-flash";
+  process.env.AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async (_url, options) => {
     requestBody = JSON.parse(options.body);
     return {
@@ -548,8 +557,8 @@ test("the interview cloud function returns one safe follow-up", async () => {
   const requests = [];
 
   process.env.CHAT_AI_API_KEY = "test-chat-key";
-  process.env.CHAT_AI_MODEL = "smart-chat-model";
-  process.env.CHAT_AI_BASE_URL = "https://chat-model.invalid/v1";
+  process.env.CHAT_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.CHAT_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async (_url, options) => {
     const requestBody = JSON.parse(options.body);
     requests.push(requestBody);
@@ -594,7 +603,7 @@ test("the interview cloud function returns one safe follow-up", async () => {
       "老屋门口等车这幕还挺清楚。现在想起那天，你最深的感觉是什么？",
     );
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].model, "smart-chat-model");
+    assert.equal(requests[0].model, "deepseek/deepseek-flash");
     assert.equal(requests[0].temperature, 0.7);
     assert.match(requests[0].messages[0].content, /小忆/);
     const prompt = requests[0].messages[1].content;
@@ -624,8 +633,8 @@ test("the interview request carries the current-line rule only when a line is ma
   const saved = ["CHAT_AI_API_KEY", "CHAT_AI_MODEL", "CHAT_AI_BASE_URL"].map(key => [key, process.env[key]]);
   const requests = [];
   process.env.CHAT_AI_API_KEY = "test-chat-key";
-  process.env.CHAT_AI_MODEL = "smart-chat-model";
-  process.env.CHAT_AI_BASE_URL = "https://chat-model.invalid/v1";
+  process.env.CHAT_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.CHAT_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async (_url, options) => {
     requests.push(JSON.parse(options.body));
     return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ dimension: "event", text: "这一行你想往哪个方向写？" }) } }] }) };
@@ -688,9 +697,11 @@ test("the interview cloud function retries one empty provider response", async (
   const previousFetch = global.fetch;
   const previousKey = process.env.CHAT_AI_API_KEY;
   const previousModel = process.env.CHAT_AI_MODEL;
+  const previousBaseUrl = process.env.CHAT_AI_BASE_URL;
   let calls = 0;
   process.env.CHAT_AI_API_KEY = "test-chat-key";
-  process.env.CHAT_AI_MODEL = "smart-chat-model";
+  process.env.CHAT_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.CHAT_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async () => {
     calls += 1;
     const content = calls === 1
@@ -713,6 +724,8 @@ test("the interview cloud function retries one empty provider response", async (
     else process.env.CHAT_AI_API_KEY = previousKey;
     if (previousModel === undefined) delete process.env.CHAT_AI_MODEL;
     else process.env.CHAT_AI_MODEL = previousModel;
+    if (previousBaseUrl === undefined) delete process.env.CHAT_AI_BASE_URL;
+    else process.env.CHAT_AI_BASE_URL = previousBaseUrl;
   }
 });
 
@@ -720,8 +733,10 @@ test("interview allows a slow model reply but still aborts at forty seconds", as
   const previousFetch = global.fetch;
   const previousKey = process.env.CHAT_AI_API_KEY;
   const previousModel = process.env.CHAT_AI_MODEL;
+  const previousBaseUrl = process.env.CHAT_AI_BASE_URL;
   process.env.CHAT_AI_API_KEY = "test-chat-key";
-  process.env.CHAT_AI_MODEL = "smart-chat-model";
+  process.env.CHAT_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.CHAT_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   let requestSignal;
   let signalRequestStarted;
   const requestStarted = new Promise(resolve => { signalRequestStarted = resolve; });
@@ -751,6 +766,8 @@ test("interview allows a slow model reply but still aborts at forty seconds", as
     else process.env.CHAT_AI_API_KEY = previousKey;
     if (previousModel === undefined) delete process.env.CHAT_AI_MODEL;
     else process.env.CHAT_AI_MODEL = previousModel;
+    if (previousBaseUrl === undefined) delete process.env.CHAT_AI_BASE_URL;
+    else process.env.CHAT_AI_BASE_URL = previousBaseUrl;
   }
 });
 
@@ -758,9 +775,11 @@ test("the interview cloud function rejects two empty provider responses", async 
   const previousFetch = global.fetch;
   const previousKey = process.env.CHAT_AI_API_KEY;
   const previousModel = process.env.CHAT_AI_MODEL;
+  const previousBaseUrl = process.env.CHAT_AI_BASE_URL;
   let calls = 0;
   process.env.CHAT_AI_API_KEY = "test-chat-key";
-  process.env.CHAT_AI_MODEL = "smart-chat-model";
+  process.env.CHAT_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.CHAT_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async () => {
     calls += 1;
     return { ok: true, json: async () => ({ choices: [{ message: { content: "" } }] }) };
@@ -778,6 +797,8 @@ test("the interview cloud function rejects two empty provider responses", async 
     else process.env.CHAT_AI_API_KEY = previousKey;
     if (previousModel === undefined) delete process.env.CHAT_AI_MODEL;
     else process.env.CHAT_AI_MODEL = previousModel;
+    if (previousBaseUrl === undefined) delete process.env.CHAT_AI_BASE_URL;
+    else process.env.CHAT_AI_BASE_URL = previousBaseUrl;
   }
 });
 
@@ -890,8 +911,8 @@ test("the organize cloud function returns a structured memory card", async () =>
   let requestBody;
 
   process.env.ORGANIZE_AI_API_KEY = "test-organize-key";
-  process.env.ORGANIZE_AI_MODEL = "memory-card-model";
-  process.env.ORGANIZE_AI_BASE_URL = "https://organize-model.invalid/v1";
+  process.env.ORGANIZE_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.ORGANIZE_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async (_url, options) => {
     requestBody = JSON.parse(options.body);
     return {
@@ -957,8 +978,8 @@ test("inline answers use a short-edit brief for both memory types without biogra
     });
   });
   process.env.ORGANIZE_AI_API_KEY = "test-organize-key";
-  process.env.ORGANIZE_AI_MODEL = "memory-card-model";
-  process.env.ORGANIZE_AI_BASE_URL = "https://organize-model.invalid/v1";
+  process.env.ORGANIZE_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.ORGANIZE_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   const answer = "【虚构验收】小林把银杏叶夹进旧书，十分钟后离开。";
   const requests = [];
   global.fetch = async (_url, options) => {
@@ -996,8 +1017,8 @@ test("inline writing keeps the current answer separate from old draft and assist
     });
   });
   process.env.ORGANIZE_AI_API_KEY = "test-organize-key";
-  process.env.ORGANIZE_AI_MODEL = "memory-card-model";
-  process.env.ORGANIZE_AI_BASE_URL = "https://organize-model.invalid/v1";
+  process.env.ORGANIZE_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.ORGANIZE_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   const answer = "两种声音我都记得。那只盆平时就放在花坛旁边。";
   const basis = "【虚构旧稿】我和外婆在院子听雨，我一直记得瓦片上的声音。";
   const assistant = "【助手上下文】雨停后你把水倒进了花坛吗？";
@@ -1053,8 +1074,10 @@ test("the organize cloud function falls back when the provider times out", async
   const previousFetch = global.fetch;
   const previousKey = process.env.ORGANIZE_AI_API_KEY;
   const previousModel = process.env.ORGANIZE_AI_MODEL;
+  const previousBaseUrl = process.env.ORGANIZE_AI_BASE_URL;
   process.env.ORGANIZE_AI_API_KEY = "test-organize-key";
-  process.env.ORGANIZE_AI_MODEL = "memory-card-model";
+  process.env.ORGANIZE_AI_MODEL = "deepseek/deepseek-flash";
+  process.env.ORGANIZE_AI_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
   global.fetch = async () => {
     const error = new Error("request timed out");
     error.name = "AbortError";
@@ -1074,6 +1097,8 @@ test("the organize cloud function falls back when the provider times out", async
     else process.env.ORGANIZE_AI_API_KEY = previousKey;
     if (previousModel === undefined) delete process.env.ORGANIZE_AI_MODEL;
     else process.env.ORGANIZE_AI_MODEL = previousModel;
+    if (previousBaseUrl === undefined) delete process.env.ORGANIZE_AI_BASE_URL;
+    else process.env.ORGANIZE_AI_BASE_URL = previousBaseUrl;
   }
 });
 

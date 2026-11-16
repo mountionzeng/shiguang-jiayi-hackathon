@@ -297,8 +297,11 @@ function buildOutputMessages({
 }
 
 async function requestChatCompletion({ baseUrl, apiKey, model, messages, temperature, signal, fetcher }) {
+  const billing = require("./computeBilling");
+  const scope = billing.currentScope();
+  const prefix = (scope && (scope.stableId || scope.requestId)) || "chat-try";
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await fetcher(`${baseUrl}/chat/completions`, {
+    const response = await billing.withStableBillingId(`${prefix}-try${attempt + 1}`, () => fetcher(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -310,7 +313,7 @@ async function requestChatCompletion({ baseUrl, apiKey, model, messages, tempera
         temperature,
         messages,
       }),
-    });
+    }));
 
     if (!response.ok) {
       throw new Error(`MODEL_REQUEST_FAILED_${response.status}`);

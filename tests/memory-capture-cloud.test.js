@@ -1,4 +1,5 @@
 const test = require('node:test');
+require('./helpers/computeWalletHarness').installComputeWalletForTests({operationType:'organizeMemory'});
 const assert = require('node:assert/strict');
 const guard = require('../cloudfunctions/organizeMemory/aiGuard');
 const {createCaptureHandler,inputOf,handle} = require('../cloudfunctions/organizeMemory/materialCapture');
@@ -194,7 +195,7 @@ test('真实处理协议逐步留下证据，重复完成不再次调用模型',
   const names=['assertServerReady','assertConsentVersion','moderateText','assertIdentityStillActive','reserveAiRequest'];
   const old=Object.fromEntries(names.map(key=>[key,guard[key]]));
   const env={...process.env};names.forEach(key=>{guard[key]=async()=>{};});
-  process.env.ORGANIZE_AI_API_KEY='fixture';process.env.ORGANIZE_AI_MODEL='fixture';process.env.ORGANIZE_AI_BASE_URL='https://tokenhub.tencentmaas.com/v1';process.env.TEXT_COMPUTE_USAGE_ENABLED='false';
+  process.env.ORGANIZE_AI_API_KEY='fixture';process.env.ORGANIZE_AI_MODEL='deepseek/deepseek-flash';process.env.ORGANIZE_AI_BASE_URL='https://tokenhub.tencentmaas.com/v1';process.env.TEXT_COMPUTE_USAGE_ENABLED='false';
   try {
     const f=fixture();let calls=0;
     const handler=createCaptureHandler({...f,fetcher:async()=>{calls++;return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({title:'纸船',body:'纸船来到灯塔边。'})}}]})};}});
@@ -207,7 +208,7 @@ test('真实处理协议逐步留下证据，重复完成不再次调用模型',
 test('未知供应商失败只保留一次调用，读取和重试不会再付费',async()=>{
   const names=['assertServerReady','assertConsentVersion','moderateText','assertIdentityStillActive','reserveAiRequest'];const old=Object.fromEntries(names.map(key=>[key,guard[key]]));
   const env={...process.env};names.forEach(key=>{guard[key]=async()=>{};});
-  process.env.ORGANIZE_AI_API_KEY='fixture';process.env.ORGANIZE_AI_MODEL='fixture';process.env.ORGANIZE_AI_BASE_URL='https://tokenhub.tencentmaas.com/v1';process.env.TEXT_COMPUTE_USAGE_ENABLED='false';
+  process.env.ORGANIZE_AI_API_KEY='fixture';process.env.ORGANIZE_AI_MODEL='deepseek/deepseek-flash';process.env.ORGANIZE_AI_BASE_URL='https://tokenhub.tencentmaas.com/v1';process.env.TEXT_COMPUTE_USAGE_ENABLED='false';
   try{const f=fixture();let calls=0;const handler=createCaptureHandler({...f,fetcher:async()=>{calls++;throw new Error('connection lost');}});await handler.receive(request());assert.equal((await handler.processNext(request())).status,'uncertain');await handler.processNext(request());assert.equal(calls,1);assert.equal((await handler.saveOriginal(request())).status,'saved');}finally{Object.assign(guard,old);for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}
 });
 
@@ -216,8 +217,10 @@ test('录音服务拒绝授权时显示明确原因，原件可保存且不重�
   const names=['assertServerReady','assertConsentVersion','moderateText','assertIdentityStillActive','reserveAiRequest'];
   const old=Object.fromEntries(names.map(key=>[key,guard[key]]));
   const oldKey=process.env.DOUBAO_SPEECH_API_KEY;
+  const oldResource=process.env.DOUBAO_SPEECH_RESOURCE_ID;
   names.forEach(key=>{guard[key]=async()=>{};});
   process.env.DOUBAO_SPEECH_API_KEY='fixture';
+  process.env.DOUBAO_SPEECH_RESOURCE_ID='volc.seedasr.auc';
   try {
     const f=fixture();let calls=0;
     const handler=createCaptureHandler({...f,fetcher:async()=>{calls++;return {ok:false,status:403};}});
@@ -233,6 +236,7 @@ test('录音服务拒绝授权时显示明确原因，原件可保存且不重�
   } finally {
     Object.assign(guard,old);
     if(oldKey===undefined)delete process.env.DOUBAO_SPEECH_API_KEY;else process.env.DOUBAO_SPEECH_API_KEY=oldKey;
+    if(oldResource===undefined)delete process.env.DOUBAO_SPEECH_RESOURCE_ID;else process.env.DOUBAO_SPEECH_RESOURCE_ID=oldResource;
   }
 });
 
@@ -316,7 +320,7 @@ async function withReadingFixture(run) {
   const names=['assertServerReady','assertConsentVersion','moderateText','assertIdentityStillActive','reserveAiRequest'];
   const old=Object.fromEntries(names.map(key=>[key,guard[key]])),env={...process.env};
   names.forEach(key=>{guard[key]=async()=>{};});
-  Object.assign(process.env,{ORGANIZE_AI_API_KEY:'fixture',ORGANIZE_AI_MODEL:'fixture',ORGANIZE_AI_BASE_URL:'https://tokenhub.tencentmaas.com/v1',TEXT_COMPUTE_USAGE_ENABLED:'false'});
+  Object.assign(process.env,{ORGANIZE_AI_API_KEY:'fixture',ORGANIZE_AI_MODEL:'deepseek/deepseek-flash',ORGANIZE_AI_BASE_URL:'https://tokenhub.tencentmaas.com/v1',TEXT_COMPUTE_USAGE_ENABLED:'false'});
   try { await run(fixture()); }
   finally {Object.assign(guard,old);for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}
 }
@@ -356,7 +360,11 @@ test('读取失败须明确重试，并发和重开不重复调用；用户删�
   const handler=createCaptureHandler({...f,fetcher:async()=>{calls++;await new Promise(resolve=>{release=resolve;});throw new Error('network interrupted');}});
   await handler.receive(input);const saved=await handler.saveOriginal(input);
   const first=handler.readMaterials({...input,photoConsent:true});
-  while(!release)await new Promise(resolve=>setImmediate(resolve));
+  let spins=0;
+  while(!release){
+    if(++spins>100000)throw new Error('fetcher was never entered');
+    await new Promise(resolve=>setImmediate(resolve));
+  }
   const duplicate=await handler.readMaterials({...input,photoConsent:true});
   assert.equal(duplicate.analysis.status,'processing');assert.equal(calls,1);
   release();const failed=await first;assert.equal(failed.analysis.status,'uncertain');

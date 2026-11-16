@@ -161,20 +161,22 @@ function createNarrationJobProcessor({repo,provider,storage,publisher,inspectWav
       const billing=require('./computeBilling');
       const env=operation.billingEnv || process.env;
       const context=operation.billingIdentity || billing.contextForOpenid(operation.requesterOpenid, env);
-      if(billing.billingEnabled(env) && !context){
+      if(!context){
         const missing=Object.assign(new Error('朗读计费身份尚未冻结，不能继续合成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
         throw missing;
       }
-      const synthesize=() => provider.synthesize({text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0)});
-      const result=context || billing.billingEnabled(env)
-        ? await billing.billAs({ operationType:'storyAudio', stableId:segment.sessionId, context, env }, synthesize)
-        : await synthesize();
+      const result=await billing.billAs({ operationType:'storyAudio', stableId:segment.sessionId, context, env },
+        () => provider.synthesize({text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0)}));
       const artifact=await persistArtifact({operation,segment,storage,inspectWav,result});
       const accepted=await finishSegment(operation,submitting,artifact);
       return accepted?{...segment,status:'ready',...artifact}:{status:'stale'};
     }catch(error){
       // Keep diagnostics actionable without logging story text, audio or credentials.
       console.error('story audio segment failed',{code:error?.code||error?.name||'TTS_ERROR',requestId:error?.requestId||'',validation:error?.code?.startsWith('TTS_')?error.message:''});
+      if(error?.code==='COMPUTE_DISABLED' || error?.code==='PRICE_NOT_CONFIGURED'){
+        await repo.updateNarrationSegment(operation.id,segment.index,{status:'submitting',parentGeneration:operation.generation},{status:'queued',updatedAt:now()});
+        return {status:'queued',error:{code:error.code,message:error.message}};
+      }
       const definitelyNotSubmitted=error?.definitelyNotSubmitted===true;
       const status=definitelyNotSubmitted?'failed':'unknown';
       const detail=definitelyNotSubmitted?rejectionError(error):UNKNOWN_ERROR;

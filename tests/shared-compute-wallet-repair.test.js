@@ -459,31 +459,65 @@ test("配乐返回无效音频不得记为成功结算，且不在未确认时�
   assert.ok(["unknown", "failed"].includes(processed.status));
 });
 
-test("关闭开关或账本配置缺失时零供应商调用，并给出清晰错误", async () => {
-  for (const env of [{ SHIGUANG_COMPUTE_WALLET_GUARDED: "true" }, { SHIGUANG_COMPUTE_ENABLED: "false", SHIGUANG_COMPUTE_WALLET_GUARDED: "true" }]) {
+const MODEL_ENTRIES = [
+  { operationType: "chatInterview", url: DEEPSEEK, model: billing.DEEPSEEK_MODEL, body: JSON.stringify({ model: billing.DEEPSEEK_MODEL, max_tokens: 8, messages: [{ role: "user", content: "x" }] }) },
+  { operationType: "organizeMemory", url: DEEPSEEK, model: billing.DEEPSEEK_MODEL, body: JSON.stringify({ model: billing.DEEPSEEK_MODEL, max_tokens: 8, messages: [{ role: "user", content: "x" }] }) },
+  { operationType: "generateBiography", url: DEEPSEEK, model: billing.DEEPSEEK_MODEL, body: JSON.stringify({ model: billing.DEEPSEEK_MODEL, max_tokens: 8, messages: [{ role: "user", content: "x" }] }) },
+  { operationType: "personalMemory", url: DEEPSEEK, model: billing.DEEPSEEK_MODEL, body: JSON.stringify({ model: billing.DEEPSEEK_MODEL, max_tokens: 8, messages: [{ role: "user", content: "x" }] }) },
+  { operationType: "storyImages", url: "https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/v3-generation", model: "hy-image-v3", body: JSON.stringify({ model: "hy-image-v3", prompt: "灯" }) },
+  { operationType: "storyImages", url: "https://tokenhub.tencentmaas.com/v1/chat/completions", model: "hy-vision-2.0-instruct", body: JSON.stringify({ model: "hy-vision-2.0-instruct", messages: [{ content: "x" }] }) },
+  { operationType: "storyAudio", url: "https://api.302.ai/minimaxi/v1/music_generation", model: "music-2.5", body: JSON.stringify({ model: "music-2.5" }) },
+  { operationType: "organizeMemory", url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", model: "volc.seedasr.auc", body: JSON.stringify({ durationMs: 60_000 }), headers: { "X-Api-Resource-Id": "volc.seedasr.auc" } },
+  { operationType: "storyAudio", url: "https://tts.tencentcloudapi.com", model: "tencent-tts", body: JSON.stringify({ chars: 100, VoiceType: 101001, textDigest: "abc" }), via: "billCall" },
+];
+
+test("关闭开关时所有计费模型入口零供应商调用，不依赖额外守卫变量", async () => {
+  const previous = process.env.SHIGUANG_COMPUTE_ENABLED;
+  delete process.env.SHIGUANG_COMPUTE_ENABLED;
+  delete process.env.SHIGUANG_COMPUTE_WALLET_GUARDED;
+  try {
+    for (const item of MODEL_ENTRIES) {
+      let calls = 0;
+      const fetcher = billing.instrumentFetch(async () => { calls += 1; return jsonResponse(usagePayload()); });
+      const ledger = bridge();
+      await assert.rejects(
+        () => billing.runScope(
+          boxFor(billing, ledger.post, new Map(), { operationType: item.operationType, requestId: `off-${item.operationType}`, env: { WECHAT_APP_ID: "wx1234" } }),
+          () => item.via === "billCall"
+            ? billing.billCall({ model: item.model, url: item.url, body: item.body, call: async () => { calls += 1; return {}; } })
+            : fetcher(item.url, { method: "POST", body: item.body, headers: item.headers }),
+        ),
+        /算力账本尚未开通|暂不能使用在线模型/,
+      );
+      assert.equal(calls, 0, item.operationType + " " + item.model);
+      assert.equal(ledger.posts.length, 0, item.operationType);
+    }
+    await assert.rejects(
+      () => billing.billCall({ model: "music-2.5", url: "https://api.302.ai/minimaxi/v1/music_generation", body: "{}", call: async () => ({ ok: true }) }),
+      /算力账本尚未开通|暂不能使用在线模型/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.SHIGUANG_COMPUTE_ENABLED;
+    else process.env.SHIGUANG_COMPUTE_ENABLED = previous;
+  }
+});
+
+test("账本配置缺失且开关已开时所有计费模型入口零供应商调用", async () => {
+  for (const item of MODEL_ENTRIES) {
     let calls = 0;
     const fetcher = billing.instrumentFetch(async () => { calls += 1; return jsonResponse(usagePayload()); });
-    const holdStore = new Map();
-    const ledger = bridge();
+    const broken = { async post() { throw new Error("COMPUTE_NOT_CONFIGURED"); } };
     await assert.rejects(
       () => billing.runScope(
-        boxFor(billing, ledger.post, holdStore, { env: { WECHAT_APP_ID: "wx1234", ...env } }),
-        () => fetcher(DEEPSEEK, { method: "POST", body: JSON.stringify({ model: billing.DEEPSEEK_MODEL, max_tokens: 8, messages: [{ role: "user", content: "x" }] }) }),
+        boxFor(billing, broken.post, new Map(), { operationType: item.operationType, requestId: `cfg-${item.model}`, env: enabledEnv() }),
+        () => item.via === "billCall"
+          ? billing.billCall({ model: item.model, url: item.url, body: item.body, call: async () => { calls += 1; return {}; } })
+          : fetcher(item.url, { method: "POST", body: item.body, headers: item.headers }),
       ),
-      /算力账本尚未开通|计费暂未配置|暂不能使用在线模型|算力暂不可用/,
+      /算力暂不可用|尚未开通|配置/,
     );
-    assert.equal(calls, 0);
+    assert.equal(calls, 0, item.model);
   }
-  let calls = 0;
-  const fetcher = billing.instrumentFetch(async () => { calls += 1; return jsonResponse(usagePayload()); });
-  const broken = {
-    async post() { throw new Error("COMPUTE_NOT_CONFIGURED"); },
-  };
-  await assert.rejects(
-    () => billing.runScope(boxFor(billing, broken.post, new Map()), () => fetcher(DEEPSEEK, { method: "POST", body: JSON.stringify({ model: billing.DEEPSEEK_MODEL, max_tokens: 8, messages: [{ role: "user", content: "x" }] }) })),
-    /算力暂不可用|尚未开通|配置/,
-  );
-  assert.equal(calls, 0);
 });
 
 test("低余额时每一类模型都在供应商前被阻断", async () => {
@@ -586,4 +620,87 @@ test("旧配图任务缺少冻结主体时隔离，不开图也不错扣", async
   assert.equal(jobs.get(jobId).status, "failed");
   assert.equal(jobs.get(jobId).errorCode, "BILLING_IDENTITY_REQUIRED");
   assert.equal(ledger.posts.length, 0);
+});
+
+test("ASR 查询在供应商未给出可信时长前不结算，随后按可信时长只结算一次，并忽略无关字段", async () => {
+  const ledger = bridge();
+  const holdStore = new Map();
+  const postsAt = () => ledger.posts.filter((item) => item.action === "settle");
+  let queries = 0;
+  const fetcher = organizeBilling.instrumentFetch(async (url) => {
+    if (String(url).endsWith("/submit")) return jsonResponse({}, { "X-Api-Status-Code": "20000000" });
+    queries += 1;
+    if (queries < 2) return jsonResponse({ result: { text: "", forgedDurationMs: 999999 }, durationHint: 999999 }, { "X-Api-Status-Code": "20000001" });
+    return jsonResponse({ result: { text: "纸船。", additions: { duration: "2500" } } }, { "X-Api-Status-Code": "20000000" });
+  });
+  await organizeBilling.runScope(
+    boxFor(organizeBilling, ledger.post, holdStore, { operationType: "organizeMemory", requestId: "asr-partial-1", context: CONTEXT }),
+    async () => {
+      const submit = await fetcher("https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", { method: "POST", headers: { "X-Api-Resource-Id": "volc.seedasr.auc" }, body: "{}" });
+      await submit.json();
+      const first = await fetcher("https://openspeech.bytedance.com/api/v3/auc/bigmodel/query", { method: "POST", headers: { "X-Api-Resource-Id": "volc.seedasr.auc" }, body: "{}" });
+      await first.json();
+      assert.equal(postsAt().length, 0);
+      const second = await fetcher("https://openspeech.bytedance.com/api/v3/auc/bigmodel/query", { method: "POST", headers: { "X-Api-Resource-Id": "volc.seedasr.auc" }, body: "{}" });
+      await second.json();
+    },
+  );
+  const settles = postsAt();
+  assert.equal(ledger.posts.filter((item) => item.action === "reserve").length, 1);
+  assert.equal(settles.length, 1);
+  assert.equal(settles[0].fields.outcome.kind, "succeeded");
+  assert.equal(settles[0].fields.outcome.verifiedCostMinor, billing.quoteCall({
+    url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+    model: "volc.seedasr.auc",
+    body: JSON.stringify({ durationMs: 2500 }),
+    env: {},
+  }).verifiedMinor());
+});
+
+test("开关关闭时配图 list/status 仍可用且不会调用出图供应商", async () => {
+  const previous = process.env.SHIGUANG_COMPUTE_ENABLED;
+  delete process.env.SHIGUANG_COMPUTE_ENABLED;
+  const openid = "trusted_openid";
+  const familyId = `family_${openid}`;
+  const requestId = "req-status-off-1";
+  const jobId = `${familyId}_${requestId}`;
+  const jobs = new Map();
+  jobs.set(jobId, {
+    _id: jobId, familyId, requesterOpenId: openid, requestId, memberId: "owner", storyId: "story-a",
+    chapterId: "chapter-a", purpose: "illustration", provider: "tokenhub", model: "hy-image-v3",
+    prompt: "旧巷里的灯。", width: 1024, height: 1024, seed: 1, status: "queued",
+    source: { textHash: "abc" }, billingIdentity: { APPID: "wx1234", OPENID: openid },
+  });
+  let providerCalls = 0;
+  const handlers = createStoryImageHandlers({
+    repo: {
+      async getJob(id) { return jobs.get(id) && structuredClone(jobs.get(id)); },
+      async updateJob(id, patch) { jobs.set(id, { ...jobs.get(id), ...structuredClone(patch) }); },
+      async claimJob(id, fromStatuses, patch) {
+        const current = jobs.get(id);
+        if (!current || !fromStatuses.includes(current.status)) return false;
+        jobs.set(id, { ...current, ...structuredClone(patch) });
+        return true;
+      },
+      async assertStoryImageSource() {},
+      async isActiveStory() { return true; },
+      async listStoryImages() { return []; },
+      async listRecentStoryJobs() { return [...jobs.values()]; },
+    },
+    provider: { name: "tokenhub", model: "hy-image-v3", async generate() { providerCalls += 1; return { resultUrl: "https://tokenhub.example/image.png" }; } },
+    storage: { async write() { return { fileID: "cloud://img" }; }, async tempUrls() { return {}; } },
+    now: () => 1_000,
+    log: { error() {}, info() {} },
+  });
+  try {
+    const listed = await handlers.list({ openid }, { familyId, storyId: "story-a" });
+    assert.ok(listed.pending.length >= 1);
+    const viewed = await handlers.status({ openid }, { familyId, storyId: "story-a", jobId });
+    assert.equal(providerCalls, 0);
+    assert.equal(jobs.get(jobId).status, "queued");
+    assert.equal(viewed.job.status, "queued");
+  } finally {
+    if (previous === undefined) delete process.env.SHIGUANG_COMPUTE_ENABLED;
+    else process.env.SHIGUANG_COMPUTE_ENABLED = previous;
+  }
 });

@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const {installComputeWalletForTests, withUniqueBillingId}=require('./helpers/computeWalletHarness');
+installComputeWalletForTests({operationType:'storyImages'});
 
 const core = require("../cloudfunctions/storyImages/core.js");
 const tokenhub = require("../cloudfunctions/storyImages/tokenhub.js");
@@ -302,7 +304,7 @@ test("TokenHub 出图：拒绝的请求带着 HTTP 状态码抛出，成功却�
   const refused = tokenhub.createTokenHubImageClient({ apiKey: "k", fetchImpl: async () => jsonResponse(422, {}) });
   await assert.rejects(refused.generate({ prompt: "p", width: 1024, height: 768 }), error => error.httpStatus === 422);
   const empty = tokenhub.createTokenHubImageClient({ apiKey: "k", fetchImpl: async () => jsonResponse(200, { data: [] }) });
-  await assert.rejects(empty.generate({ prompt: "p", width: 1024, height: 768 }), error => error.httpStatus === undefined && error.message === "TOKENHUB_NO_IMAGE");
+  await assert.rejects(withUniqueBillingId(() => empty.generate({ prompt: "p", width: 1024, height: 768 })), error => error.httpStatus === undefined && error.message === "TOKENHUB_NO_IMAGE");
   const tooBig = tokenhub.createTokenHubImageClient({ apiKey: "k", fetchImpl: async () => { throw new Error("should not call"); } });
   await assert.rejects(tooBig.generate({ prompt: "p", width: 2048, height: 1024 }), error => error.httpStatus === 400);
   await assert.rejects(tooBig.generate({ prompt: "p", width: 1024, height: 768, seed: 0 }), error => error.httpStatus === 400);
@@ -402,6 +404,23 @@ test("章节正文取这个档案最新保存的版本，只读文字，不读�
   );
   const personal = [{ familyId: FAMILY, memberId: "owner", draftType: "personal", draft: { chapters: [CHAPTER] } }];
   assert.equal(core.latestDraftForMember(personal, "owner").chapters[0].id, "chapter-1");
+});
+
+test("出图提交忽略客户端传入的结算身份，只冻结云上下文主体", async () => {
+  const h = harness();
+  const storyId = "story-book-a";
+  h.repo.setDrafts([{
+    familyId: FAMILY, storyId, draftType: "story-revision",
+    revision: { id: "revision-story-a", storyId, savedAt: "2026-09-17T00:00:00Z", draft: { chapters: [CHAPTER] } },
+  }]);
+  const event = {
+    familyId: FAMILY, storyId, chapterId: CHAPTER.id, requestId: "req-story-id-00000001", purpose: "illustration",
+    billingIdentity: { APPID: "wxFORGEDAPP", OPENID: "victim_openid" },
+    subject: "victim_openid",
+  };
+  const { job } = await h.handlers.submit({ openid: OWNER_OPENID, appId: "wx1234abcd" }, event);
+  assert.equal(job.billingIdentity, undefined);
+  assert.deepEqual(h.repo.jobs.get(`${FAMILY}_${event.requestId}`).billingIdentity, { APPID: "wx1234abcd", OPENID: OWNER_OPENID });
 });
 
 test("故事配图只读指定 storyId 的最新版本", async () => {
@@ -913,14 +932,14 @@ test("读章节画面的系统提示把正文当资料、禁止补造事实，�
   await assert.rejects(notConfigured({ title: "", text: "x" }), error => error.code === "AI_NOT_CONFIGURED");
   let body;
   const extract = scene.createSceneExtractor({
-    apiKey: "k", model: "m", baseUrl: "https://ai.example/v1/",
+    apiKey: "k", model: "hy-vision-2.0-instruct", baseUrl: "https://tokenhub.tencentmaas.com/v1/",
     fetchImpl: async (url, init) => {
       body = { url, payload: JSON.parse(init.body) };
       return { ok: true, json: async () => ({ choices: [{ message: { content: '{"scene":"院子","objects":[],"light":"","mood":"","eraHint":"","figures":[]}' } }] }) };
     },
   });
   assert.equal((await extract({ title: "老院子", text: "奶奶晒被子" })).scene, "院子");
-  assert.equal(body.url, "https://ai.example/v1/chat/completions");
+  assert.equal(body.url, "https://tokenhub.tencentmaas.com/v1/chat/completions");
   assert.match(body.payload.messages[1].content, /章名：老院子/);
   const messages = scene.buildSceneMessages({ title: "车站", text: "她在等车", characterContext: "《小时候》：她是个女孩。" });
   assert.match(messages[1].content, /当前章节正文：[\s\S]*她在等车/);
@@ -976,9 +995,11 @@ test("质检走 TokenHub 的看图模型；没配置、超时或出错时都记�
   assert.deepEqual(sent.body.messages[0].content[1], { type: "image_url", image_url: { url: "https://x/1.png" } });
 
   const timeout = quality.createQualityChecker({ apiKey: "k", fetchImpl: async () => { const error = new Error("aborted"); error.name = "AbortError"; throw error; } });
-  assert.equal((await timeout.check("https://x/1.png")).qualityError, "VISION_TIMEOUT");
+  const timed = await withUniqueBillingId(() => timeout.check("https://x/1.png"));
+  assert.equal(timed.quality, "unchecked");
+  assert.equal(timed.qualityError, "VISION_BILLING_UNKNOWN");
   const broken = quality.createQualityChecker({ apiKey: "k", fetchImpl: async () => ({ ok: false, status: 429 }) });
-  assert.deepEqual(await broken.check("https://x/1.png"), { quality: "unchecked", qualityIssues: [], qualityNote: "", qualityError: "VISION_HTTP_429" });
+  assert.deepEqual(await withUniqueBillingId(() => broken.check("https://x/1.png")), { quality: "unchecked", qualityIssues: [], qualityNote: "", qualityError: "VISION_HTTP_429" });
 });
 
 // ---------- 流程 ----------
@@ -1400,6 +1421,7 @@ test("定时兜底：卡住的准备算没画成、没人查的排队去画、�
   const job = (id, status, extra = {}) => h.repo.createJob(`${FAMILY}_req-sweep-${id}`, {
     familyId: FAMILY, memberId: "owner", requestId: `req-sweep-${id}`, chapterId: "chapter-1", purpose: "illustration",
     status, prompt: "画面", width: 1024, height: 768, requesterOpenId: OWNER_OPENID,
+    billingIdentity: { APPID: process.env.WECHAT_APP_ID || "wx1234testapp", OPENID: OWNER_OPENID },
     createdAtMs: T0 - 5 * 60_000, updatedAtMs: T0 - 5 * 60_000, ...extra,
   });
   await job("submitted", "submitted");
@@ -1869,9 +1891,13 @@ test("看图调用：被拒、超时、连不上都返回错误码，不抛异�
   const refused = createVisionClient({ apiKey: "k", fetchImpl: async () => jsonResponse(422, {}) });
   assert.deepEqual(await refused.ask({ text: "t", images: [] }), { ok: false, errorCode: "VISION_HTTP_422", httpStatus: 422 });
   const timedOut = createVisionClient({ apiKey: "k", fetchImpl: async () => { const error = new Error("aborted"); error.name = "AbortError"; throw error; } });
-  assert.deepEqual(await timedOut.ask({ text: "t", images: [] }), { ok: false, errorCode: "VISION_TIMEOUT" });
+  const timed = await withUniqueBillingId(() => timedOut.ask({ text: "t", images: [] }));
+  assert.equal(timed.ok, false);
+  assert.equal(timed.errorCode, "VISION_BILLING_UNKNOWN");
   const offline = createVisionClient({ apiKey: "k", fetchImpl: async () => { throw new Error("ECONNRESET"); } });
-  assert.deepEqual(await offline.ask({ text: "t", images: [] }), { ok: false, errorCode: "VISION_REQUEST_FAILED" });
+  const disconnected = await withUniqueBillingId(() => offline.ask({ text: "t", images: [] }));
+  assert.equal(disconnected.ok, false);
+  assert.equal(disconnected.errorCode, "VISION_BILLING_UNKNOWN");
 });
 
 // ---------- 看图写一句话 ----------
@@ -2017,14 +2043,14 @@ test("全书封面复用出图状态机，带末章上下文且同请求重试�
 test('同一次提炼接收全文美术素材、当前用途及用户要求，配方字段有界且兼容旧模型响应', async () => {
   const art = { medium: '木刻版画', marks: '粗细刀痕', palette: ['靛蓝', '米白'], composition: '俯视桌面，主体在下部', light: '窗边侧光' };
   let calls = 0, sent;
-  const extract = scene.createSceneExtractor({ apiKey: 'test', model: 'existing-text-model', baseUrl: 'https://existing.example/v1', fetchImpl: async (url, init) => {
+  const extract = scene.createSceneExtractor({ apiKey: 'test', model: 'hy-vision-2.0-instruct', baseUrl: 'https://tokenhub.tencentmaas.com/v1', fetchImpl: async (url, init) => {
     calls++; sent = JSON.parse(init.body);
-    assert.equal(url, 'https://existing.example/v1/chat/completions');
+    assert.equal(url, 'https://tokenhub.tencentmaas.com/v1/chat/completions');
     return jsonResponse(200, { choices: [{ message: { content: JSON.stringify({ scene: '桌上的书', art, backdropTrace: '旧书平放在木桌上' }) } }] });
   } });
   const result = await extract({ title: '读书', text: '书平放在桌上。', artText: '已保存的全书素材', artDirection: '木刻版画', purpose: 'backdrop', referenceArt: { medium: '木刻', palette: ['靛蓝'] } });
   assert.equal(calls, 1);
-  assert.equal(sent.model, 'existing-text-model');
+  assert.equal(sent.model, 'hy-vision-2.0-instruct');
   assert.match(sent.messages[1].content, /本次用途：backdrop/);
   assert.match(sent.messages[1].content, /已保存的全书素材/);
   assert.match(sent.messages[1].content, /用户美术要求："木刻版画"/);

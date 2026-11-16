@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const { after, before, test } = require("node:test");
 
+const wallet = require('./helpers/computeWalletHarness').installComputeWalletForTests({ operationType: 'chatInterview' });
+
 const clients = [
   require("../cloudfunctions/chatInterview/httpFetch.js"),
   require("../cloudfunctions/generateBiography/httpFetch.js"),
@@ -73,7 +75,8 @@ test("all three text AI entry points work without global fetch", async () => {
   };
   globalThis.fetch = undefined;
   process.env.AI_API_KEY = "test-key";
-  process.env.AI_MODEL = "test-model";
+  // Use a known priced fixture model; only the transport is local, never the provider.
+  process.env.AI_MODEL = "hy-vision-2.0-instruct";
   process.env.AI_BASE_URL = baseUrl;
   try {
     const interview = await chatInterview.main({ answer: "我记得一次散步。" }, { skipGuard: true });
@@ -86,6 +89,9 @@ test("all three text AI entry points work without global fetch", async () => {
 
     const organized = await organizeMemory.main({ transcript: ["我和家人在傍晚散步。"] }, { skipGuard: true });
     assert.equal(organized.title, "一次散步");
+    assert.equal(wallet.posts.filter(p => p.action === "reserve").length, 3);
+    assert.equal(wallet.posts.filter(p => p.action === "settle").length, 3);
+    assert.ok(wallet.posts.every(p => p.context.OPENID === "test_openid"));
   } finally {
     globalThis.fetch = previousFetch;
     for (const [name, value] of Object.entries(previousEnv)) {

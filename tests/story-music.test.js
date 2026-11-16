@@ -1,7 +1,9 @@
-const test=require('node:test');const assert=require('node:assert/strict');
+const test=require('node:test');
+require('./helpers/computeWalletHarness').installComputeWalletForTests({operationType:'storyAudio'});
+const assert=require('node:assert/strict');
 const {createMusicService,safeAudioUrl,mp3Duration}=require('../cloudfunctions/storyAudio/music');
 const {validateAudioModules,approveAudioModules}=require('../cloudfunctions/storyBooks/articleAudio');
-const blockId='block-'+'a'.repeat(64),ctx={familyId:'family-test',openid:'owner'};
+const blockId='block-'+'a'.repeat(64),ctx={familyId:'family-test',openid:'owner',appId:process.env.WECHAT_APP_ID||'wx1234testapp'};
 const input={requestId:'audio-test123',storyId:'story-test',revisionId:'revision-test',chapterId:'chapter-test',blockId};
 function setup(){
  const records=new Map();let calls=0,failStore=false;
@@ -9,7 +11,7 @@ function setup(){
  const revision={id:input.revisionId,storyId:input.storyId,draft:{title:'Title',chapters:[{id:input.chapterId,title:'Chapter',content:[{blockId,text:'Quiet rainy street'},{blockId:'block-'+'b'.repeat(64),text:'Other text'}]}]}};
  const repo={getOperation:async id=>records.get(id),getStory:async()=>({id:input.storyId,currentRevisionId:input.revisionId}),getRevision:async()=>revision,createOperation:async(id,op)=>{if(records.has(id))return false;records.set(id,structuredClone(op));return true;}};
  const workerRepo={assertNarrationSource:async()=>{},updateOperation:async(id,expected,patch)=>{const current=records.get(id);if(Object.entries(expected).some(([k,v])=>current[k]!==v))return false;records.set(id,{...current,...patch});return true;}};
- const service=createMusicService({repo,workerRepo,env:{STORY_MUSIC_ENABLED:'true',STORY_MUSIC_302_KEY:'test'},storage:{write:async()=>{if(failStore)throw Error('disk');return {fileID:'cloud://env/music.mp3'};}},fetchBytes:async(url,options)=>{
+ const service=createMusicService({repo,workerRepo,env:{STORY_MUSIC_ENABLED:'true',STORY_MUSIC_302_KEY:'test',SHIGUANG_COMPUTE_ENABLED:'true',WECHAT_APP_ID:process.env.WECHAT_APP_ID||'wx1234testapp'},storage:{write:async()=>{if(failStore)throw Error('disk');return {fileID:'cloud://env/music.mp3'};}},fetchBytes:async(url,options)=>{
   if(options.body){calls++;const body=JSON.parse(options.body);assert.ok(body.prompt.includes('Quiet rainy street'));assert.ok(!body.prompt.includes('Other text'));assert.equal(body.lyrics,'[Intro]\n[Inst]\n[Outro]');assert.equal(body.aigc_watermark,undefined);return Buffer.from(JSON.stringify({data:{audio_url:'https://file.302.ai/music.mp3'}}));}
   return bytes;
  }});

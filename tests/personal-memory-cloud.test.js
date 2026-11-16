@@ -1,4 +1,5 @@
 const test=require('node:test');
+require('./helpers/computeWalletHarness').installComputeWalletForTests({operationType:'chatInterview'});
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {accountDocumentIdFor}=require('../cloudfunctions/personalMemory/aiGuard');
@@ -26,7 +27,7 @@ function fixture() {
   return {records,db,cloud,extract,as(name){openid=name+'-openid';},async learn(){await memoryCloud.main({action:'configure',enabled:true,consentVersion:1},{cloud,extract});await memoryCloud.main({action:'extract',memoryId:'m1'},{cloud,extract});}};
 }
 function env(context) {
-  const values={WECHAT_APP_ID:'wxmemorytest',AI_SERVER_RELEASE_READY:'true',PERSONAL_MEMORY_ENABLED:'true',CHAT_AI_BASE_URL:'https://tokenhub.tencentmaas.com/v1',CHAT_AI_API_KEY:'test-not-real',CHAT_AI_MODEL:'test-model',ORGANIZE_AI_BASE_URL:'https://tokenhub.tencentmaas.com/v1',ORGANIZE_AI_API_KEY:'test-not-real',ORGANIZE_AI_MODEL:'test-model'};
+  const values={WECHAT_APP_ID:'wxmemorytest',AI_SERVER_RELEASE_READY:'true',PERSONAL_MEMORY_ENABLED:'true',CHAT_AI_BASE_URL:'https://tokenhub.tencentmaas.com/v1',CHAT_AI_API_KEY:'test-not-real',CHAT_AI_MODEL:'deepseek/deepseek-flash',ORGANIZE_AI_BASE_URL:'https://tokenhub.tencentmaas.com/v1',ORGANIZE_AI_API_KEY:'test-not-real',ORGANIZE_AI_MODEL:'deepseek/deepseek-flash'};
   const old={...process.env};Object.assign(process.env,values);
   context.after(()=>{for(const key of Object.keys(values)){if(old[key]===undefined)delete process.env[key];else process.env[key]=old[key];}});
 }

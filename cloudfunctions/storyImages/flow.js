@@ -376,25 +376,30 @@ function createStoryImageHandlers(deps) {
     try {
       const billing = require("./computeBilling");
       const context = job.billingIdentity || null;
-      if (billing.billingEnabled() && !context) {
+      if (!billing.billingEnabled()) {
+        const patch = { status: "queued", errorCode: "COMPUTE_DISABLED", errorMessage: "算力账本尚未开通，暂不能使用在线模型", updatedAtMs: now() };
+        await repo.updateJob(job._id, patch);
+        return { ...job, ...patch };
+      }
+      if (!context) {
         const patch = { status: "failed", errorCode: "BILLING_IDENTITY_REQUIRED", errorMessage: "这张配图缺少可信的结算身份，已隔离，不会出图也不会扣别人的算力", prompt: "", updatedAtMs: now() };
         await repo.updateJob(job._id, patch);
         return { ...job, ...patch };
       }
-      result = context || billing.billingEnabled()
-        ? await billing.billAs({
+      result = await billing.billAs({
         operationType: "storyImages",
         stableId: job.requestId || job._id,
         context,
       }, () => provider.generate({
         prompt: job.prompt, width: job.width, height: job.height, seed: job.seed,
         ...(referenceImages.length ? { referenceImages } : {}),
-      }))
-        : await provider.generate({
-        prompt: job.prompt, width: job.width, height: job.height, seed: job.seed,
-        ...(referenceImages.length ? { referenceImages } : {}),
-      });
+      }));
     } catch (error) {
+      if (error && (error.code === "COMPUTE_DISABLED" || error.code === "PRICE_NOT_CONFIGURED")) {
+        const patch = { status: "queued", errorCode: error.code, errorMessage: error.message, updatedAtMs: now() };
+        await repo.updateJob(job._id, patch);
+        return { ...job, ...patch };
+      }
       const outcome = core.classifyGenerateError(error);
       log.error("storyImages generate", outcome.errorCode, String(error && error.message));
       const patch = { status: outcome.status, errorCode: outcome.errorCode, prompt: "", updatedAtMs: now() };
