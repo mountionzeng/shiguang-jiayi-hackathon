@@ -108,8 +108,9 @@ test("微信账号首次进入时建立账号记录并绑定已有家庭空间",
   assert.equal(account.wxUnionId, "union-fixture");
   assert.equal(account.primaryFamilyId, "family_fixture-user");
   assert.equal(account.createdAt, "SERVER_DATE");
-  assert.equal(account.computeBalanceMicros, 10_000_000);
-  assert.equal(identity.computeBalanceMicros, 10_000_000);
+  assert.equal(account.computeBalanceMicros, undefined);
+  assert.equal(account.welcomeComputeGrantedAt, undefined);
+  assert.equal(identity.computeBalanceMicros, 0);
   assert.equal(
     updates.find(item => item.name === "families").data.ownerAccountId,
     identity.accountId,
@@ -140,10 +141,42 @@ test("微信账号再次进入保留稳定账号和家庭映射，只刷新关�
   const identity=await accountTest.linkCurrentAccount(db, { OPENID: "fixture-user" });
   const account = records.get(`user_accounts:${accountId}`);
   assert.equal(account.createdAt, "FIRST_LINK");
-  assert.equal(account.computeBalanceMicros, 10_000_000);
+  assert.equal(account.computeBalanceMicros, undefined);
+  assert.equal(account.welcomeComputeGrantedAt, undefined);
+  assert.equal(identity.computeBalanceMicros, 0);
   assert.equal(account.lastSeenAt, "NEXT_SEEN");
   assert.equal(identity.accountId,'account_111111111111111111111111');
   assert.equal(identity.primaryFamilyId,'family_migrated');
+});
+
+test("已有本地算力字段保持原值，再次进入既不补领也不改写", async () => {
+  const accountId = accountTest.accountIdFor("fixture-user");
+  const records = new Map([
+    [`user_accounts:${accountId}`, { accountId:'account_111111111111111111111111',primaryFamilyId:'family_migrated',createdAt: "FIRST_LINK", computeBalanceMicros: 10_000_000, welcomeComputeGrantedAt: "FIRST_LINK" }],
+  ]);
+  const db = {
+    serverDate: () => "NEXT_SEEN",
+    createCollection: async () => { throw new Error("collection already exists"); },
+    collection: (name) => ({
+      doc: (id) => ({
+        get: async () => ({ data: records.get(`${name}:${id}`) }),
+        set: async () => { throw new Error("unexpected set"); },
+        update: async ({ data }) => {
+          assert.equal(Object.prototype.hasOwnProperty.call(data, "computeBalanceMicros"), false);
+          assert.equal(Object.prototype.hasOwnProperty.call(data, "welcomeComputeGrantedAt"), false);
+          const key = `${name}:${id}`;
+          records.set(key, { ...(records.get(key) || {}), ...data });
+          return { stats: { updated: 1 } };
+        },
+      }),
+    }),
+  };
+
+  const identity=await accountTest.linkCurrentAccount(db, { OPENID: "fixture-user" });
+  const account = records.get(`user_accounts:${accountId}`);
+  assert.equal(account.computeBalanceMicros, 10_000_000);
+  assert.equal(account.welcomeComputeGrantedAt, "FIRST_LINK");
+  assert.equal(identity.computeBalanceMicros, 10_000_000);
 });
 
 test("cloud collection bootstrap creates the text MVP collections in order", async () => {

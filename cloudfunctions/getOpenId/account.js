@@ -1,8 +1,6 @@
 const crypto = require("node:crypto");
 
 const ACCOUNT_COLLECTION = "user_accounts";
-const WELCOME_COMPUTE_MICROS = 10_000_000;
-
 /*
  * familyId 由 openid 推导。原先用 replace 把非法字符悄悄换成下划线，
  * 这意味着两个不同的 openid 可能被洗成同一个 familyId——两个用户共用一个房间，
@@ -88,12 +86,8 @@ async function linkCurrentAccount(db, context) {
     ...(context.UNIONID ? { wxUnionId: context.UNIONID } : {}),
   };
 
-  // 10 算力是微信账号的一次性注册赠送。旧账号没有该字段时补领；这里写入
-  // 固定余额而不是做增量，因此并发首次登录和重复登录都不会重复赠送。
-  if (!Number.isSafeInteger(existingAccount && existingAccount.computeBalanceMicros)) {
-    accountData.computeBalanceMicros = WELCOME_COMPUTE_MICROS;
-    accountData.welcomeComputeGrantedAt = now;
-  }
+  // 算力只走网站主账本：新账号首次 5 算力由网站发放，小程序不得本地写入或补领。
+  // 既有云文档中的 computeBalanceMicros / welcomeComputeGrantedAt 保持不动。
 
   if (exists) {
     await accountRef.update({ data: accountData });
@@ -118,9 +112,9 @@ async function linkCurrentAccount(db, context) {
     displayName: String(existingAccount && existingAccount.displayName || ""),
     avatarText: String(existingAccount && existingAccount.avatarText || ""),
     profileComplete: Boolean(existingAccount && existingAccount.displayName),
-    computeBalanceMicros: Number.isSafeInteger(accountData.computeBalanceMicros)
-      ? accountData.computeBalanceMicros
-      : Math.max(0, Number(existingAccount && existingAccount.computeBalanceMicros) || 0),
+    computeBalanceMicros: Number.isSafeInteger(existingAccount && existingAccount.computeBalanceMicros)
+      ? existingAccount.computeBalanceMicros
+      : 0,
     computeRate: "",
   };
 }
@@ -201,7 +195,6 @@ async function syncMembershipProfiles(db, identity, displayName, avatarText, now
 
 module.exports = {
   ACCOUNT_COLLECTION,
-  WELCOME_COMPUTE_MICROS,
   accountIdFor,
   avatarTextFor,
   familyIdFor,
