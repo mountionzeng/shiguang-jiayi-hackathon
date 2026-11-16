@@ -31,12 +31,27 @@ function errorResponse(error) {
   return {error:'STORY_AUDIO_ERROR',code:known?error.code:'STORY_AUDIO_ERROR',message:known?error.message:'声音服务暂不可用，请稍后重试'};
 }
 
-exports.main=async (event={},context={})=>{
+exports.main=async (event={},context={},dependencies={})=>{
+  const billing=require('./computeBilling');
+  if(!dependencies.__billingScope){
+    const wx=cloud.getWXContext();
+    const box=billing.createScope({
+      operationType:'storyAudio',
+      requestId:event && (event.computeRequestId || event.requestId),
+      context:(wx.APPID && wx.OPENID)?{APPID:wx.APPID,OPENID:wx.OPENID}:null,
+      post:dependencies.computePost,
+      holdStore:dependencies.holdStore,
+      env:process.env,
+    });
+    return billing.runScope(box,()=>exports.main(event,context,{...dependencies,__billingScope:box}));
+  }
   try{
     if(event.Type==='Timer'||context.SOURCE==='wx_trigger')return runtime.sweep();
-    const openid=String(cloud.getWXContext().OPENID || '');
+    const wx=cloud.getWXContext();
+    const openid=String(wx.OPENID || '');
     if(!openid)throw new StoryAudioError('AUTH_REQUIRED','请重新登录');
     const ctx=await resolveStoryAudioIdentity(db,openid);
+    ctx.appId=String(wx.APPID||'');
     const action=String(event?.action || '');
     if(action==='capabilities')return handlers.capabilities(ctx);
     if(action==='createMusic'){const result=await music.create(ctx,event);return {operation:require('./core').publicOperation(result.operation)};}

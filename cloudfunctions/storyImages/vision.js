@@ -42,6 +42,9 @@ function createVisionClient({ apiKey, model, baseUrl, fetchImpl = defaultFetch }
       return { ok: true, content: String(content || "") };
     } catch (error) {
       if (error && error.definitelyNotSubmitted) throw error;
+      if (error && error.billingState && error.billingState.phase === "unknown") {
+        return { ok: false, errorCode: "VISION_BILLING_UNKNOWN", billingState: error.billingState, message: "识图结果尚未确认，请使用原来的请求重试，不要新开一次" };
+      }
       return { ok: false, errorCode: error && error.name === "AbortError" ? "VISION_TIMEOUT" : "VISION_REQUEST_FAILED" };
     } finally {
       clearTimeout(timer);

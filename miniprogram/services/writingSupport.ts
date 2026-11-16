@@ -1,6 +1,6 @@
 import {requestAiConsent} from './aiConsent';
 import {promptComputeBillingFailure} from './computeBillingPrompt';
-import {newComputeRequestId} from './computeRequest';
+import {withComputeRequest} from './computeRequest';
 
 export interface WritingSource {index:number; title:string; url:string;}
 export interface WritingSearchResult {text:string; sources:WritingSource[]; query:string; searchedAt:string;}
@@ -23,7 +23,7 @@ export async function requestWritingSearch(initialQuery:string, onQuery?:(query:
   onQuery?.(query);
   if (!await requestAiConsent()) return;
   let response;
-  try { response = await wx.cloud.callFunction({name:'chatInterview',data:{action:'writingSearch',query,searchConsent:true,computeRequestId:newComputeRequestId()}}); }
+  try { response = await withComputeRequest(`writingSearch:${query}`, (computeRequestId)=>wx.cloud.callFunction({name:'chatInterview',data:{action:'writingSearch',query,searchConsent:true,computeRequestId}})); }
   catch (error) { promptComputeBillingFailure(error); throw error; }
   const value = response.result as WritingSearchResult | undefined;
   if (!value || typeof value.text !== 'string' || !value.text.trim() || !Array.isArray(value.sources) || !value.sources.length ||

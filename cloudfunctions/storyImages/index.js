@@ -473,7 +473,7 @@ async function main(event = {}, dependencies = {}) {
   }
 
   await ensureCollections();
-  const ctx = { openid: String(context.OPENID || "").trim() };
+  const ctx = { openid: String(context.OPENID || "").trim(), appId: String(context.APPID || "").trim() };
   try {
     switch (event.action) {
       case "capabilities": return { apiVersion: 6, memoryImages: true, referenceIllustration: referenceAnalyzer.configured, referencePhotos: referenceAnalyzer.configured, guidedGeneration: true, selectedTextImages: true, bookCover: true };

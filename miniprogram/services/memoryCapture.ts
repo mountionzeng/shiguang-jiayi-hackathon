@@ -4,7 +4,7 @@ import {requestPhotoAiConsent} from './photoAiConsent';
 import {saveLocalPhoto} from './bookImages';
 import {ensurePhotoUploads} from './photoCloud';
 import {classifyImportFiles,readImportTextFile,type ImportFileLike} from './memoryImport';
-import {newComputeRequestId} from './computeRequest';
+import {computeOperationId, noteComputeOperationOutcome} from './computeRequest';
 import {promptComputeBillingFailure} from './computeBillingPrompt';
 
 export interface CaptureAudioFile {id:string;name:string;path:string;bytes:number;extension:string;fileID?:string}
@@ -19,8 +19,10 @@ async function call<T>(action:string,data:Record<string,unknown>={},familyId?:st
   const expectedFamilyId=familyId || await currentFamilyId();
   await assertCaptureScope(expectedFamilyId);
   let response;
-  try { response=await wx.cloud.callFunction({name:'organizeMemory',data:{action,...data,expectedFamilyId,computeRequestId:typeof data.computeRequestId==='string'?data.computeRequestId:newComputeRequestId()}}); }
-  catch(error){ if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(error); throw error; }
+  const actionKey=`capture:${action}:${String(data.sessionId||data.draftId||data.memoryId||'')}`;
+  const computeRequestId=typeof data.computeRequestId==='string'?data.computeRequestId:computeOperationId(actionKey);
+  try { response=await wx.cloud.callFunction({name:'organizeMemory',data:{action,...data,expectedFamilyId,computeRequestId}}); noteComputeOperationOutcome(actionKey); }
+  catch(error){ noteComputeOperationOutcome(actionKey, error); if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(error); throw error; }
   const result=response.result as T & {error?:{message?:string;code?:string}};
   if(result?.error){ const failure=new Error(result.error.message || '素材服务尚未就绪'); if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(failure); throw failure; }
   await assertCaptureScope(expectedFamilyId);

@@ -1,5 +1,5 @@
 import { promptComputeBillingFailure } from './computeBillingPrompt';
-import { newComputeRequestId } from './computeRequest';
+import { withComputeRequest } from './computeRequest';
 import { dailyQuestionAvailable } from './dailyQuestion';
 import { currentConsentVersion, requestAiConsent } from './aiConsent';
 import { measurePerformance } from './performanceLog';
@@ -15,7 +15,7 @@ export async function exploreMemoryConnection(memoryIds: string[]): Promise<Memo
   if (!await requestAiConsent()) throw new Error('未开启在线 AI，可以自己写下想法。');
   await wx.cloud.callFunction({name:'recordAiConsent',data:{version:currentConsentVersion()}});
   let response: { result: unknown };
-  try { response = await measurePerformance('ai.memory-connection', () => wx.cloud.callFunction({name:'chatInterview',data:{action:'memoryConnection',memoryIds,computeRequestId:newComputeRequestId()}})); }
+  try { response = await withComputeRequest(`memoryConnection:${memoryIds.join(',')}`, (computeRequestId)=>measurePerformance('ai.memory-connection', () => wx.cloud.callFunction({name:'chatInterview',data:{action:'memoryConnection',memoryIds,computeRequestId}}))); }
   catch (error) { promptComputeBillingFailure(error); throw new Error('小忆这次没能看完，可以稍后重试，也可以自己写下想法或直接组合。'); }
   const result = response.result as MemoryConnection | undefined;
   if (!result || result.generationMode !== 'cloud-ai' || typeof result.observation !== 'string' || typeof result.question !== 'string' ||

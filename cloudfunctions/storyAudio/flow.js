@@ -31,7 +31,12 @@ function createStoryAudioHandlers({repo,capabilityConfig={},processOperation,now
     const revision=await repo.getRevision(ctx.familyId,input.revisionId);
     const snapshot=core.sourceSnapshot({familyId:ctx.familyId,story,revision,chapterId:input.chapterId,blockId:input.blockId});
     const stamp=now();
-    const operation={id:operationId,kind:'narration',generation:1,familyId:ctx.familyId,requesterOpenid:ctx.openid,...input,voice:resolvedVoice,fingerprint,snapshot,status:'queued',pricingVersion:available.pricingVersion,createdAt:stamp,updatedAt:stamp};
+    const billing=require('./computeBilling');
+    const billingIdentity=(/^wx[0-9A-Za-z_-]{1,80}$/.test(String(ctx.appId||ctx.APPID||'')) && ctx.openid)
+      ? {APPID:String(ctx.appId||ctx.APPID),OPENID:String(ctx.openid)}
+      : billing.contextForOpenid(ctx.openid);
+    if(billing.billingEnabled() && !billingIdentity)throw new core.StoryAudioError('BILLING_IDENTITY_REQUIRED','当前登录身份不足以结算算力，请重新进入后再试');
+    const operation={id:operationId,kind:'narration',generation:1,familyId:ctx.familyId,requesterOpenid:ctx.openid,billingIdentity,...input,voice:resolvedVoice,fingerprint,snapshot,status:'queued',pricingVersion:available.pricingVersion,createdAt:stamp,updatedAt:stamp};
     const created=await repo.createOperation(operationId,operation);
     if(!created) {
       const raced=await repo.getOperation(operationId);

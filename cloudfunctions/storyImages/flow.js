@@ -14,6 +14,13 @@ const STORE_START_WINDOW_MS = 48_000;
 const QUALITY_START_WINDOW_MS = 40_000;
 const QUALITY_BATCH = 3;
 
+function trustedBillingIdentity(ctx) {
+  const APPID = String((ctx && (ctx.appId || ctx.APPID)) || "").trim();
+  const OPENID = String((ctx && (ctx.openid || ctx.OPENID)) || "").trim();
+  if (!/^wx[0-9A-Za-z_-]{1,80}$/.test(APPID) || !/^[0-9A-Za-z_-]{1,128}$/.test(OPENID)) return null;
+  return { APPID, OPENID };
+}
+
 /**
  * Every outside effect (database, storage, TokenHub, the text model, WeChat
  * content checks, the clock) is passed in, so the whole flow runs in tests.
@@ -235,11 +242,16 @@ function createStoryImageHandlers(deps) {
     const nowMs = now();
     const dayKey = core.chinaDayKey(nowMs);
 
+    const billingIdentity = trustedBillingIdentity(ctx) || require("./computeBilling").contextForOpenid(ctx.openid);
+    if (require("./computeBilling").billingEnabled() && !billingIdentity) {
+      throw new core.StoryImageError("BILLING_IDENTITY_REQUIRED", "当前登录身份不足以结算算力，请重新进入后再试");
+    }
     // The record is written before any model call, so an interrupted request still leaves a trace.
     const job = {
       _id: jobId,
       familyId: input.familyId,
       requesterOpenId: ctx.openid,
+      billingIdentity,
       requestId: input.requestId,
       memberId: input.memberId,
       storyId: input.storyId,
@@ -363,15 +375,25 @@ function createStoryImageHandlers(deps) {
     let result;
     try {
       const billing = require("./computeBilling");
-      const owner = String(job.familyId || "").startsWith("family_") ? String(job.familyId).slice("family_".length) : "";
-      result = await billing.billAs({
+      const context = job.billingIdentity || null;
+      if (billing.billingEnabled() && !context) {
+        const patch = { status: "failed", errorCode: "BILLING_IDENTITY_REQUIRED", errorMessage: "这张配图缺少可信的结算身份，已隔离，不会出图也不会扣别人的算力", prompt: "", updatedAtMs: now() };
+        await repo.updateJob(job._id, patch);
+        return { ...job, ...patch };
+      }
+      result = context || billing.billingEnabled()
+        ? await billing.billAs({
         operationType: "storyImages",
         stableId: job.requestId || job._id,
-        context: billing.contextForOpenid(owner),
+        context,
       }, () => provider.generate({
         prompt: job.prompt, width: job.width, height: job.height, seed: job.seed,
         ...(referenceImages.length ? { referenceImages } : {}),
-      }));
+      }))
+        : await provider.generate({
+        prompt: job.prompt, width: job.width, height: job.height, seed: job.seed,
+        ...(referenceImages.length ? { referenceImages } : {}),
+      });
     } catch (error) {
       const outcome = core.classifyGenerateError(error);
       log.error("storyImages generate", outcome.errorCode, String(error && error.message));

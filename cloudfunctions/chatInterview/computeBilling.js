@@ -5,7 +5,7 @@ const { postCompute, getComputeStatement } = require("./computeGateway");
 
 const store = new AsyncLocalStorage();
 const moduleHolds = new Map();
-const OPERATION_TYPES = new Set(["chatInterview", "organizeMemory", "generateBiography", "storyImages", "storyAudio"]);
+const OPERATION_TYPES = new Set(["chatInterview", "organizeMemory", "generateBiography", "personalMemory", "storyImages", "storyAudio"]);
 const COMPUTE_UNITS_PER_YUAN = 2;
 const MINOR_PER_YUAN = 1_000_000;
 const DEEPSEEK_MODEL = "deepseek/deepseek-flash";
@@ -62,8 +62,16 @@ function insufficientError() {
 function unpricedError() {
   return billingError("PRICE_NOT_CONFIGURED", "该模型计费暂未配置");
 }
-function billingEnabled(env = process.env) {
+function billingEnabled(env = activeEnv()) {
   return env.SHIGUANG_COMPUTE_ENABLED === "true";
+}
+function requireBillingEnabled(env = activeEnv()) {
+  if (billingEnabled(env)) return;
+  throw billingError("COMPUTE_DISABLED", "算力账本尚未开通，暂不能使用在线模型");
+}
+function walletGuarded(env = activeEnv()) {
+  if (env.SHIGUANG_COMPUTE_WALLET_GUARDED === "true") return true;
+  return Boolean(store.getStore()) && billingEnabled(env);
 }
 function activeEnv() {
   return store.getStore()?.env || process.env;
@@ -96,10 +104,7 @@ function noteBillingIdentity(identity, db) {
 async function withStableBillingId(stableId, fn) {
   const box = store.getStore();
   if (!box) return fn();
-  const previous = box.stableId;
-  box.stableId = stableId;
-  try { return await fn(); }
-  finally { box.stableId = previous; }
+  return runScope({ ...box, stableId }, fn);
 }
 function contextForOpenid(openid, env = process.env) {
   const appId = String(env.WECHAT_APP_ID || "");
@@ -109,6 +114,7 @@ function contextForOpenid(openid, env = process.env) {
 async function billAs(seed, fn) {
   const parent = store.getStore();
   const env = seed.env || parent?.env || process.env;
+  if (walletGuarded(env) && !billingEnabled(env)) requireBillingEnabled(env);
   if (!billingEnabled(env)) return fn();
   if (parent && !seed.context) return withStableBillingId(seed.stableId, fn);
   return runScope(createScope({
@@ -233,7 +239,7 @@ function quoteCall({ url, body, model, headers, env, now = Date.now() }) {
   const resource = headerValue(headers, "X-Api-Resource-Id");
   const resolvedModel = model || parsed?.model || resource || null;
   const provider = providerForUrl(url);
-  if (/\/auc\/bigmodel\/query(?:\?|$)/.test(String(url || ""))) return { passthrough: true };
+  if (/\/auc\/bigmodel\/query(?:\?|$)/.test(String(url || ""))) return { observe: true, model: resolvedModel || "volc.seedasr.auc", provider: "volc" };
   if (resolvedModel === "hy-image-v3") {
     return fixedMediaQuote({ model: resolvedModel, provider: provider || "tokenhub", env, envKey: HY_IMAGE_V3_PER_IMAGE_ENV, fallback: HY_IMAGE_V3_PER_IMAGE_UNITS });
   }
@@ -270,7 +276,12 @@ function quoteCall({ url, body, model, headers, env, now = Date.now() }) {
     if (!minor) return null;
     return {
       model: resolvedModel, provider: "volc", source: MEDIA_PRICE_SOURCE, chat: false, maxCostMinor: minor,
-      verifiedMinor() { return known ? minor : null; },
+      deferSettle: !known,
+      verifiedMinor(usage, _started, _finished, payload) {
+        const duration = known ? durationMs : asrDurationMs(payload || usage);
+        if (!Number.isSafeInteger(duration) || duration <= 0) return null;
+        return computeUnitsToMinor((duration / 60_000) * perMinute);
+      },
     };
   }
   if (resolvedModel === "tencent-tts") {
@@ -348,12 +359,39 @@ function cleanId(value) {
   if (cleaned.length <= 80) return cleaned;
   return crypto.createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
+function canonicalBillingPath(url) {
+  let path = String(url || "");
+  try { path = new URL(url).pathname; } catch { /* keep the raw url */ }
+  return path.replace(/\/auc\/bigmodel\/(submit|query)$/, "/auc/bigmodel/task");
+}
+function asrDurationMs(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const values = [
+    payload.durationMs,
+    payload.audio_info && payload.audio_info.duration_ms,
+    payload.audio_info && payload.audio_info.duration,
+    payload.result && payload.result.durationMs,
+    payload.result && payload.result.additions && payload.result.additions.duration,
+    payload.result && payload.result.duration,
+    payload.data && payload.data.audio_info && payload.data.audio_info.duration,
+  ];
+  for (const value of values) {
+    if (Number.isSafeInteger(value) && value > 0 && value <= 12 * 3600_000) {
+      return value < 1000 ? Math.round(value * 1000) : value;
+    }
+    if (typeof value === "string" && value.trim()) {
+      const numeric = Number(value);
+      if (!Number.isFinite(numeric) || numeric <= 0) continue;
+      if (numeric < 1000) return Math.round(numeric * 1000);
+      if (numeric <= 12 * 3600_000) return Math.round(numeric);
+    }
+  }
+  return null;
+}
 function operationIdFor(scope, url, model) {
   const prefix = cleanId(scope.stableId) || cleanId(scope.requestId);
   if (!prefix) throw billingError("IDEMPOTENCY_KEY_REQUIRED", "算力请求缺少幂等键，请更新后再试");
-  let path = String(url || "");
-  try { path = new URL(url).pathname; } catch { /* keep the raw url */ }
-  const tag = crypto.createHash("sha256").update(path + "\n" + String(model || "")).digest("hex").slice(0, 12);
+  const tag = crypto.createHash("sha256").update(canonicalBillingPath(url) + "\n" + String(model || "")).digest("hex").slice(0, 12);
   return `${prefix}-${tag}`;
 }
 function requestHashFor(operationType, model, url, body) {
@@ -428,6 +466,11 @@ async function prepareCall(scope, { url, body, model, headers }) {
   if (!OPERATION_TYPES.has(scope.operationType)) throw unpricedError();
   const quote = quoteCall({ url, body, model, headers, env: scope.env || process.env });
   if (quote && quote.passthrough) return { passthrough: true };
+  if (quote && quote.observe) {
+    const operationId = operationIdFor(scope, url, quote.model);
+    const existing = await loadHold(scope, operationId);
+    return { observe: true, quote, record: existing, operationId };
+  }
   if (!quote) throw unpricedError();
   const operationId = operationIdFor(scope, url, quote.model);
   const requestHash = requestHashFor(scope.operationType, quote.model, url, body);
@@ -475,14 +518,34 @@ function httpOutcome(status) {
 }
 function successOutcome(payload, quote, startedAt) {
   const usage = usageOf(payload);
-  const verified = quote.verifiedMinor(usage, startedAt, Date.now());
-  if (!Number.isSafeInteger(verified) || verified < 0) return { kind: "submission_unknown" };
+  const verified = quote.verifiedMinor(usage, startedAt, Date.now(), payload);
+  if (!Number.isSafeInteger(verified) || verified < 0) {
+    if (quote.deferSettle) return null;
+    return { kind: "submission_unknown" };
+  }
   return { kind: "succeeded", verifiedCostMinor: verified };
+}
+
+async function observeQuery(prepared, payload) {
+  if (!prepared || !prepared.record || !["reserved", "settle_pending"].includes(prepared.record.phase)) return;
+  const duration = asrDurationMs(payload);
+  if (!Number.isSafeInteger(duration) || duration <= 0) return;
+  const env = store.getStore()?.env || process.env;
+  const quote = quoteCall({
+    url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+    model: prepared.quote && prepared.quote.model || "volc.seedasr.auc",
+    body: JSON.stringify({ durationMs: duration }),
+    env,
+  });
+  const verified = quote && quote.verifiedMinor && quote.verifiedMinor(null, Date.now(), Date.now(), { durationMs: duration });
+  if (!Number.isSafeInteger(verified) || verified < 0) return;
+  await finishHold(store.getStore(), prepared.record, { kind: "succeeded", verifiedCostMinor: verified });
 }
 
 function instrumentFetch(fetchImpl) {
   if (fetchImpl && fetchImpl.computeBilled) return fetchImpl;
   async function wrapped(url, options = {}) {
+    if (walletGuarded() && !billingEnabled(activeEnv())) requireBillingEnabled();
     if (!billingEnabled(activeEnv())) return fetchImpl(url, options);
     const model = messageShape(options.body)?.model || headerValue(options.headers, "X-Api-Resource-Id") || null;
     const prepared = await prepareCall(store.getStore(), { url, body: options.body, model, headers: options.headers });
@@ -490,8 +553,21 @@ function instrumentFetch(fetchImpl) {
     let response;
     try { response = await fetchImpl(url, options); }
     catch (error) {
+      if (prepared && prepared.observe) throw error;
+      error.billingState = { phase: "unknown", operationId: prepared && prepared.record && prepared.record.operationId };
       try { await prepared.settle({ kind: "submission_unknown" }); } catch { /* hold remains */ }
       throw error;
+    }
+    if (prepared && prepared.observe) {
+      if (response && typeof response.json === "function") {
+        const original = response.json.bind(response);
+        response.json = async () => {
+          const payload = await original();
+          try { await observeQuery(prepared, payload); } catch { /* hold remains reserved until a trusted duration arrives */ }
+          return payload;
+        };
+      }
+      return response;
     }
     if (!response || response.ok !== true) {
       try { await prepared.settle(httpOutcome(response && response.status)); } catch { /* hold remains on an ambiguous failure */ }
@@ -506,13 +582,16 @@ function instrumentFetch(fetchImpl) {
         catch (error) {
           if (!settled) {
             settled = true;
+            error.billingState = { phase: "unknown", operationId: prepared.record.operationId };
             try { await prepared.settle({ kind: "submission_unknown" }); } catch { /* hold remains */ }
           }
           throw error;
         }
         if (!settled) {
+          const outcome = successOutcome(payload, prepared.quote, prepared.record.startedAt);
+          if (!outcome) return payload;
           settled = true;
-          try { await prepared.settle(successOutcome(payload, prepared.quote, prepared.record.startedAt)); }
+          try { await prepared.settle(outcome); }
           catch { /* the payload is still returned; the saved outcome can be settled again */ }
         }
         return payload;
@@ -530,6 +609,7 @@ function instrumentFetch(fetchImpl) {
  * or crashed response. billCall is for SDKs that return the payload directly.
  */
 async function billCall({ model, url, body, call }) {
+  if (walletGuarded() && !billingEnabled(activeEnv())) requireBillingEnabled();
   if (!billingEnabled(activeEnv())) return call();
   const prepared = await prepareCall(store.getStore(), { url, body, model });
   let value;
@@ -585,7 +665,7 @@ module.exports = {
   COMPUTE_UNITS_PER_YUAN, DEEPSEEK_MODEL, HY_IMAGE_V3_PER_IMAGE_UNITS, HY_IMAGE_V3_5_PREVIEW_PER_IMAGE_UNITS,
   HY_VISION_INPUT_PER_1M_UNITS, HY_VISION_OUTPUT_PER_1M_UNITS, HY_VISION_RESERVE_UNITS,
   KNOWN_MODELS, MEDIA_PRICE_SOURCE, MUSIC_2_5_PER_SONG_UNITS, OPERATION_TYPES, PRICE_VERSION,
-  SEEDASR_PER_MINUTE_UNITS, SEEDASR_UNKNOWN_RESERVE_MINUTES, TTS_PREMIUM_PER_100_CHARS_UNITS,
+  asrDurationMs, canonicalBillingPath, SEEDASR_PER_MINUTE_UNITS, SEEDASR_UNKNOWN_RESERVE_MINUTES, TTS_PREMIUM_PER_100_CHARS_UNITS,
   billAs, billCall, billingEnabled, contextForOpenid, createScope, instrumentFetch, loadComputeStatement,
   noteBillingIdentity, parseStatement, priceCatalog, quoteCall, requestHashFor, resetBillingStateForTests,
   runScope, tariffMicros, withStableBillingId,

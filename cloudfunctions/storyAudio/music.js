@@ -54,7 +54,12 @@ function createMusicService({repo,workerRepo,storage,env=process.env,fetchBytes=
     const revision=await repo.getRevision(ctx.familyId,input.revisionId);
     const snapshot=sourceSnapshot({familyId:ctx.familyId,story,revision,...input});
     if(snapshot.text.length>8000)throw new StoryAudioError('TEXT_TOO_LONG','配乐文字请控制在八千字以内');
-    const operation={id,kind:'music',familyId:ctx.familyId,requesterOpenid:ctx.openid,...input,fingerprint,snapshot,generation:1,status:'queued',voice:{kind:'official'},model:MODEL,createdAt:now(),updatedAt:now()};
+    const billing=require('./computeBilling');
+    const billingIdentity=(/^wx[0-9A-Za-z_-]{1,80}$/.test(String(ctx.appId||ctx.APPID||'')) && ctx.openid)
+      ? {APPID:String(ctx.appId||ctx.APPID),OPENID:String(ctx.openid)}
+      : billing.contextForOpenid(ctx.openid, env);
+    if(billing.billingEnabled(env) && !billingIdentity)throw new StoryAudioError('BILLING_IDENTITY_REQUIRED','当前登录身份不足以结算算力，请重新进入后再试');
+    const operation={id,kind:'music',familyId:ctx.familyId,requesterOpenid:ctx.openid,billingIdentity,...input,fingerprint,snapshot,generation:1,status:'queued',voice:{kind:'official'},model:MODEL,createdAt:now(),updatedAt:now()};
     if(!await repo.createOperation(id,operation)){const raced=await repo.getOperation(id);if(raced?.fingerprint!==fingerprint)throw new StoryAudioError('REQUEST_CONFLICT','声音请求已变化');return {operation:raced};}
     return {operation};
   }
@@ -71,13 +76,31 @@ function createMusicService({repo,workerRepo,storage,env=process.env,fetchBytes=
       if(!await workerRepo.updateOperation(operation.id,{status:'queued'},{status:'submitted',updatedAt:now()}))return repo.getOperation(operation.id);
       try {
         const body=JSON.stringify({model:MODEL,prompt:'Create instrumental music only, no vocals, no spoken words. Match the mood and setting of this passage: '+operation.snapshot.text,lyrics:'[Intro]\n[Inst]\n[Outro]',stream:false,output_format:'url',audio_setting:{sample_rate:44100,bitrate:128000,format:'mp3'}});
-        const payload=await require('./computeBilling').billAs({
+        const billing=require('./computeBilling');
+        const context=operation.billingIdentity || billing.contextForOpenid(operation.requesterOpenid, env);
+        if(billing.billingEnabled(env) && !context)throw Object.assign(new Error('配乐计费身份尚未冻结，不能继续生成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
+        const payload=context || billing.billingEnabled(env) ? await billing.billAs({
           operationType:'storyAudio', stableId:operation.id,
-          context:require('./computeBilling').contextForOpenid(operation.requesterOpenid, env), env,
-        }, () => require('./computeBilling').billCall({
+          context, env,
+        }, () => billing.billCall({
           model:MODEL, url:'https://api.302.ai/minimaxi/v1/music_generation', body,
-          call: async () => JSON.parse((await fetchBytes('https://api.302.ai/minimaxi/v1/music_generation',{body,headers:{Authorization:'Bearer '+env.STORY_MUSIC_302_KEY,'Content-Type':'application/json'}})).toString('utf8')),
-        }));
+          call: async () => {
+            const parsed=JSON.parse((await fetchBytes('https://api.302.ai/minimaxi/v1/music_generation',{body,headers:{Authorization:'Bearer '+env.STORY_MUSIC_302_KEY,'Content-Type':'application/json'}})).toString('utf8'));
+            let audioUrl;
+            try { audioUrl=safeAudioUrl(resultUrl(parsed)); }
+            catch { throw Object.assign(new Error('配乐结果尚未确认，已保留预占'),{code:'MUSIC_RESULT_UNKNOWN'}); }
+            try {
+              const bytes=await fetchBytes(audioUrl,{maxBytes:20*1024*1024,timeoutMs:30000});
+              mp3Duration(bytes);
+            } catch { throw Object.assign(new Error('配乐结果尚未确认，已保留预占'),{code:'MUSIC_RESULT_UNKNOWN'}); }
+            return parsed;
+          },
+        })) : await (async () => {
+            const parsed=JSON.parse((await fetchBytes('https://api.302.ai/minimaxi/v1/music_generation',{body,headers:{Authorization:'Bearer '+env.STORY_MUSIC_302_KEY,'Content-Type':'application/json'}})).toString('utf8'));
+            const audioUrl=safeAudioUrl(resultUrl(parsed));
+            mp3Duration(await fetchBytes(audioUrl,{maxBytes:20*1024*1024,timeoutMs:30000}));
+            return parsed;
+          })();
         const sourceUrl=safeAudioUrl(resultUrl(payload));
         await workerRepo.updateOperation(operation.id,{status:'submitted'},{status:'storing',sourceUrl,updatedAt:now()});
       } catch (error) {

@@ -11,7 +11,7 @@ import {
 import type { ShiguangAppOptions } from "../app";
 import { CLOUD_AI_ENABLED } from "../config/runtime";
 import { requestAiConsent } from "./aiConsent";
-import { newComputeRequestId } from "./computeRequest";
+import { withComputeRequest } from "./computeRequest";
 import { promptComputeBillingFailure } from "./computeBillingPrompt";
 
 interface CloudBiographyResult {
@@ -88,7 +88,7 @@ export async function generateBiographyWithStatus(
   else if (!await requestAiConsent()) fallbackReason = "consent-declined";
   else {
     try {
-      const response = await measurePerformance("ai.biography", () => wx.cloud.callFunction({
+      const response = await withComputeRequest(`biography:${member.id}:${chapter?.storyId || "personal"}:${existingText.length}`, (computeRequestId) => measurePerformance("ai.biography", () => wx.cloud.callFunction({
         name: "generateBiography",
         data: {
           protagonistName: member.name,
@@ -98,9 +98,9 @@ export async function generateBiographyWithStatus(
           ...(chapter?.storyId ? { storyId: chapter.storyId } : {}),
           ...(chapter ? { chapterTitle: chapter.chapterTitle ?? "", existingText } : {}),
           ...(chapter?.writingInstruction !== undefined ? { writingInstruction: chapter.writingInstruction } : {}),
-          computeRequestId: newComputeRequestId(),
+          computeRequestId,
         },
-      }));
+      })));
 
       if (isCloudBiographyResult(response.result)) {
         return { draft: response.result };

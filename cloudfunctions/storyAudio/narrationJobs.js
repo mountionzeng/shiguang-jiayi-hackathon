@@ -159,10 +159,16 @@ function createNarrationJobProcessor({repo,provider,storage,publisher,inspectWav
     const submitting={...segment,status:'submitting'};
     try{
       const billing=require('./computeBilling');
-      const result=await billing.billAs({
-        operationType:'storyAudio', stableId:segment.sessionId,
-        context:billing.contextForOpenid(operation.requesterOpenid),
-      }, () => provider.synthesize({text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0)}));
+      const env=operation.billingEnv || process.env;
+      const context=operation.billingIdentity || billing.contextForOpenid(operation.requesterOpenid, env);
+      if(billing.billingEnabled(env) && !context){
+        const missing=Object.assign(new Error('朗读计费身份尚未冻结，不能继续合成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
+        throw missing;
+      }
+      const synthesize=() => provider.synthesize({text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0)});
+      const result=context || billing.billingEnabled(env)
+        ? await billing.billAs({ operationType:'storyAudio', stableId:segment.sessionId, context, env }, synthesize)
+        : await synthesize();
       const artifact=await persistArtifact({operation,segment,storage,inspectWav,result});
       const accepted=await finishSegment(operation,submitting,artifact);
       return accepted?{...segment,status:'ready',...artifact}:{status:'stale'};

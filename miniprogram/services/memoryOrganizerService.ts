@@ -11,7 +11,7 @@ import { draftTitleFromAnswers } from "../domain/interview";
 import { CLOUD_AI_ENABLED } from "../config/runtime";
 import { currentConsentVersion, requestAiConsent } from "./aiConsent";
 import { promptComputeBillingFailure } from "./computeBillingPrompt";
-import { newComputeRequestId } from "./computeRequest";
+import { withComputeRequest } from "./computeRequest";
 
 export interface WritingOptions {
   writingMode?: "polish" | "compose";
@@ -152,7 +152,7 @@ export async function organizeMemory(
   if (!await requestAiConsent()) return { ...fallback, fallbackReason: "consent-declined" };
 
   try {
-    const response = await measurePerformance("ai.organize", () => wx.cloud.callFunction({
+    const response = await withComputeRequest(`organizeMemory:${input.memoryId}:${transcript.join("|")}`, (computeRequestId) => measurePerformance("ai.organize", () => wx.cloud.callFunction({
       name: "organizeMemory",
       data: {
         memoryId: input.memoryId,
@@ -172,9 +172,9 @@ export async function organizeMemory(
           ...(input.photoReference ? {photoReference: input.photoReference} : {}),
           ...(input.conversation ? { conversation: input.conversation } : {}),
         } : {}),
-        computeRequestId: newComputeRequestId(),
+        computeRequestId,
       },
-    }));
+    })));
     if (input.materialSourceId && (response.result as CloudOrganizedMemoryResult | undefined)?.materialReadingApplied !== true) {
       throw new Error('材料文字尚未得到云端确认，不能生成成文预览');
     }
@@ -205,7 +205,7 @@ export async function organizeInlineAnswer(
   const fallback = localOrganizedDraft([answer], input.memoryType ?? "note");
 
   try {
-    const response = await measurePerformance("ai.organize", () => wx.cloud.callFunction({
+    const response = await withComputeRequest(`organizeInline:${answer}`, (computeRequestId) => measurePerformance("ai.organize", () => wx.cloud.callFunction({
       name: "organizeMemory",
       data: {
         inlineAnswer: true,
@@ -218,9 +218,9 @@ export async function organizeInlineAnswer(
         ...(input.writingInstruction !== undefined ? { writingInstruction: input.writingInstruction } : {}),
         ...(input.basisText !== undefined ? { basisText: input.basisText } : {}),
         ...(input.conversation ? { conversation: input.conversation } : {}),
-        computeRequestId: newComputeRequestId(),
+        computeRequestId,
       },
-    }));
+    })));
     const cloudDraft = parseCloudDraft(response.result, fallback);
     return cloudDraft?.generationMode === "cloud-ai" ? cloudDraft : undefined;
   } catch (error) {

@@ -110,7 +110,7 @@ test("token price reuses the published deepseek tariff and a missing model is re
   assert.equal(quote.maxCostMinor, Math.max(1, Math.ceil(hold / billing.COMPUTE_UNITS_PER_YUAN)));
   assert.notEqual(quote.maxCostMinor, Math.ceil((2000 / 1000) * 0.01 * 1_000_000));
   const missing = priceCatalogMissing();
-  assert.ok(missing.includes("deepseek/deepseek-flash"));
+  assert.equal(missing.includes("deepseek/deepseek-flash"), false);
   assert.ok(missing.includes("volc.bigasr.auc_turbo"));
   assert.equal(missing.includes("hy-image-v3"), false);
   const wallet = bridge();
@@ -258,7 +258,9 @@ test("media quotes use confirmed compute-unit prices and the existing yuan ratio
   const unknownAudio = billing.quoteCall({ url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", headers: { "X-Api-Resource-Id": "volc.seedasr.auc" }, env: {} });
   assert.equal(unknownAudio.maxCostMinor, 135_000);
   assert.equal(unknownAudio.verifiedMinor(), null);
-  assert.equal(billing.quoteCall({ url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query", model: "volc.seedasr.auc", env: {} }).passthrough, true);
+  const asrQuery = billing.quoteCall({ url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query", model: "volc.seedasr.auc", env: {} });
+  assert.equal(asrQuery.observe, true);
+  assert.equal(asrQuery.passthrough, undefined);
   assert.equal(billing.quoteCall({ url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash", model: "volc.bigasr.auc_turbo", env: {} }), null);
   const speech = billing.quoteCall({ url: "https://tts.tencentcloudapi.com", model: "tencent-tts", body: JSON.stringify({ chars: 100, VoiceType: 101001 }), env: {} });
   assert.equal(speech.maxCostMinor, 3_000);

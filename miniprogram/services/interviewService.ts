@@ -11,7 +11,7 @@ import {
 } from "../domain/interview";
 import { CLOUD_AI_ENABLED } from "../config/runtime";
 import { requestAiConsent } from "./aiConsent";
-import { newComputeRequestId } from "./computeRequest";
+import { withComputeRequest } from "./computeRequest";
 import { promptComputeBillingFailure } from "./computeBillingPrompt";
 import { measurePerformance } from "./performanceLog";
 
@@ -91,7 +91,7 @@ export async function generateInterviewPrompt(
   if (!await requestAiConsent()) return localFallbackPrompt(input, "consent-declined");
 
   try {
-    const response = await measurePerformance("ai.interview", () => wx.cloud.callFunction({
+    const response = await withComputeRequest(`interview:${input.storyId || ""}:${input.answer}:${(input.conversation || []).length}`, (computeRequestId) => measurePerformance("ai.interview", () => wx.cloud.callFunction({
       name: "chatInterview",
       data: {
         answer: input.answer,
@@ -106,9 +106,9 @@ export async function generateInterviewPrompt(
         ...(input.replyIntent ? { replyIntent: input.replyIntent } : {}),
         ...(input.sourceText !== undefined ? { sourceText: input.sourceText } : {}),
         ...(input.sourceOnly === true ? { sourceOnly: true } : {}),
-        computeRequestId: newComputeRequestId(),
+        computeRequestId,
       },
-    }));
+    })));
 
     if (isCloudInterviewResult(response.result)) {
       return {

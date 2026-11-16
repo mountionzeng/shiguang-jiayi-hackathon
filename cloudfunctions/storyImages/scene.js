@@ -57,6 +57,9 @@ function createSceneExtractor({ apiKey, model, baseUrl, fetchImpl = defaultFetch
       });
     } catch (error) {
       if (error && error.definitelyNotSubmitted) throw error;
+      if (error && error.billingState && error.billingState.phase === "unknown") {
+        throw Object.assign(new StoryImageError("SCENE_BILLING_UNKNOWN", "画面生成结果尚未确认，请使用原来的请求重试，不要新开一次"), { billingState: error.billingState });
+      }
       if (error && error.name === "AbortError") {
         throw new StoryImageError("SCENE_TIMEOUT", "读这一章花的时间太长了，可以再试一次");
       }
