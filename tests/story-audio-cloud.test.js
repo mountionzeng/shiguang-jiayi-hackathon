@@ -207,6 +207,12 @@ test('canary entry uses cloud identity, separates creation from dispatch, and ne
   db.seed(collection,'reset-protection-'+familyId,{familyId,kind:'reset-protection'});
   assert.equal((await main({action:'create',...request})).code,'CANARY_CREATE_PAUSED');
   control(true,false);
+  delete env.SHIGUANG_COMPUTE_ENABLED;
+  assert.equal((await main({action:'create',...request})).code,'CANARY_UNAVAILABLE');
+  assert.equal(db.read(collection,'canary_'+oldId),undefined);
+  assert.deepEqual(bridgeCalls,[]);
+  assert.equal(sdkCalls,0);
+  env.SHIGUANG_COMPUTE_ENABLED='true';
   assert.equal((await main({action:'create',...request,blockId:'block-'+'a'.repeat(64)})).code,'CANARY_NARRATION_ONLY');
   delete env.COMPUTE_PRICE_TENCENT_TTS_PREMIUM_PER_100_CHARS_UNITS;
   assert.equal((await main({action:'create',...request})).code,'PRICE_NOT_CONFIGURED');
