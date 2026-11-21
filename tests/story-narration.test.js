@@ -15,7 +15,7 @@ function wav(durationMs=1000) {
   return buffer;
 }
 
-function narrationFixture({text='第一句。第二句。',voice={kind:'official',id:'101001'},provider,storage,publisher}={}) {
+function narrationFixture({text='第一句。第二句。',voice={kind:'official',id:'101001'},provider,storage,publisher,processorFactory=createNarrationJobProcessor}={}) {
   const billingIdentity={APPID:process.env.WECHAT_APP_ID||'wx1234testapp',OPENID:'owner'};
   let operation={id:'family-a_audio-job',familyId:'family-a',requesterOpenid:'owner',billingIdentity,status:'queued',generation:1,snapshot:{text,digest:'snapshot-a'},voice};
   let segments=[];
@@ -34,7 +34,7 @@ function narrationFixture({text='第一句。第二句。',voice={kind:'official
     async stat(path){if(!files.has(path))throw new Error('not found');return {bytes:files.get(path).length,fileID:`private://${path}`};},
   };
   const tts=provider||{async synthesize({text:part}){return {audioBase64:wav(1000).toString('base64'),subtitles:[{text:part,beginMs:0,endMs:900}]};}};
-  const processor=createNarrationJobProcessor({repo,provider:tts,storage:mediaStorage,publisher,inspectWav,now:()=> '2026-09-18T12:00:00.000Z'});
+  const processor=processorFactory({repo,provider:tts,storage:mediaStorage,publisher,inspectWav,now:()=> '2026-09-18T12:00:00.000Z'});
   return {repo,processor,files,getOperation:()=>operation,getSegments:()=>segments};
 }
 
@@ -84,13 +84,27 @@ test('late source rejection never calls TTS and a transient verifier failure lea
   }
 });
 
-test('cloud and standalone narration workers retain identical behavior',()=>{
-  const fs=require('node:fs'),path=require('node:path');
-  for(const file of ['narrationJobs.js','narrationRepository.js']){
-    const cloud=fs.readFileSync(path.join(__dirname,'../cloudfunctions/storyAudio',file),'utf8');
-    const worker=fs.readFileSync(path.join(__dirname,'../services/story-media-worker',file),'utf8').replaceAll('../../cloudfunctions/storyAudio/','./');
-    assert.equal(worker,cloud);
+test('CloudBase and standalone produce the same segments, stable session IDs and timeline on the common success path',async()=>{
+  const cloud=require('../cloudfunctions/storyAudio/narrationJobs').createNarrationJobProcessor;
+  const job={operationId:'family-a_audio-job',generation:1};
+  async function completed(processorFactory){
+    const sessions=[];
+    const f=narrationFixture({text:'测试句。'.repeat(60),processorFactory,provider:{async synthesize({text,sessionId}){
+      sessions.push(sessionId);
+      return {audioBase64:wav().toString('base64'),subtitles:[{text,beginMs:100,endMs:850}]};
+    }}});
+    await f.processor.process(job);
+    const partCount=f.getSegments().length;
+    assert.ok(partCount>1);
+    for(let i=0;i<partCount;i++)assert.equal((await f.processor.process(job)).status,'ready');
+    await f.processor.process(job);
+    await f.processor.process(job);
+    assert.equal(f.getOperation().status,'ready');
+    assert.equal(new Set(sessions).size,partCount);
+    assert.equal(sessions.length,partCount);
+    return {sessions,segments:f.getSegments(),timeline:f.getOperation().narration};
   }
+  assert.deepEqual(await completed(cloud),await completed(createNarrationJobProcessor));
 });
 
 test('Tencent TTS uses the clone voice contract and returns only normalized media data',async()=>{
@@ -105,7 +119,7 @@ test('Tencent TTS uses the clone voice contract and returns only normalized medi
 });
 
 test('Tencent silence markers preserve real subtitle timing without becoming empty reading cues',async()=>{
-  const adapter=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:'YWJj',Subtitles:[
+  const adapter=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:wav(4000).toString('base64'),Subtitles:[
     {Text:'测',BeginTime:250,EndTime:520},
     {Text:'',Phoneme:'SIL',BeginTime:520,EndTime:700},
     {Text:'试',BeginTime:700,EndTime:1000},
@@ -116,7 +130,7 @@ test('Tencent silence markers preserve real subtitle timing without becoming emp
 });
 
 test('Tencent zero-duration punctuation joins the preceding cue without changing speech timing',async()=>{
-  const adapter=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:'YWJj',Subtitles:[
+  const adapter=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:wav(4000).toString('base64'),Subtitles:[
     {Text:'子',Phoneme:'zi5',BeginTime:1930,EndTime:2130},
     {Text:'。',Phoneme:'PPP',BeginTime:2130,EndTime:2130},
     {Text:'我',Phoneme:'wo3',BeginTime:2590,EndTime:2750},
@@ -125,7 +139,7 @@ test('Tencent zero-duration punctuation joins the preceding cue without changing
   ]};}}});
   const result=await adapter.synthesize({text:'子。我！',sessionId:'audio-punctuation',voiceType:101001});
   assert.deepEqual(result.subtitles,[{text:'子。',beginMs:1930,endMs:2130},{text:'我！',beginMs:2590,endMs:2750}]);
-  const invalid=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:'YWJj',Subtitles:[{Text:'我',Phoneme:'wo3',BeginTime:250,EndTime:250}]};}}});
+  const invalid=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:wav(4000).toString('base64'),Subtitles:[{Text:'我',Phoneme:'wo3',BeginTime:250,EndTime:250}]};}}});
   await assert.rejects(invalid.synthesize({text:'我',sessionId:'audio-zero-speech',voiceType:101001}),{code:'TTS_PROVIDER_INVALID_RESPONSE'});
 });
 
@@ -142,8 +156,8 @@ test('narration is not ready until one player-ready private work has been publis
 });
 
 test('Tencent TTS accepts static fallback but rejects malformed timestamps and responses',async()=>{
-  const staticAdapter=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:'YWJj',Subtitles:[]};}}});
-  assert.deepEqual(await staticAdapter.synthesize({text:'一段话',sessionId:'audio-static',voiceType:101001}),{audioBase64:'YWJj',subtitles:[]});
+  const staticAdapter=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:wav().toString('base64'),Subtitles:[]};}}});
+  assert.deepEqual(await staticAdapter.synthesize({text:'一段话',sessionId:'audio-static',voiceType:101001}),{audioBase64:wav().toString('base64'),subtitles:[]});
   const invalid=createTencentTtsAdapter({client:{async TextToVoice(){return {Audio:'YWJj',Subtitles:[{Text:'错',BeginTime:500,EndTime:400}]};}}});
   await assert.rejects(invalid.synthesize({text:'错',sessionId:'audio-invalid',voiceType:101001}),error=>error.code==='TTS_PROVIDER_INVALID_RESPONSE');
 });
@@ -248,4 +262,443 @@ test('repository initializes long narration as small idempotent transactions',as
   assert.equal(maxWrites,1);
   assert.equal(records.get('operation-a').segmentCount,140);
   assert.equal(records.get('operation-a_segment_00139').digest,'digest-139');
+});
+
+test('a concurrent narration poll leaves the active provider submission intact', async () => {
+  let release, started, calls=0;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const fixture=narrationFixture({provider:{async synthesize(){
+    calls+=1;started();
+    return new Promise(resolve=>{release=()=>resolve({audioBase64:wav().toString('base64'),subtitles:[]});});
+  }}});
+  const job={operationId:'family-a_audio-job',generation:1};
+  await fixture.processor.process(job);
+  const first=fixture.processor.process(job);
+  await ready;
+  assert.equal((await fixture.processor.process(job)).status,'submitting');
+  release();
+  await first;
+  assert.equal(fixture.getSegments()[0].status,'ready');
+  assert.equal(calls,1);
+});
+
+test('TTS accepted WAV is held when storage fails after provider acceptance',async()=>{
+  const billing=require('../cloudfunctions/storyAudio/computeBilling');
+  const posts=[];
+  let calls=0;
+  const box=billing.createScope({
+    operationType:'storyAudio',requestId:'tts-storage-unknown',
+    context:{APPID:'wxSynthetic',OPENID:'synthetic_review'},
+    env:{SHIGUANG_COMPUTE_ENABLED:'true'},holdStore:new Map(),
+    post:async(_context,action,fields)=>{
+      posts.push(fields.outcome?.kind ?? action);
+      return {outcome:action==='reserve'?'reserved':'frozen'};
+    },
+  });
+  const adapter=createTencentTtsAdapter({client:{async TextToVoice(){calls++;return {Audio:wav().toString('base64'),Subtitles:[]};}}});
+  const input={text:'测试',sessionId:'tts-storage-unknown',voiceType:101001};
+  await billing.runScope(box,async()=>{
+    await assert.rejects(adapter.synthesize(input,async()=>{throw new Error('mock storage offline');}),/mock storage offline/);
+    await assert.rejects(adapter.synthesize(input),{code:'COMPUTE_REPLAY'});
+  });
+  assert.deepEqual(posts,['reserve','submission_unknown']);
+  assert.equal(calls,1);
+});
+
+test('late TTS upload may finish after a concurrent stale poll, with one settlement and one publication', async()=>{
+  let beginUpload, releaseUpload;
+  const uploadStarted=new Promise(resolve=>{beginUpload=resolve;});
+  const uploadReleased=new Promise(resolve=>{releaseUpload=resolve;});
+  const {createNarrationJobProcessor}=require('../cloudfunctions/storyAudio/narrationJobs');
+  const narrationBilling=require('../cloudfunctions/storyAudio/computeBilling');
+  const context={APPID:'wxReview',OPENID:'synthetic'};
+  const env={SHIGUANG_COMPUTE_ENABLED:'true'};
+  const files=new Map(), posts=[];
+  let calls=0, uploads=0, published=0, ms=Date.parse('2026-11-19T12:00:00Z');
+  const storage={
+    async write(key,bytes){
+      uploads++;
+      if(key.endsWith('.wav')){beginUpload();await uploadReleased;}
+      files.set(key,Buffer.from(bytes));return {fileID:key};
+    },
+    async read(key){if(!files.has(key))throw Error('missing');return files.get(key);},
+    async stat(key){return {fileID:key,bytes:(await this.read(key)).length};},
+  };
+  const provider=createTencentTtsAdapter({client:{async TextToVoice(){calls++;return {Audio:wav().toString('base64')};}}});
+  const f=narrationFixture({text:'synthetic',provider,storage});
+  f.repo.getOperation = async () => ({...f.getOperation(), billingEnv:env});
+  const processor=createNarrationJobProcessor({repo:f.repo,provider,storage,inspectWav,now:()=>new Date(ms).toISOString(),
+    publisher:{async prepare(){return {receipt:{fileID:'fixture://work'}};},async publish(){published++;return {fileID:'fixture://work'};}}});
+  const scope=narrationBilling.createScope({operationType:'storyAudio',context,env,holdStore:new Map(),
+    post:async(_context,action,fields)=>{
+      posts.push(fields.outcome?.kind||action);
+      return {outcome:action==='reserve'?'reserved':'settled'};
+    }});
+  const run=()=>narrationBilling.runScope(scope,()=>processor.process({operationId:'family-a_audio-job',generation:1}));
+  await run();
+  const first=run();
+  await uploadStarted;
+  ms+=91_000;
+  try { await run(); } finally { releaseUpload(); }
+  await first;
+  await run();
+  await run();
+  assert.equal(f.getOperation().status,'ready');
+  assert.equal(f.getSegments()[0].status,'ready');
+  assert.deepEqual([calls,uploads,published],[1,2,1]);
+  assert.deepEqual(posts,['reserve','succeeded']);
+});
+
+test('cold workers recover acknowledged objects after lost upload replies without another write or charge', async()=>{
+  const {createNarrationJobProcessor}=require('../cloudfunctions/storyAudio/narrationJobs');
+  const {createNarrationPublisher}=require('../cloudfunctions/storyAudio/narrationPublisher');
+  const {createCloudStorage}=require('../cloudfunctions/storyAudio/cloudRuntime');
+  const billing=require('../cloudfunctions/storyAudio/computeBilling');
+  const env={SHIGUANG_COMPUTE_ENABLED:'true'};
+  const objects=new Map(), writes=[], charges=[];
+  let providerCalls=0, reservation, ledgerStatus='reserved', actualCostMinor=null;
+  let failSegmentReply=true, failWorkReply=true, canRead=false;
+  const cloud={
+    async uploadFile({cloudPath,fileContent}){
+      const fileID='cloud://env.bucket/'+cloudPath;
+      writes.push(fileID);
+      objects.set(fileID,Buffer.from(fileContent));
+      if((failSegmentReply&&cloudPath.includes('/narration/')&&cloudPath.endsWith('.wav'))||
+          (failWorkReply&&cloudPath.includes('/works/')))throw new Error('simulated lost upload reply');
+      return {fileID};
+    },
+    async downloadFile({fileID}){
+      if(!canRead||!objects.has(fileID))throw new Error('not found');
+      return {fileContent:objects.get(fileID)};
+    },
+  };
+  const f=narrationFixture({text:'synthetic'});
+  f.repo.getOperation=async()=>({...f.getOperation(),billingEnv:env});
+  const provider=createTencentTtsAdapter({client:{async TextToVoice(){providerCalls++;return {Audio:wav().toString('base64')};}}});
+  const post=async(_context,action,data)=>{
+    if(action==='reserve'){reservation=data;return {outcome:'reserved'};}
+    if(action==='operation'){
+      assert.equal(data.operationId,reservation.operationId);
+      assert.equal(data.requestHash,reservation.requestHash);
+      return {status:ledgerStatus,maxCostMinor:reservation.maxCostMinor,actualCostMinor};
+    }
+    if(data.outcome.kind==='submission_unknown'){ledgerStatus='submission_unknown';return {outcome:'frozen'};}
+    ledgerStatus='settled';
+    actualCostMinor=data.outcome.verifiedCostMinor;
+    charges.push(actualCostMinor);
+    throw new Error('simulated lost settlement reply after commit');
+  };
+  function coldWorker(){
+    const storage=createCloudStorage(cloud);
+    const processor=createNarrationJobProcessor({repo:f.repo,provider,storage,inspectWav,publisher:createNarrationPublisher({storage})});
+    const scope=billing.createScope({operationType:'storyAudio',env,post,holdStore:new Map()});
+    return ()=>billing.runScope(scope,()=>processor.process({operationId:'family-a_audio-job',generation:1}));
+  }
+  const first=coldWorker();
+  await first();
+  assert.equal((await first()).status,'unknown');
+  assert.match(f.getSegments()[0].artifactLocation.audio,/^cloud:\/\/env\.bucket\//);
+  assert.equal(ledgerStatus,'submission_unknown');
+  canRead=true;
+  failSegmentReply=false;
+  assert.equal((await coldWorker()()).status,'submitting');
+  assert.equal((await coldWorker()()).status,'ready');
+  await assert.rejects(coldWorker()(),/lost upload reply/);
+  assert.equal(f.getOperation().status,'storing');
+  assert.match(f.getOperation().publicationReceipt.digest,/^[0-9a-f]{64}$/);
+  objects.delete(f.getSegments()[0].fileID);
+  failWorkReply=false;
+  assert.equal((await coldWorker()()).status,'ready');
+  assert.deepEqual(charges,[reservation.maxCostMinor]);
+  assert.equal(providerCalls,1);
+  assert.equal(writes.length,3);
+  assert.equal(new Set(writes).size,3);
+});
+
+function cloudNarrationFixture({text='synthetic phrase. '.repeat(15)}={}) {
+  const billing=require('../cloudfunctions/storyAudio/computeBilling');
+  const {createNarrationJobProcessor:processorFactory}=require('../cloudfunctions/storyAudio/narrationJobs');
+  const {createNarrationWorkerRepository:repoFactory}=require('../cloudfunctions/storyAudio/narrationRepository');
+  const {createNarrationPublisher}=require('../cloudfunctions/storyAudio/narrationPublisher');
+  const env={SHIGUANG_COMPUTE_ENABLED:'true'};
+  const context={APPID:'wxFixture',OPENID:'synthetic'};
+  const job={operationId:'fixture-narration',generation:1};
+  const rows=new Map([[job.operationId,{id:job.operationId,kind:'narration',familyId:'fixture-family',
+    generation:1,status:'queued',snapshot:{text,digest:'fixture-snapshot'},voice:{kind:'official',id:'101001'},billingIdentity:context}]]);
+  const matches=(row,filter)=>Object.entries(filter).every(([key,value])=>row[key]===value);
+  let nextTransaction=Promise.resolve(),ms=Date.parse('2026-11-19T12:00:00Z');
+  const io={};
+  const collection=records=>({
+    doc:id=>({
+      async get(){return {data:structuredClone(records.get(id))};},
+      async set({data}){await io.beforeSet?.(id,data);records.set(id,structuredClone(data));},
+    }),
+    where:filter=>({orderBy:()=>({async get(){
+      return {data:structuredClone([...records.values()].filter(row=>matches(row,filter)).sort((a,b)=>a.index-b.index))};
+    }})}),
+  });
+  const db={
+    collection:()=>collection(rows),
+    runTransaction(action){
+      const result=nextTransaction.then(async()=>{
+        const staged=new Map(rows);
+        const value=await action({collection:()=>collection(staged)});
+        for(const [id,row] of staged)rows.set(id,row);
+        return value;
+      });
+      nextTransaction=result.catch(()=>{});
+      return result;
+    },
+  };
+  const objects=new Map(),writes=[],posts=[],supplierCalls=[];
+  const fileReference=(_reference,path)=>'cloud://fixture/'+path;
+  const storage={
+    fileReference,
+    async write(path,bytes){
+      const fileID=fileReference(null,path);
+      writes.push(path);
+      await io.beforeWrite?.(path);
+      objects.set(fileID,Buffer.from(bytes));
+      return {fileID};
+    },
+    async readFile(fileID){
+      await io.beforeRead?.(fileID);
+      if(!objects.has(fileID))throw Object.assign(new Error('missing fixture object'),{statusCode:404});
+      return objects.get(fileID);
+    },
+    read(path){return this.readFile(path.startsWith('cloud://')?path:fileReference(null,path));},
+    async stat(path){return {fileID:path,bytes:(await this.read(path)).length};},
+  };
+  const provider=createTencentTtsAdapter({client:{async TextToVoice(input){
+    supplierCalls.push(input.SessionId);
+    return {Audio:wav().toString('base64')};
+  }}});
+  const ledger=new Map();
+  const scope=()=>billing.createScope({operationType:'storyAudio',context,env,holdStore:new Map(),
+    post:async(_payer,action,data)=>{
+      posts.push({action,...data});
+      if(action==='reserve'){
+        assert.ok(!ledger.has(data.operationId),'repeat reservation');
+        ledger.set(data.operationId,{status:'reserved',maxCostMinor:data.maxCostMinor});
+        return {outcome:'reserved'};
+      }
+      const record=ledger.get(data.operationId);
+      if(action==='operation')return record;
+      assert.equal(data.outcome.kind,'succeeded');
+      assert.notEqual(record.status,'settled','repeat success settlement');
+      record.status='settled';record.actualCostMinor=data.outcome.verifiedCostMinor;
+      return {outcome:'settled',status:record.status,actualCostMinor:record.actualCostMinor};
+    }});
+  const repo=repoFactory({db,command:{in:value=>value}});
+  repo.assertNarrationSource=async()=>{};
+  function coldWorker(){
+    const processor=processorFactory({repo,provider,storage,inspectWav,publisher:createNarrationPublisher({storage}),now:()=>new Date(ms).toISOString()});
+    const wallet=scope();
+    return ()=>billing.runScope(wallet,()=>processor.process(job));
+  }
+  return {job,repo,coldWorker,io,objects,writes,posts,supplierCalls,
+    advance:delta=>{ms+=delta;},operation:()=>rows.get(job.operationId),segments:()=>repo.listNarrationSegments(job.operationId)};
+}
+
+function narrationBarrier() {
+  let signal,release;
+  return {reached:new Promise(resolve=>{signal=resolve;}),resume:new Promise(resolve=>{release=resolve;}),signal,release};
+}
+
+test('CloudBase late and duplicate TTS polls cannot roll a paid prefix or its parent back',async()=>{
+  const f=cloudNarrationFixture(),run=f.coldWorker();
+  const storage=narrationBarrier(),late=narrationBarrier();
+  f.io.beforeWrite=async path=>{
+    if(!path.endsWith('/00000.wav'))return;
+    storage.signal();await storage.resume;
+  };
+  await run();
+  assert.ok((await f.segments()).length>1);
+  const first=run();
+  await storage.reached;
+  f.advance(91_000);
+  assert.equal((await run()).status,'unknown');
+  assert.equal(f.operation().status,'unknown');
+  const update=f.repo.updateNarrationSegment;
+  f.repo.updateNarrationSegment=async(id,index,expected,patch)=>{
+    if(index===0&&patch.status==='unknown'){late.signal();await late.resume;}
+    return update(id,index,expected,patch);
+  };
+  const old=run();
+  await late.reached;
+  try{
+    storage.release();
+    assert.equal((await first).status,'ready');
+    assert.equal(f.operation().status,'processing');
+    assert.deepEqual((await f.segments()).slice(0,2).map(part=>part.status),['ready','queued']);
+    assert.equal(await update(f.job.operationId,0,{status:'ready',parentGeneration:1,attempt:1},{status:'failed'}),false);
+    assert.equal((await run()).status,'ready');
+  }finally{late.release();}
+  assert.equal((await old).status,'stale');
+  for(const status of ['unknown','failed','ready']){
+    assert.equal(await update(f.job.operationId,0,{status:'unknown',parentGeneration:1,attempt:1},{status}),false);
+  }
+  assert.equal(f.operation().status,'processing');
+  const count=(await f.segments()).length;
+  for(let i=2;i<count;i++)assert.equal((await run()).status,'ready');
+  assert.equal((await run()).status,'ready');
+  assert.equal(f.operation().status,'ready');
+  assert.equal(await update(f.job.operationId,0,{status:'ready',parentGeneration:1,attempt:1},{status:'failed'}),false);
+  assert.equal(f.supplierCalls.length,count);
+  assert.equal(new Set(f.supplierCalls).size,count);
+  assert.equal(f.posts.filter(row=>row.action==='reserve').length,count);
+  assert.equal(f.posts.filter(row=>row.outcome?.kind==='succeeded').length,count);
+  assert.equal(f.writes.filter(path=>path.includes('/works/')).length,1);
+});
+
+test('CloudBase segment and blocking parent update together, and a stale attempt cannot write either',async()=>{
+  const f=cloudNarrationFixture(),run=f.coldWorker();
+  await run();
+  const update=(status,attempt,patch)=>f.repo.updateNarrationSegment(f.job.operationId,0,{status,parentGeneration:1,attempt},patch);
+  assert.equal(await update('queued',0,{status:'submitting',attempt:1}),true);
+  f.io.beforeSet=async id=>{if(id===f.job.operationId)throw Error('injected parent write failure');};
+  await assert.rejects(update('submitting',1,{status:'unknown',error:{code:'TTS_RESULT_UNKNOWN'}}),/injected parent write failure/);
+  assert.equal((await f.segments())[0].status,'submitting');
+  assert.equal(f.operation().status,'processing');
+  delete f.io.beforeSet;
+  assert.equal(await update('submitting',1,{status:'unknown',error:{code:'TTS_RESULT_UNKNOWN'}}),true);
+  assert.equal(f.operation().blockedOnSegment,0);
+  assert.equal(await update('unknown',1,{status:'queued'}),true);
+  assert.equal(await update('queued',1,{status:'submitting',attempt:2}),true);
+  assert.equal(await update('submitting',1,{status:'failed'}),false);
+  assert.equal((await f.segments())[0].attempt,2);
+  assert.equal(f.operation().status,'processing');
+});
+
+test('CloudBase final TTS preparation restarts from paid fragments after a read failure or pre-upload interruption',async()=>{
+  const f=cloudNarrationFixture({text:'fixture'}),first=f.coldWorker();
+  await first();
+  assert.equal((await first()).status,'ready');
+  const [part]=await f.segments();
+  f.io.beforeRead=async fileID=>{if(fileID===part.fileID)throw Error('injected transient read');};
+  assert.equal((await first()).error.code,'TTS_SEGMENT_READ_RETRY');
+  assert.equal(f.operation().status,'processing');
+  assert.equal(f.operation().publicationStartedAt,undefined);
+  delete f.io.beforeRead;
+  f.io.beforeSet=async(_id,record)=>{if(record.status==='storing')throw Error('injected pre-claim interruption');};
+  await assert.rejects(f.coldWorker()(),/injected pre-claim interruption/);
+  assert.equal(f.operation().publicationStartedAt,undefined);
+  assert.equal(f.writes.filter(path=>path.includes('/works/')).length,0);
+  delete f.io.beforeSet;
+  const restart=f.coldWorker();
+  assert.equal((await restart()).status,'ready');
+  assert.equal((await restart()).status,'ready');
+  assert.equal(f.supplierCalls.length,1);
+  assert.equal(f.posts.filter(row=>row.action==='reserve').length,1);
+  assert.equal(f.posts.filter(row=>row.outcome?.kind==='succeeded').length,1);
+  assert.equal(f.writes.filter(path=>path.includes('/works/')).length,1);
+});
+
+test('missing paid TTS fragment and unknown final upload each wait for evidence',async t=>{
+  for(const kind of ['missing fragment','unconfirmed upload']){
+    await t.test(kind,async()=>{
+      const f=cloudNarrationFixture({text:'fixture'}),run=f.coldWorker();
+      await run();
+      await run();
+      const [part]=await f.segments(),saved=f.objects.get(part.fileID);
+      if(kind==='missing fragment'){
+        f.objects.delete(part.fileID);
+        assert.equal((await run()).error.code,'TTS_SEGMENT_OBJECT_MISSING');
+        assert.equal(f.operation().status,'unknown');
+        assert.equal(f.operation().publicationStartedAt,undefined);
+        f.objects.set(part.fileID,saved);
+        assert.equal((await f.coldWorker()()).status,'ready');
+        assert.equal(f.writes.filter(path=>path.includes('/works/')).length,1);
+      }else{
+        f.io.beforeWrite=async path=>{if(path.includes('/works/'))throw Error('injected transport interruption');};
+        await assert.rejects(run(),/injected transport interruption/);
+        assert.equal(f.operation().status,'storing');
+        f.advance(181_000);
+        const retry=f.coldWorker();
+        assert.equal((await retry()).error.code,'TTS_WORK_UPLOAD_UNKNOWN');
+        assert.equal(f.operation().status,'unknown');
+        assert.equal((await retry()).status,'unknown');
+        assert.equal(f.writes.filter(path=>path.includes('/works/')).length,1);
+      }
+      assert.equal(f.supplierCalls.length,1);
+      assert.equal(f.posts.filter(row=>row.action==='reserve').length,1);
+      assert.equal(f.posts.filter(row=>row.outcome?.kind==='succeeded').length,1);
+    });
+  }
+});
+
+test('a stale final-object read cannot downgrade a concurrently published narration',async()=>{
+  const f=cloudNarrationFixture({text:'fixture'}),run=f.coldWorker();
+  await run();
+  await run();
+  const write=narrationBarrier(),read=narrationBarrier();
+  f.io.beforeWrite=async path=>{
+    if(path.includes('/works/')){write.signal();await write.resume;}
+  };
+  f.io.beforeRead=async id=>{
+    if(id.includes('/works/')){
+      read.signal();await read.resume;
+      throw Object.assign(new Error('stale missing snapshot'),{statusCode:404});
+    }
+  };
+  const publish=run();
+  await write.reached;
+  f.advance(181_000);
+  const stale=f.coldWorker()();
+  await read.reached;
+  try{
+    write.release();
+    assert.equal((await publish).status,'ready');
+  }finally{read.release();}
+  assert.equal((await stale).status,'stale');
+  assert.equal(f.operation().status,'ready');
+  assert.equal(f.supplierCalls.length,1);
+  assert.equal(f.posts.filter(row=>row.action==='reserve').length,1);
+  assert.equal(f.posts.filter(row=>row.outcome?.kind==='succeeded').length,1);
+  assert.equal(f.writes.filter(path=>path.includes('/works/')).length,1);
+});
+
+test('strict TTS recovery ignores hold-only evidence and retries a saved verified charge at the frozen amount',async()=>{
+  const billing=require('../cloudfunctions/storyAudio/computeBilling');
+  const identity={APPID:'wxfixture',OPENID:'strict_receipt_fixture'};
+  const request={text:'fixture',sessionId:'strict-receipt-fixture',voiceType:101001};
+  let supplierCalls=0, settleCalls=0, reservation, walletStatus='submission_unknown', actualCostMinor;
+  const adapter=createTencentTtsAdapter({requireVerifiedReceipt:()=>true,client:{async TextToVoice(){
+    supplierCalls++; return {Audio:wav().toString('base64')};
+  }}});
+  let store=new Map();
+  const durable=new Map();
+  const db={collection(name){
+    assert.equal(name,'compute_billing_holds');
+    return {doc(id){return {
+      async get(){return {data:durable.get(id)};},
+      async set({data}){durable.set(id,structuredClone(data));},
+    };}};
+  }};
+  const env={SHIGUANG_COMPUTE_ENABLED:'true',COMPUTE_PRICE_TENCENT_TTS_PREMIUM_PER_100_CHARS_UNITS:'2'};
+  const post=async(_identity,action,fields)=>{
+    if(action==='reserve'){reservation=fields;return {outcome:'reserved'};}
+    if(action==='operation') {
+      if(reservation)assert.equal(fields.requestHash,reservation.requestHash);
+      return {status:walletStatus,maxCostMinor:reservation?.maxCostMinor||42,actualCostMinor};
+    }
+    assert.equal(action,'settle');
+    settleCalls++;
+    assert.equal(fields.outcome.verifiedCostMinor,reservation.maxCostMinor);
+    if(settleCalls===1)throw new Error('lost acknowledgement');
+    walletStatus='settled';actualCostMinor=fields.outcome.verifiedCostMinor;
+    return {outcome:'settled',actualCostMinor};
+  };
+  const scope=(action)=>billing.runScope(billing.createScope({context:identity,operationType:'storyAudio',env,post,db,holdStore:store}),action);
+  await assert.rejects(scope(()=>adapter.settleStored(request)),{code:'COMPUTE_SETTLEMENT_PENDING'});
+  assert.equal(settleCalls,0);
+  await assert.rejects(scope(()=>adapter.synthesize(request,async()=>{})),{code:'COMPUTE_SETTLEMENT_PENDING'});
+  assert.equal(settleCalls,1);
+  env.COMPUTE_PRICE_TENCENT_TTS_PREMIUM_PER_100_CHARS_UNITS='999';
+  store=new Map();
+  await scope(()=>adapter.settleStored(request));
+  store=new Map();
+  await scope(()=>adapter.settleStored(request));
+  assert.equal(settleCalls,2);
+  assert.equal(supplierCalls,1);
 });

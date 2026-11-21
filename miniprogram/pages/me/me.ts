@@ -45,6 +45,7 @@ Page({
     protagonistNameInput: "",
     roomSaving: false,
     computeBalance: "正在读取…",
+    computeRegistrationRequired: false,
     computeRate: "",
     textComputeRows: [] as TextComputeRow[],
     textComputeHint: "正在读取文字用量…",
@@ -118,8 +119,13 @@ Page({
     this._computeReading = true;
     const epoch = this._computeEpoch;
     try {
-      const computeBalance = formatComputeBalance(await loadSharedComputeBalance());
-      if (this._computeVisible && epoch === this._computeEpoch) this.setData({ computeBalance });
+      const balance = await loadSharedComputeBalance();
+      if (this._computeVisible && epoch === this._computeEpoch) {
+        this.setData({
+          computeBalance: balance === null ? "待绑定或开户" : formatComputeBalance(balance),
+          computeRegistrationRequired: balance === null,
+        });
+      }
     }
     catch { if (this._computeVisible && epoch === this._computeEpoch) this.setData({ computeBalance: "暂不可用，请稍后重试" }); }
     finally { this._computeReading = false; }

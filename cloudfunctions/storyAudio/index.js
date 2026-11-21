@@ -1,4 +1,5 @@
 const cloud=require('wx-server-sdk');
+const {rolloutSubject,assertLegacyAudioDispatch}=require('./audioRollout');
 const {StoryAudioError}=require('./core');
 const {capabilityConfigFromEnv}=require('./capabilities');
 const {createStoryAudioHandlers}=require('./flow');
@@ -53,16 +54,28 @@ exports.main=async (event={},context={},dependencies={})=>{
     const ctx=await resolveStoryAudioIdentity(db,openid);
     ctx.appId=String(wx.APPID||'');
     const action=String(event?.action || '');
-    if(action==='capabilities')return handlers.capabilities(ctx);
-    if(action==='createMusic'){const result=await music.create(ctx,event);return {operation:require('./core').publicOperation(result.operation)};}
-    if(action==='create')return handlers.create(ctx,event);
-    if(action==='status')return handlers.status(ctx,event);
+    if(action==='capabilities'){
+      const caps=handlers.capabilities(ctx);
+      return process.env.SHIGUANG_AUDIO_CANARY_DISCOVERY_ENABLED==='true' &&
+        require('./canary').canaryMember(wx,ctx.familyId) ? {...caps,chapterRoute:'canary'} : caps;
+    }
+    if(action==='createMusic'){assertLegacyAudioDispatch(wx,process.env);const result=await music.create(ctx,event);return {operation:require('./core').publicOperation(result.operation)};}
+    if(action==='create'){
+      assertLegacyAudioDispatch(wx,process.env);
+      if(String(event.requestId||'').startsWith('audio-canary-v1-'))throw new StoryAudioError('INVALID_INPUT','灰度朗读须使用原入口');
+      return handlers.create(ctx,event);
+    }
+    if(action==='status')return handlers.status(ctx,event,{
+      advance:!rolloutSubject(wx,process.env)||process.env.SHIGUANG_AUDIO_CANARY_LEGACY_RECOVERY_ENABLED==='true',
+    });
     if(action==='voicePrepare'){
+      assertLegacyAudioDispatch(wx,process.env);
       const prepared=await voiceHandlers.prepare(ctx,event);
       if(prepared.profile.status==='preparing_text')prepared.profile=(await advanceVoice(ctx,event.profileId)).profile;
       return prepared;
     }
     if(action==='voiceRegisterSample'){
+      assertLegacyAudioDispatch(wx,process.env);
       const registered=await voiceHandlers.registerSample(ctx,event);
       if(registered.profile.status==='sample_registered')registered.profile=(await advanceVoice(ctx,event.profileId)).profile;
       return registered;

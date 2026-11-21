@@ -152,28 +152,28 @@ export async function organizeMemory(
   if (!await requestAiConsent()) return { ...fallback, fallbackReason: "consent-declined" };
 
   try {
-    const response = await withComputeRequest(`organizeMemory:${input.memoryId}:${transcript.join("|")}`, (computeRequestId) => measurePerformance("ai.organize", () => wx.cloud.callFunction({
+    const data = {
+      memoryId: input.memoryId,
+      ...(input.articleGuidance ? {articleGuidance:true} : {}),
+      ...(input.materialSourceId ? {materialSourceId:input.materialSourceId} : {}),
+      memoryType: input.memoryType,
+      memberName: input.memberName,
+      storyTitle: input.storyTitle,
+      consentVersion: currentConsentVersion(),
+      ...(input.writingMode ? { writingMode: input.writingMode } : {}),
+      ...(input.writingInstruction !== undefined ? { writingInstruction: input.writingInstruction } : {}),
+      ...(input.expectedSavedText !== undefined ? {
+        sourceOnly: true,
+        expectedText: input.expectedSavedText,
+        sourceRevisionId: input.expectedSourceRevisionId,
+        transcript,
+        ...(input.photoReference ? {photoReference: input.photoReference} : {}),
+        ...(input.conversation ? { conversation: input.conversation } : {}),
+      } : {}),
+    };
+    const response = await withComputeRequest(`organizeMemory:${JSON.stringify(data)}`, (computeRequestId) => measurePerformance("ai.organize", () => wx.cloud.callFunction({
       name: "organizeMemory",
-      data: {
-        memoryId: input.memoryId,
-        ...(input.articleGuidance ? {articleGuidance:true} : {}),
-        ...(input.materialSourceId ? {materialSourceId:input.materialSourceId} : {}),
-        memoryType: input.memoryType,
-        memberName: input.memberName,
-        storyTitle: input.storyTitle,
-        consentVersion: currentConsentVersion(),
-        ...(input.writingMode ? { writingMode: input.writingMode } : {}),
-        ...(input.writingInstruction !== undefined ? { writingInstruction: input.writingInstruction } : {}),
-        ...(input.expectedSavedText !== undefined ? {
-          sourceOnly: true,
-          expectedText: input.expectedSavedText,
-          sourceRevisionId: input.expectedSourceRevisionId,
-          transcript,
-          ...(input.photoReference ? {photoReference: input.photoReference} : {}),
-          ...(input.conversation ? { conversation: input.conversation } : {}),
-        } : {}),
-        computeRequestId,
-      },
+      data: { ...data, computeRequestId },
     })));
     if (input.materialSourceId && (response.result as CloudOrganizedMemoryResult | undefined)?.materialReadingApplied !== true) {
       throw new Error('材料文字尚未得到云端确认，不能生成成文预览');

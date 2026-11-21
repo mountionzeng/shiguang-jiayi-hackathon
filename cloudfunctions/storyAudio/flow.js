@@ -1,17 +1,25 @@
 const core=require('./core');
 const {playbackFor}=require('./access');
 
-function createStoryAudioHandlers({repo,capabilityConfig={},processOperation,now=()=>new Date().toISOString(),log=console}) {
+function createStoryAudioHandlers({repo,capabilityConfig={},processOperation,canary,now=()=>new Date().toISOString(),log=console}) {
+  const operationKey=(ctx,requestId)=>(canary?'canary_':'')+ctx.familyId+'_'+requestId;
   const capabilities=ctx=>({...core.publicCapabilities(capabilityConfig),...(ctx?.openid?{accountScope:core.digest('voice-account:'+ctx.openid).slice(0,24)}:{})});
   async function create(ctx,event) {
     if(!ctx?.familyId||!ctx?.openid)throw new core.StoryAudioError('AUTH_REQUIRED','请重新登录');
-    const input=core.normalizeCreateInput(event), operationId=ctx.familyId+'_'+input.requestId;
+    const input=core.normalizeCreateInput(event), operationId=operationKey(ctx,input.requestId);
+    if(canary&&(input.blockId||input.voice.kind!=='official'||input.background)){
+      throw new core.StoryAudioError('CANARY_NARRATION_ONLY','灰度仅开放章节标准朗读，不支持文章模块、复刻音色或背景音');
+    }
     const fingerprint=core.digest(input);
     const existing=await repo.getOperation(operationId);
     if(existing) {
+      if(canary && (existing.billingIdentity?.APPID!==ctx.appId || existing.requesterOpenid!==ctx.openid)){
+        throw new core.StoryAudioError('OPERATION_NOT_FOUND','找不到这次声音制作');
+      }
       if(existing.fingerprint!==fingerprint)throw new core.StoryAudioError('REQUEST_CONFLICT','声音请求编号已用于其他设置');
       return {operation:core.publicOperation(existing)};
     }
+    if(canary)await canary.assertCreate(ctx);
     const available=capabilities();
     if(!available.submission.enabled)throw new core.StoryAudioError('AUDIO_NOT_READY','有声故事仍在安全验证中，暂时不会提交制作');
     if(!available.tts.enabled)throw new core.StoryAudioError('AUDIO_NOT_CONFIGURED','朗读服务尚未完成费用和权限核验');
@@ -45,13 +53,14 @@ function createStoryAudioHandlers({repo,capabilityConfig={},processOperation,now
     }
     return {operation:core.publicOperation(operation)};
   }
-  async function status(ctx,event) {
+  async function status(ctx,event,{advance=true}={}) {
     if(!ctx?.familyId||!ctx?.openid)throw new core.StoryAudioError('AUTH_REQUIRED','请重新登录');
     if(!core.validRequestId(event?.requestId))throw new core.StoryAudioError('INVALID_INPUT','声音请求编号无效');
-    const id=ctx.familyId+'_'+String(event?.requestId||'');
+    const id=operationKey(ctx,event.requestId);
     let operation=await repo.getOperation(id);
-    if(!operation||operation.requesterOpenid!==ctx.openid)throw new core.StoryAudioError('OPERATION_NOT_FOUND','找不到这次声音制作');
-    if(typeof processOperation==='function'&&['queued','processing','storing','submitted'].includes(operation.status)){
+    if(!operation||operation.requesterOpenid!==ctx.openid||(canary&&operation.billingIdentity?.APPID!==ctx.appId))throw new core.StoryAudioError('OPERATION_NOT_FOUND','找不到这次声音制作');
+    if(advance&&typeof processOperation==='function'&&(['queued','processing','storing','submitted'].includes(operation.status)||
+        (operation.kind==='narration'&&operation.status==='unknown'))){
       try{operation=await processOperation(operation)||await repo.getOperation(id)||operation;}
       catch(error){log.error('story audio processing deferred',{code:error?.code||'STORY_AUDIO_PROCESSING_ERROR'});operation=await repo.getOperation(id)||operation;}
     }

@@ -3,6 +3,7 @@ const memory = require("./memory");
 const { classifyAigcMetadataError } = require("./aigcMetadata");
 
 const RECENT_JOB_WINDOW_MS = 24 * 60 * 60 * 1000;
+const REJECTED_BEFORE_CREATE = "rejected_before_create";
 const SWEEP_BATCH = 10;
 /** The timer shares the function's 60-second timeout; stop starting new work well before it. */
 const SWEEP_BUDGET_MS = 20_000;
@@ -19,6 +20,13 @@ function trustedBillingIdentity(ctx) {
   const OPENID = String((ctx && (ctx.openid || ctx.OPENID)) || "").trim();
   if (!/^wx[0-9A-Za-z_-]{1,80}$/.test(APPID) || !/^[0-9A-Za-z_-]{1,128}$/.test(OPENID)) return null;
   return { APPID, OPENID };
+}
+
+function submissionResult(job) {
+  if (job.status === REJECTED_BEFORE_CREATE) {
+    return { job: null, rejection: { state: REJECTED_BEFORE_CREATE, code: "ART_DIRECTION_BLOCKED", requestId: job.requestId } };
+  }
+  return { job: core.publicJob(job) };
 }
 
 /**
@@ -58,6 +66,17 @@ function createStoryImageHandlers(deps) {
       JSON.stringify(existing.phoneReferencePhotoIds || []) !== JSON.stringify(input.phoneReferencePhotoIds || [])) {
       throw new core.StoryImageError("REQUEST_CONFLICT", "这次请求的章节或参考图已经变化，请重新操作");
     }
+  };
+  const replaySubmission = (existing, input, ctx) => {
+    if (existing.status === REJECTED_BEFORE_CREATE) {
+      if (existing.requestHash !== core.textHash(JSON.stringify(input)) || existing.requesterOpenId !== ctx.openid ||
+          (existing.billingIdentity?.APPID && existing.billingIdentity.APPID !== trustedBillingIdentity(ctx)?.APPID)) {
+        throw new core.StoryImageError("REQUEST_CONFLICT", "这次请求的章节或参考图已经变化，请重新操作");
+      }
+    } else {
+      assertSameRequest(existing, input);
+    }
+    return submissionResult(existing);
   };
   async function assertStorySource(job) {
     if (job.memoryId) {
@@ -158,14 +177,25 @@ function createStoryImageHandlers(deps) {
 
     const jobId = `${input.familyId}_${input.requestId}`;
     const existing = await repo.getJob(jobId);
-    if (existing) {
-      assertSameRequest(existing,input);
-      return { job: core.publicJob(existing) };
-    }
+    if (existing) return replaySubmission(existing, input, ctx);
 
     if (input.artDirection) {
       if (!textChecker) throw new core.StoryImageError("ART_DIRECTION_CHECK_FAILED", "美术想法暂时无法审核，请稍后重试");
       const verdict = await textChecker.check({ text: input.artDirection, openid: ctx.openid });
+      if (!verdict.ok && verdict.risky === true && event.additionalImage === true && input.purpose !== "cover") {
+        const { familyId, memberId, storyId, memoryId, chapterId, purpose, requestId } = input;
+        const billingIdentity = trustedBillingIdentity(ctx);
+        const rejection = {
+          _id: jobId, familyId, requesterOpenId: ctx.openid, ...(billingIdentity ? { billingIdentity } : {}),
+          memberId, storyId, ...(memoryId ? { memoryId } : {}), chapterId, purpose, requestId,
+          requestHash: core.textHash(JSON.stringify(input)),
+          status: REJECTED_BEFORE_CREATE, createdAtMs: now(),
+        };
+        // Rejection and creation contend for the same document in a transaction.
+        // Only expose a definitive rejection once that terminal receipt exists.
+        const raced = await repo.createJob(jobId, rejection);
+        return raced ? replaySubmission(raced, input, ctx) : submissionResult(rejection);
+      }
       if (!verdict.ok) throw new core.StoryImageError(
         verdict.risky ? "ART_DIRECTION_BLOCKED" : "ART_DIRECTION_CHECK_FAILED",
         verdict.risky ? "这段美术想法没通过平台审核，请改写后再试" : "美术想法暂时无法审核，请稍后重试",
@@ -241,6 +271,9 @@ function createStoryImageHandlers(deps) {
     }
     const nowMs = now();
     const dayKey = core.chinaDayKey(nowMs);
+    const sceneId = `${input.requestId}-scene`;
+    const referenceId = `${input.requestId}-reference`;
+    const hasReference = Boolean(coverReferenceUrls.length || chapterReferenceUrls.length || referenceUrl || coverStyleUrl);
 
     const billingIdentity = trustedBillingIdentity(ctx) || require("./computeBilling").contextForOpenid(ctx.openid);
     if (require("./computeBilling").billingEnabled() && !billingIdentity) {
@@ -253,6 +286,8 @@ function createStoryImageHandlers(deps) {
       requesterOpenId: ctx.openid,
       billingIdentity,
       requestId: input.requestId,
+      scenePreparation: { operationId: sceneId, status: "pending" },
+      referencePreparation: { operationId: referenceId, status: hasReference ? "pending" : "skipped" },
       memberId: input.memberId,
       storyId: input.storyId,
       ...(input.memoryId ? {memoryId: input.memoryId} : {}),
@@ -288,26 +323,48 @@ function createStoryImageHandlers(deps) {
     };
     const raced=input.memoryId ? await repo.createJobForMemory(jobId,job) : input.storyId && repo.createJobForActiveStory
       ? await repo.createJobForActiveStory(jobId,job)
-      : (await repo.createJob(jobId,job),undefined);
-    if(raced) {
-      assertSameRequest(raced,input);
-      return {job:core.publicJob(raced)};
-    }
+      : await repo.createJob(jobId,job);
+    if (raced) return replaySubmission(raced, input, ctx);
     const sourceError=await assertStorySource(job);
     if(sourceError)return {job:core.publicJob({...job,status:"failed",errorCode:sourceError})};
 
-    let scene;
+    const billing = require("./computeBilling");
+    const uncertain = error => error?.billingState?.phase === "unknown" ||
+      ["SCENE_BILLING_UNKNOWN", "VISION_BILLING_UNKNOWN", "COMPUTE_REPLAY", "COMPUTE_CONFLICT", "COMPUTE_UNAVAILABLE"].includes(error?.code);
+    async function preparePart(field, operationId, work) {
+      let value, failure;
+      try { value = await billing.withStableBillingId(operationId, work); }
+      catch (error) { failure = error; }
+      try {
+        await repo.updateJob(jobId, {
+          [field]: {
+            operationId,
+            ...(failure?.billingState?.operationId ? { billingOperationId: failure.billingState.operationId } : {}),
+            status: !failure ? "succeeded" : uncertain(failure) ? "unknown" : "failed",
+            ...(failure ? { errorCode: failure.code || "SCENE_FAILED" } : {}),
+          },
+          updatedAtMs: now(),
+        });
+      } catch {
+        throw new core.StoryImageError("SCENE_BILLING_UNKNOWN", "准备结果尚未保存，请继续查看原请求");
+      }
+      if (failure) throw failure;
+      return value;
+    }
     try {
-      const [extracted, extractedReference] = await Promise.all([
-        extractScene({ ...source, purpose: input.purpose, artDirection: input.artDirection }),
-        coverReferenceUrls.length ? referenceAnalyzer.analyzeCover(coverReferenceUrls)
-          : chapterReferenceUrls.length ? (referenceAnalyzer.analyzeChapterPhotos || referenceAnalyzer.analyzeCover)(chapterReferenceUrls)
-          : referenceUrl ? referenceAnalyzer.analyze(referenceUrl)
-          : coverStyleUrl ? referenceAnalyzer.analyzeStyle(coverStyleUrl) : Promise.resolve(coverStyle),
+      const [extracted, extractedReference] = await Promise.allSettled([
+        preparePart("scenePreparation", sceneId,
+          () => extractScene({ ...source, purpose: input.purpose, artDirection: input.artDirection })),
+        hasReference ? preparePart("referencePreparation", referenceId, () =>
+          coverReferenceUrls.length ? referenceAnalyzer.analyzeCover(coverReferenceUrls)
+            : chapterReferenceUrls.length ? (referenceAnalyzer.analyzeChapterPhotos || referenceAnalyzer.analyzeCover)(chapterReferenceUrls)
+            : referenceUrl ? referenceAnalyzer.analyze(referenceUrl)
+            : referenceAnalyzer.analyzeStyle(coverStyleUrl)) : Promise.resolve(coverStyle),
       ]);
-      scene = extracted;
-      scene = core.alignSceneFigures(scene, source, input.artDirection);
-      const visualReference = core.alignVisualReference(extractedReference, source, scene, {
+      const failures = [extracted, extractedReference].filter(part => part.status === "rejected");
+      if (failures.length) throw (failures.find(part => uncertain(part.reason)) || failures[0]).reason;
+      const scene = core.alignSceneFigures(extracted.value, source, input.artDirection);
+      const visualReference = core.alignVisualReference(extractedReference.value, source, scene, {
         photoReference: chapterReferenceUrls.length > 0, trustedChapterPhoto: chapterReferenceUrls.length > 0, artDirection: input.artDirection,
       });
       const { prompt, width, height } = core.buildImagePrompt(scene, input.purpose, visualReference, source, input.artDirection);
@@ -317,7 +374,8 @@ function createStoryImageHandlers(deps) {
       await repo.updateJob(jobId, patch);
       return { job: core.publicJob({ ...job, ...patch }) };
     } catch (error) {
-      const patch = { status: "failed", errorCode: (error && error.code) || "SCENE_FAILED", updatedAtMs: now() };
+      const unknown = uncertain(error);
+      const patch = { status: unknown ? "unknown" : "failed", errorCode: (error && error.code) || "SCENE_FAILED", updatedAtMs: now() };
       await repo.updateJob(jobId, patch);
       return { job: core.publicJob({ ...job, ...patch }) };
     }
@@ -395,7 +453,7 @@ function createStoryImageHandlers(deps) {
         ...(referenceImages.length ? { referenceImages } : {}),
       }));
     } catch (error) {
-      if (error && (error.code === "COMPUTE_DISABLED" || error.code === "PRICE_NOT_CONFIGURED")) {
+      if (["COMPUTE_DISABLED", "PRICE_NOT_CONFIGURED", "COMPUTE_UNAVAILABLE"].includes(error?.code)) {
         const patch = { status: "queued", errorCode: error.code, errorMessage: error.message, updatedAtMs: now() };
         await repo.updateJob(job._id, patch);
         return { ...job, ...patch };
@@ -518,7 +576,9 @@ function createStoryImageHandlers(deps) {
     const storyId=String((event && event.storyId) || '').trim(), memberId=String((event && event.memberId) || '').trim();
     const jobId = String((event && event.jobId) || "");
     const job = jobId.startsWith(`${familyId}_`) ? await repo.getJob(jobId) : undefined;
-    if (!job || job.familyId !== familyId) throw new core.StoryImageError("JOB_NOT_FOUND", "没找到这次配图");
+    if (!job || job.familyId !== familyId || job.status === REJECTED_BEFORE_CREATE) {
+      throw new core.StoryImageError("JOB_NOT_FOUND", "没找到这次配图");
+    }
     if (job.memoryId || event.memoryId) {
       if (job.memoryId !== event.memoryId || storyId || memberId) throw new core.StoryImageError('JOB_NOT_FOUND', '没找到这次配图');
       await repo.getMemorySource(familyId, memory.memoryId(event.memoryId));
@@ -544,6 +604,42 @@ function createStoryImageHandlers(deps) {
     return { job: core.publicJob(job), image: core.publicImage(image, urls[image.fileID]) };
   }
 
+  async function recover(ctx, event) {
+    const input = core.normalizeRecoveryInput(event);
+    core.requireOwner(ctx.openid, input.familyId);
+    if (input.memoryId) await repo.getMemorySource(input.familyId, input.memoryId);
+    if (input.storyId && repo.isActiveStory && !await repo.isActiveStory(input.familyId, input.storyId)) {
+      throw new core.StoryImageError("STORY_NOT_FOUND", "这本故事书已不可用，请返回书架");
+    }
+    const matches = async job => {
+      if (!job?._id?.startsWith(input.familyId + "_") || job.familyId !== input.familyId ||
+          (job.requesterOpenId && job.requesterOpenId !== ctx.openid) ||
+          (job.billingIdentity?.OPENID && job.billingIdentity.OPENID !== ctx.openid) ||
+          (ctx.appId && job.billingIdentity?.APPID && job.billingIdentity.APPID !== ctx.appId) ||
+          String(job.memoryId || "") !== input.memoryId || job.chapterId !== input.chapterId || job.purpose !== input.purpose) return false;
+      if (input.memoryId) return true;
+      if (!input.storyId) return !job.storyId && job.memberId === input.memberId;
+      return job.storyId === input.storyId || (!job.storyId && Boolean(await repo.isJobLinkedToStory?.(input.familyId, input.storyId, job._id)));
+    };
+    if (input.requestId) {
+      const existing = await repo.getJob(input.familyId + "_" + input.requestId);
+      if (existing && (!await matches(existing) ||
+          (existing.status === REJECTED_BEFORE_CREATE && existing.billingIdentity?.APPID &&
+            existing.billingIdentity.APPID !== trustedBillingIdentity(ctx)?.APPID))) {
+        throw new core.StoryImageError("REQUEST_CONFLICT", "这次配图对应的章节已经变化，请核对原任务");
+      }
+      return existing ? submissionResult(existing) : { job: null };
+    }
+    // The gallery's recent list is for presentation. A frozen operation has no
+    // date cutoff and its original job must remain discoverable.
+    const jobs = await repo.listRecoverableJobs(input);
+    jobs.sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0) || String(b._id).localeCompare(String(a._id)));
+    for (const job of jobs) {
+      if (["submitted", "unknown"].includes(job.status) && await matches(job)) return { job: core.publicJob(job) };
+    }
+    return { job: null };
+  }
+
   async function list(ctx, event) {
     const familyId = String((event && event.familyId) || "").trim();
     core.requireOwner(ctx.openid, familyId);
@@ -564,9 +660,10 @@ function createStoryImageHandlers(deps) {
         .sort((a, b) => Number(b.createdAtMs) - Number(a.createdAtMs))
         .map(image => core.publicImage(image, urls[image.fileID])),
       pending: jobs
-        .filter(job => job.status !== "stored")
+        .filter(job => job.status !== "stored" && job.status !== REJECTED_BEFORE_CREATE)
         .sort((a, b) => Number(b.createdAtMs) - Number(a.createdAtMs))
         .map(core.publicJob),
+      finishedRequestIds: jobs.filter(job => ["stored", "failed", "blocked", "expired"].includes(job.status)).map(job => job.requestId),
       usage: { count: visible.length, bytes: visible.reduce((sum, image) => sum + Number(image.bytes || 0), 0) },
       limits: core.quotaLimits(),
     };
@@ -627,7 +724,7 @@ function createStoryImageHandlers(deps) {
       }
       try {
         if (action === "mark-failed") {
-          await repo.claimJob(job._id, ["submitted"], { status: "failed", errorCode: "SCENE_INTERRUPTED", updatedAtMs: now() });
+          await repo.claimJob(job._id, ["submitted"], { status: "unknown", errorCode: "SCENE_INTERRUPTED", updatedAtMs: now() });
         } else if (action === "mark-unknown") {
           await repo.claimJob(job._id, ["generating"], { status: "unknown", errorCode: "GENERATE_INTERRUPTED", prompt: "", updatedAtMs: now() });
         } else if (action === "release") {
@@ -687,7 +784,7 @@ function createStoryImageHandlers(deps) {
     return { ok: true, target: "story_images" };
   }
 
-  return { submit, status, list, remove, sweep, moderationResult };
+  return { submit, status, recover, list, remove, sweep, moderationResult };
 }
 
 module.exports = { createStoryImageHandlers };

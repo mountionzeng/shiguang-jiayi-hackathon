@@ -19,12 +19,18 @@ async function call<T>(action:string,data:Record<string,unknown>={},familyId?:st
   const expectedFamilyId=familyId || await currentFamilyId();
   await assertCaptureScope(expectedFamilyId);
   let response;
-  const actionKey=`capture:${action}:${String(data.sessionId||data.draftId||data.memoryId||'')}`;
+  const actionKey=`capture:${expectedFamilyId}:${action}:${String(data.id||data.sessionId||data.draftId||data.memoryId||'')}`;
   const computeRequestId=typeof data.computeRequestId==='string'?data.computeRequestId:computeOperationId(actionKey);
-  try { response=await wx.cloud.callFunction({name:'organizeMemory',data:{action,...data,expectedFamilyId,computeRequestId}}); noteComputeOperationOutcome(actionKey); }
-  catch(error){ noteComputeOperationOutcome(actionKey, error); if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(error); throw error; }
+  try { response=await wx.cloud.callFunction({name:'organizeMemory',data:{action,...data,expectedFamilyId,computeRequestId}}); }
+  catch(error){ noteComputeOperationOutcome(actionKey, error, computeRequestId); if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(error); throw error; }
   const result=response.result as T & {error?:{message?:string;code?:string}};
-  if(result?.error){ const failure=new Error(result.error.message || '素材服务尚未就绪'); if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(failure); throw failure; }
+  if(result?.error){
+    const failure=Object.assign(new Error(result.error.message || '素材服务尚未就绪'), {code:result.error.code});
+    noteComputeOperationOutcome(actionKey, failure, computeRequestId);
+    if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(failure);
+    throw failure;
+  }
+  noteComputeOperationOutcome(actionKey, undefined, computeRequestId);
   await assertCaptureScope(expectedFamilyId);
   return result;
 }

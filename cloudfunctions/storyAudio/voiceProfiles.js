@@ -21,7 +21,13 @@ const owned=async(repo,ctx,profileId)=>{
 };
 
 function createVoiceProfileHandlers({repo,capabilityConfig={},now=()=>new Date().toISOString()}) {
-  const ensureEnrollment=()=>{if(!capabilityConfig.voiceEnrollmentEnabled||!capabilityConfig.pricingVersion)throw new core.StoryAudioError('VOICE_ENROLLMENT_NOT_READY','自己的声音仍在核验，暂时不会上传录音');};
+  const ensureEnrollment=()=>{
+    if(capabilityConfig.voiceTrainingError){
+      const {code,message}=capabilityConfig.voiceTrainingError;
+      throw new core.StoryAudioError(code,message);
+    }
+    if(!capabilityConfig.voiceEnrollmentEnabled||!capabilityConfig.pricingVersion)throw new core.StoryAudioError('VOICE_ENROLLMENT_NOT_READY','自己的声音仍在核验，暂时不会上传录音');
+  };
   async function prepare(ctx,event) {
     auth(ctx);ensureEnrollment();
     if(!core.validVoiceProfileId(event?.profileId)||!core.validRequestId(event?.requestId)||event?.consentVersion!=='voice-clone-v1'||![1,2].includes(event?.voiceGender))throw new core.StoryAudioError('INVALID_INPUT','声音授权信息无效');

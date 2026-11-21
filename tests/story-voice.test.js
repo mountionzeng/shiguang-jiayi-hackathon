@@ -137,7 +137,7 @@ function voiceJobFixture({createFails=false,status='sample_registered',now='2026
     async create(input){createCalls++;assert.equal(input.gender,1);if(createFails)throw new Error('connection lost');return {taskId:'task-private'};},
     async status(){return {status:'ready',taskId:'task-private',fastVoiceType:'voice-private',expiresAt:'2027-01-01T00:00:00Z'};},
   };
-  const processor=createVoiceJobProcessor({repo,provider,storage:{async stat(){return {bytes:3};},async read(_fileID,options){assert.equal(options.maxBytes,2*1024*1024+1);return Buffer.from('wav');}},inspectWav:()=>({durationMs:6000,bytes:3,format:'wav',channels:1,bitsPerSample:16,sampleRate:24000}),now:()=>now});
+  const processor=createVoiceJobProcessor({repo,provider,authorizeTraining:()=>true,storage:{async stat(){return {bytes:3};},async read(_fileID,options){assert.equal(options.maxBytes,2*1024*1024+1);return Buffer.from('wav');}},inspectWav:()=>({durationMs:6000,bytes:3,format:'wav',channels:1,bitsPerSample:16,sampleRate:24000}),now:()=>now});
   return {processor,profile:()=>profile,createCalls:()=>createCalls};
 }
 
@@ -163,7 +163,7 @@ test('voice worker obtains provider reading text before any sample is recorded',
 test('voice worker claims provider stages and rejects oversized storage before reading',async()=>{
   let profile={id:'voice-size',familyId:'family_owner',status:'sample_registered',generation:1,voiceGender:1,sample:{fileID:'cloud://large'},trainingText:{textId:'text',expiresAt:'2026-09-25T00:00:00.000Z'}},reads=0;
   const repo={async getVoiceProfile(){return structuredClone(profile);},async updateVoiceProfile(_family,_id,expected,patch){if(Object.entries(expected).some(([key,value])=>profile[key]!==value))return false;profile={...profile,...patch};return true;}};
-  const processor=createVoiceJobProcessor({repo,provider:{},storage:{async stat(){return {bytes:2*1024*1024+1};},async read(){reads++;}},inspectWav:()=>({}),now:()=> '2026-09-18T11:00:00.000Z'});
+  const processor=createVoiceJobProcessor({repo,provider:{},authorizeTraining:()=>true,storage:{async stat(){return {bytes:2*1024*1024+1};},async read(){reads++;}},inspectWav:()=>({}),now:()=> '2026-09-18T11:00:00.000Z'});
   const result=await processor.process({familyId:'family_owner',profileId:'voice-size',generation:1});
   assert.equal(result.status,'failed');
   assert.equal(reads,0);
@@ -173,7 +173,7 @@ test('concurrent voice jobs call the training text provider only once',async()=>
   let profile={id:'voice-concurrent',familyId:'family_owner',status:'preparing_text',generation:1},calls=0;
   const repo={async getVoiceProfile(){return structuredClone(profile);},async updateVoiceProfile(_family,_id,expected,patch){if(Object.entries(expected).some(([key,value])=>profile[key]!==value))return false;profile={...profile,...patch};return true;}};
   const provider={async trainingText(){calls++;await new Promise(resolve=>setTimeout(resolve,5));return {textId:'text',text:'训练文字'};}};
-  const processor=createVoiceJobProcessor({repo,provider,storage:{},inspectWav:()=>({}),now:()=> '2026-09-18T11:00:00.000Z'});
+  const processor=createVoiceJobProcessor({repo,provider,authorizeTraining:()=>true,storage:{},inspectWav:()=>({}),now:()=> '2026-09-18T11:00:00.000Z'});
   await Promise.all([processor.process({familyId:'family_owner',profileId:'voice-concurrent',generation:1}),processor.process({familyId:'family_owner',profileId:'voice-concurrent',generation:1})]);
   assert.equal(calls,1);
   assert.equal(profile.status,'awaiting_sample');

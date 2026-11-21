@@ -128,7 +128,7 @@ function priceCatalogMissing() {
 
 test("success settles once, an explicit refusal releases, and a timeout keeps the hold", async () => {
   billing.resetBillingStateForTests();
-  for (const [status, kind] of [[200, "succeeded"], [422, "not_charged_failure"]]) {
+  for (const [status, kind] of [[200, "succeeded"], [422, "not_charged_failure"], [408, "submission_unknown"], [503, "submission_unknown"]]) {
     const wallet = bridge();
     const store = new Map();
     const box = scope(wallet.post, store, { requestId: "request-" + status });
@@ -180,7 +180,8 @@ test("retries, conflicts and a second user do not double-charge or share a resul
   assert.equal(conflictCalls.length, 0);
   const other = { APPID: "wx1234", OPENID: "other_user" };
   const otherWallet = bridge();
-  const otherScope = scope(otherWallet.post, new Map());
+  // Both users hit the same cloud instance and request ID.
+  const otherScope = scope(otherWallet.post, store);
   otherScope.context = other;
   const otherRun = await run(otherScope, () => response(200, usagePayload(3, 1)), requestBody);
   await (await otherRun.result).json();

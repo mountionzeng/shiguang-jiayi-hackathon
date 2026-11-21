@@ -42,28 +42,38 @@ function inspectArtifact({audio,metadata,segment,inspectWav,fileID}) {
 
 async function recoverArtifact({operation,segment,storage,inspectWav}) {
   const paths=artifactPaths(operation,segment);
+  const audioRef=segment.artifactLocation?.audio || paths.audio;
+  const metadataRef=segment.artifactLocation?.metadata || paths.metadata;
   try{
     const [metadataBuffer,audio,stat]=await Promise.all([
-      storage.read(paths.metadata,{maxBytes:128*1024}),
-      storage.read(paths.audio,{maxBytes:MAX_SEGMENT_BYTES+1}),
-      storage.stat(paths.audio),
+      storage.read(metadataRef,{maxBytes:128*1024}),
+      storage.read(audioRef,{maxBytes:MAX_SEGMENT_BYTES+1}),
+      storage.stat(audioRef),
     ]);
     if(Number(stat?.bytes)>MAX_SEGMENT_BYTES)throw Object.assign(new Error('朗读片段过大'),{code:'TTS_AUDIO_TOO_LARGE'});
     const metadata=JSON.parse(Buffer.from(metadataBuffer).toString('utf8'));
-    return inspectArtifact({audio,metadata,segment,inspectWav,fileID:stat?.fileID||paths.audio});
+    return inspectArtifact({audio,metadata,segment,inspectWav,fileID:stat?.fileID||audioRef});
   }catch{return undefined;}
 }
 
-async function persistArtifact({operation,segment,result,storage,inspectWav}) {
+async function persistArtifact({operation,segment,result,storage,inspectWav,rememberLocation}) {
   const audio=Buffer.from(result.audioBase64,'base64');
   if(!audio.length||audio.length>MAX_SEGMENT_BYTES)throw Object.assign(new Error('腾讯云返回的朗读音频大小无效'),{code:'TTS_AUDIO_TOO_LARGE'});
   const paths=artifactPaths(operation,segment),metadata={version:1,segmentDigest:segment.digest,audioDigest:hash(audio),subtitles:result.subtitles||[]};
+  const valid=inspectArtifact({audio,metadata,segment,inspectWav,fileID:paths.audio});
+  let artifactLocation;
   try{
-    await storage.write(paths.metadata,Buffer.from(JSON.stringify(metadata)),{contentType:'application/json',private:true,ifAbsent:true});
+    const receipt=await storage.write(paths.metadata,Buffer.from(JSON.stringify(metadata)),{contentType:'application/json',private:true,ifAbsent:true});
+    artifactLocation=storage.fileReference
+      ? {metadata:receipt.fileID,audio:storage.fileReference(receipt.fileID,paths.audio)}
+      : paths;
+    // Publish the locator before the audio PUT. Another instance can verify
+    // the same object even if the PUT completed but its response was lost.
+    if(!await rememberLocation(artifactLocation))throw new Error('TTS_ARTIFACT_LOCATION_NOT_SAVED');
     const written=await storage.write(paths.audio,audio,{contentType:'audio/wav',private:true,ifAbsent:true});
-    return inspectArtifact({audio,metadata,segment,inspectWav,fileID:written?.fileID||paths.audio});
+    return {...valid,fileID:written?.fileID||artifactLocation.audio};
   }catch(error){
-    const recovered=await recoverArtifact({operation,segment,storage,inspectWav});
+    const recovered=await recoverArtifact({operation,segment:{...segment,artifactLocation},storage,inspectWav});
     if(recovered)return recovered;
     throw error;
   }
@@ -107,7 +117,28 @@ function createNarrationJobProcessor({repo,provider,storage,publisher,inspectWav
   }
 
   async function finishSegment(operation,segment,artifact) {
-    return repo.updateNarrationSegment(operation.id,segment.index,{status:segment.status,parentGeneration:operation.generation},{status:'ready',...artifact,completedAt:now(),updatedAt:now()});
+    const updated=await updateSubmitting(operation,segment,{status:'ready',...artifact,error:null,completedAt:now()});
+    if(updated)await updateOperation(operation,'unknown',{status:'processing',error:null});
+    return updated;
+  }
+
+  async function updateSubmitting(operation,segment,patch) {
+    for(const status of ['submitting','unknown']){
+      const accepted=await repo.updateNarrationSegment(operation.id,segment.index,
+        {status,parentGeneration:operation.generation},{...patch,updatedAt:now()});
+      if(accepted)return true;
+    }
+    return false;
+  }
+
+  async function runBilledSegment(operation, segment, action) {
+    const billing=require('./computeBilling');
+    const env=operation.billingEnv || billing.currentScope()?.env || process.env;
+    const context=operation.billingIdentity || billing.contextForOpenid(operation.requesterOpenid, env);
+    if(!context) {
+      throw Object.assign(new Error('朗读计费身份尚未冻结，不能继续合成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
+    }
+    return billing.billAs({operationType:'storyAudio',stableId:segment.sessionId,context,env},action);
   }
 
   async function process(job) {
@@ -124,26 +155,60 @@ function createNarrationJobProcessor({repo,provider,storage,publisher,inspectWav
       const initialized=await repo.initializeNarration(operation.id,{status:'queued',generation:operation.generation},{status:'processing',segmentCount:parts.length,updatedAt:now()},parts);
       return initialized?{...operation,status:'processing',segmentCount:parts.length}:{status:'stale'};
     }
-    if(operation.status!=='processing')return operation;
+    if(!['processing','unknown','storing'].includes(operation.status))return operation;
     const segments=await repo.listNarrationSegments(operation.id);
     if(segments.length!==operation.segmentCount){await updateOperation(operation,'processing',{status:'failed',error:{code:'TTS_SEGMENTS_MISSING',message:'朗读片段记录不完整'}});return {status:'failed'};}
-    const blocking=segments.find(segment=>['unknown','failed'].includes(segment.status));
-    if(blocking){const status=blocking.status==='unknown'?'unknown':'failed';await updateOperation(operation,'processing',{status,error:blocking.error});return {status,error:blocking.error};}
+    const blocking=segments.find(segment=>segment.status==='failed');
+    if(blocking){await updateOperation(operation,operation.status,{status:'failed',error:blocking.error});return {status:'failed',error:blocking.error};}
     const segment=segments.find(item=>item.status!=='ready');
     if(!segment){
       const narration=buildTimeline(segments,Number(operation.segmentPauseMs||0));
       if(!await sourceAllowed(operation))return {status:'cancelled'};
-      const work=publisher?await publisher.publish({operation,segments,narration}):undefined;
-      const accepted=await updateOperation(operation,'processing',{status:'ready',narration,...(work?{work}:{}),completedAt:now()});
+      let work;
+      if(publisher){
+        if(operation.status==='storing'||operation.publicationStartedAt){
+          work=await publisher.recover?.({operation,segments,narration});
+          if(!work){
+            if(operation.status==='storing'&&Date.parse(now())-Date.parse(operation.publicationStartedAt)>=180_000)
+              await updateOperation(operation,'storing',{status:'unknown',error:UNKNOWN_ERROR});
+            return {status:'unknown'};
+          }
+        }else{
+          if(!await updateOperation(operation,operation.status,{status:'storing',error:null,publicationStartedAt:now()}))return {status:'stale'};
+          work=await publisher.publish({operation,segments,narration});
+          operation.status='storing';
+        }
+      }
+      const ready={status:'ready',narration,error:null,...(work?{work}:{}),completedAt:now()};
+      const accepted=await updateOperation(operation,operation.status,ready)||
+        (operation.status==='storing'&&await updateOperation(operation,'unknown',ready));
       return accepted?{...operation,status:'ready',narration,...(work?{work}:{})}:{status:'stale'};
     }
-    if(segment.status==='submitting'){
+    if(['submitting','unknown'].includes(segment.status)){
       const recovered=await recoverArtifact({operation,segment,storage,inspectWav});
-      if(recovered){await finishSegment(operation,segment,recovered);return {...segment,status:'ready',...recovered};}
+      if(recovered){
+        if(typeof provider.settleStored==='function'){
+          // Use the frozen voice parameters from this operation, even if its voice
+          // has since been disabled. Recovery only settles an existing receipt.
+          const voice=operation.voice.kind==='official'?{voiceType:Number(operation.voice.id)}:{fastVoiceType:operation.voice.fastVoiceType};
+          try {
+            await runBilledSegment(operation,segment,()=>provider.settleStored({
+              text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0),
+            }));
+          } catch {return {status:'submitting'};}
+        }
+        const accepted=await finishSegment(operation,segment,recovered);
+        return accepted?{...segment,status:'ready',...recovered}:{status:'stale'};
+      }
+      if(segment.status==='unknown'){
+        await updateOperation(operation,'processing',{status:'unknown',error:UNKNOWN_ERROR});
+        return {status:'unknown',error:UNKNOWN_ERROR};
+      }
+      if(Date.parse(now())-Date.parse(segment.submissionStartedAt)<90_000)return {status:'submitting'};
       await repo.updateNarrationSegment(operation.id,segment.index,{status:'submitting',parentGeneration:operation.generation},{status:'unknown',error:UNKNOWN_ERROR,updatedAt:now()});
       return {status:'unknown',error:UNKNOWN_ERROR};
     }
-    if(segment.status!=='queued')return segment;
+    if(segment.status!=='queued'||operation.status!=='processing')return segment;
     const voice=await voiceParameters(operation);
     if(!voice){const error={code:'VOICE_DISABLED',message:'所选声音已停用，未继续提交后续朗读'};await updateOperation(operation,'processing',{status:'cancelled',error});return {status:'cancelled',error};}
     const claimed=await repo.updateNarrationSegment(operation.id,segment.index,{status:'queued',parentGeneration:operation.generation},{status:'submitting',attempt:Number(segment.attempt||0)+1,submissionStartedAt:now(),updatedAt:now()});
@@ -157,27 +222,26 @@ function createNarrationJobProcessor({repo,provider,storage,publisher,inspectWav
       throw error;
     }
     const submitting={...segment,status:'submitting'};
+    const persist=result=>persistArtifact({operation,segment,result,storage,inspectWav,
+      rememberLocation:artifactLocation=>updateSubmitting(operation,segment,{artifactLocation})});
     try{
-      const billing=require('./computeBilling');
-      const env=operation.billingEnv || process.env;
-      const context=operation.billingIdentity || billing.contextForOpenid(operation.requesterOpenid, env);
-      if(!context){
-        const missing=Object.assign(new Error('朗读计费身份尚未冻结，不能继续合成'),{code:'BILLING_IDENTITY_REQUIRED',definitelyNotSubmitted:true});
-        throw missing;
-      }
-      const result=await billing.billAs({ operationType:'storyAudio', stableId:segment.sessionId, context, env },
-        () => provider.synthesize({text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0)}));
-      const artifact=await persistArtifact({operation,segment,storage,inspectWav,result});
+      let artifact;
+      const input={text:segment.text,sessionId:segment.sessionId,...voice,speed:Number(operation.speed||0)};
+      const result=await runBilledSegment(operation,segment,()=>provider.synthesize(input,async result=>{
+        artifact=await persist(result);
+      }));
+      if(!artifact)artifact=await persist(result);
       const accepted=await finishSegment(operation,submitting,artifact);
       return accepted?{...segment,status:'ready',...artifact}:{status:'stale'};
     }catch(error){
       // Keep diagnostics actionable without logging story text, audio or credentials.
       console.error('story audio segment failed',{code:error?.code||error?.name||'TTS_ERROR',requestId:error?.requestId||'',validation:error?.code?.startsWith('TTS_')?error.message:''});
-      if(error?.code==='COMPUTE_DISABLED' || error?.code==='PRICE_NOT_CONFIGURED'){
+      if(error?.code==='COMPUTE_SETTLEMENT_PENDING')return {status:'submitting'};
+      if(['COMPUTE_DISABLED','PRICE_NOT_CONFIGURED','COMPUTE_UNAVAILABLE'].includes(error?.code)){
         await repo.updateNarrationSegment(operation.id,segment.index,{status:'submitting',parentGeneration:operation.generation},{status:'queued',updatedAt:now()});
         return {status:'queued',error:{code:error.code,message:error.message}};
       }
-      const definitelyNotSubmitted=error?.definitelyNotSubmitted===true;
+      const definitelyNotSubmitted=error?.definitelyNotSubmitted===true && !['COMPUTE_REPLAY','COMPUTE_CONFLICT'].includes(error.code);
       const status=definitelyNotSubmitted?'failed':'unknown';
       const detail=definitelyNotSubmitted?rejectionError(error):UNKNOWN_ERROR;
       await repo.updateNarrationSegment(operation.id,segment.index,{status:'submitting',parentGeneration:operation.generation},{status,error:detail,updatedAt:now()});

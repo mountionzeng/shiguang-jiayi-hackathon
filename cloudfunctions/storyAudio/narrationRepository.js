@@ -1,11 +1,19 @@
 const {StoryAudioError,assertUnrestrictedStory,sourceSnapshot,stable}=require('./core');
-const RUNNABLE_NARRATION_STATUSES=['queued','processing'];
+const {audioOperationCollection}=require('./repository');
+const RUNNABLE_NARRATION_STATUSES=['queued','processing','storing'];
 const withoutId=value=>{const {_id,...data}=value;return data;};
 const isMissing=error=>/not found|does not exist/i.test(String(error?.message||error?.errMsg||error));
+const segmentId=(parentId,index)=>`${parentId}_segment_${String(index).padStart(5,'0')}`;
+const SEGMENT_TRANSITIONS={
+  queued:['submitting'],
+  submitting:['queued','unknown','failed','ready',undefined],
+  unknown:['queued','unknown','failed','ready',undefined],
+};
 
-function createNarrationWorkerRepository({db,command}) {
+function createNarrationWorkerRepository({db,command,canaryNarration}) {
   if(!db||!command?.in)throw new Error('NARRATION_REPOSITORY_CONFIG_REQUIRED');
-  const operations=target=>target.collection('audio_operations');
+  const collection=audioOperationCollection(canaryNarration);
+  const operations=target=>target.collection(collection);
   async function get(target,id){try{return (await operations(target).doc(id).get()).data;}catch(error){if(isMissing(error))return undefined;throw error;}}
   async function cas(id,expected,patch) {
     return db.runTransaction(async transaction=>{
@@ -71,8 +79,44 @@ function createNarrationWorkerRepository({db,command}) {
       return response.data||[];
     },
     async updateNarrationSegment(parentOperationId,index,expected,patch) {
-      const id=`${parentOperationId}_segment_${String(index).padStart(5,'0')}`;
-      return cas(id,{parentOperationId,index,...expected},patch);
+      if(!SEGMENT_TRANSITIONS[expected.status]?.includes(patch.status))return false;
+      return db.runTransaction(async transaction=>{
+        const parent=await get(transaction,parentOperationId);
+        if(parent?.kind!=='narration'||parent.generation!==expected.parentGeneration||
+            !['processing','unknown'].includes(parent.status)||parent.publicationStartedAt)return false;
+        const id=segmentId(parentOperationId,index);
+        const segment=await get(transaction,id);
+        if(!segment||segment.parentOperationId!==parentOperationId||segment.index!==index||
+            Object.entries(expected).some(([key,value])=>segment[key]!==value))return false;
+
+        let parentPatch;
+        const ownsBlock=parent.blockedOnSegment==null||parent.blockedOnSegment===index;
+        if(patch.status==='unknown'||patch.status==='failed'){
+          if(parent.status==='unknown'&&!ownsBlock)return false;
+          parentPatch={status:patch.status,error:patch.error,blockedOnSegment:index};
+        }else if(['ready','queued'].includes(patch.status)&&parent.status==='unknown'&&ownsBlock){
+          parentPatch={status:'processing',error:null,blockedOnSegment:null};
+        }else if(expected.status==='queued'&&patch.status==='submitting'){
+          // Repair a legacy unknown parent with a ready prefix in the same
+          // commit that claims the next queued segment.
+          const previous=index>0?await get(transaction,segmentId(parentOperationId,index-1)):null;
+          if(index>0&&(previous?.status!=='ready'||previous.parentGeneration!==parent.generation))return false;
+          if(parent.status==='unknown'){
+            if(!ownsBlock){
+              const blocker=await get(transaction,segmentId(parentOperationId,parent.blockedOnSegment));
+              if(blocker?.status!=='ready'||blocker.parentGeneration!==parent.generation)return false;
+            }
+            parentPatch={status:'processing',error:null,blockedOnSegment:null};
+          }
+        }
+        await operations(transaction).doc(id).set({data:withoutId({...segment,...patch})});
+        if(parentPatch){
+          await operations(transaction).doc(parentOperationId).set({
+            data:withoutId({...parent,...parentPatch,updatedAt:patch.updatedAt}),
+          });
+        }
+        return true;
+      });
     },
   };
 }

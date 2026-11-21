@@ -211,6 +211,22 @@ const CONFIRM_TEXT = "RESET_MY_ROOM";
  *     以及在云控制台显式打开环境变量 ALLOW_ROOM_RESET=yes；
  *   - PROTECTED_FAMILY_IDS 里的房间一律拒绝，连开关打开也不行。
  */
+async function assertCanaryResetAllowed(familyId) {
+  let response;
+  try {
+    response = await db.collection("shared_wallet_narration_operations")
+      .where({ familyId }).limit(1).get();
+  } catch (error) {
+    if (collectionMissing(error)) return;
+    throw error;
+  }
+  // A marker, narration or segment is sufficient. Preserve access to existing
+  // results and unknown wallet holds by refusing only this family's reset.
+  if (response.data?.length) {
+    throw Object.assign(new Error("此房间仍有灰度朗读记录或重置保护，暂不可重置"), { code: "ROOM_CANARY_PROTECTED" });
+  }
+}
+
 async function main(event = {}) {
   const context = cloud.getWXContext();
   const openid = String(context.OPENID || "").trim();
@@ -239,6 +255,7 @@ async function main(event = {}) {
     throw Object.assign(new Error("房间重置开关未打开（ALLOW_ROOM_RESET）"), { code: "ROOM_RESET_DISABLED" });
   }
 
+  await assertCanaryResetAllowed(familyId);
   await removeFamilyDoc(familyId);
   await fenceAudioFamily(familyId);
   const removedImageFiles = await removeStoryImageFiles(familyId);

@@ -281,6 +281,7 @@
         "Confirm provider entitlement, quota, and billing mode",
         "Verify input/output moderation and one controlled request before enabling both release gates",
         "Before enabling MATERIAL_CAPTURE_READY: install and verify private capture collection/index and storage rules in deploy/material-capture/README.md",
+        "Verify server-only compute_billing_holds rules and the original-task settlement recovery against the matching website bridge",
         "Verify real photo understanding and ordinary-audio ASR entitlement with two-account isolation; existing organize actions remain independent"
       ],
       "timeoutSeconds": 60,

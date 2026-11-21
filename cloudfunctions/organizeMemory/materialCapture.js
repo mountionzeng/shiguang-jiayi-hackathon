@@ -10,6 +10,7 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 // The existing editor/share contract is 500 characters. Originals stay complete in the conversation.
 const originalPreview = text => text.length>450 ? `${text.slice(0,450)}（完整内容见原始记录）` : text || '已保存照片或录音原件，可在原始记录中查看。';
 const missing = err => /not found|does not exist|cannot find document|DOCUMENT_NOT_FOUND|document.get:fail -1\b/i.test(String(err?.message || err?.errMsg || ''));
+const asrPhase = task => task?.phase || (task?.awaitingReservation ? 'reserving' : 'dispatching');
 async function get(reader, collection, id) {
   try { return (await reader.collection(collection).doc(id).get()).data; }
   catch (err) { if (missing(err)) return undefined; throw err; }
@@ -103,38 +104,71 @@ function createCaptureHandler({cloud,db,identity,fetcher=defaultFetch,now=Date.n
     return bytes;
   }
   async function transcribeStandard(file, captureId) {
+    const billing=require('./computeBilling');
     const apiKey=process.env.DOUBAO_SPEECH_API_KEY;
     if(!apiKey)throw error('ASR_NOT_CONFIGURED','录音转写尚未配置，原件已保留');
     let task=file.asrTask;
-    if(task && now()-task.createdAtMs>=14400*1000)throw error('ASR_FAILED','录音转写超时，原件已保留');
+    if(task && now()-task.createdAtMs>=14400*1000)throw error('ASR_RECONCILIATION_REQUIRED','录音转写需核对原任务，原件已保留');
     let url;
-    if(!task){
+    if(!task || asrPhase(task)==='reserving'){
       await validatedAudio(file);
       const signed=await cloud.getTempFileURL({fileList:[{fileID:file.fileID,maxAge:14400}]});
       url=signed.fileList?.[0]?.tempFileURL;
       if(typeof url!=='string' || !url.startsWith('https://'))throw error('AUDIO_UNAVAILABLE','原录音暂时无法读取');
-      task={id:crypto.randomUUID(),resource:'volc.seedasr.auc',createdAtMs:now()};
-      // Persist before sending: an interrupted submission is queried, never resubmitted.
-      await mutate(captureId,row=>{row.audio.find(item=>item.id===file.id).asrTask=task;});
+      if(!task){
+        const pricing=billing.standardAsrPricing();
+        if(!pricing)throw error('PRICE_NOT_CONFIGURED','标准录音转写价格尚未配置');
+        const candidate={id:crypto.randomUUID(),resource:'volc.seedasr.auc',createdAtMs:now(),phase:'reserving',pricing};
+        task=await mutate(captureId,row=>{
+          const stored=row.audio.find(item=>item.id===file.id);
+          stored.asrTask ||= candidate;
+          return stored.asrTask;
+        });
+        if(asrPhase(task)!=='reserving')url=undefined;
+      }
     }
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
     try {
-      const response=await require('./computeBilling').withStableBillingId(task.id, () => fetcher(`https://openspeech.bytedance.com/api/v3/auc/bigmodel/${url?'submit':'query'}`,{
+      const response=await billing.withStableBillingId(task.id, () => fetcher(`https://openspeech.bytedance.com/api/v3/auc/bigmodel/${url?'submit':'query'}`,{
         method:'POST',signal:controller.signal,
+        asrTask:{...task,phase:asrPhase(task)},
+        ...(url?{beforeDispatch:record=>mutate(captureId,row=>{
+          const stored=row.audio.find(item=>item.id===file.id);
+          if(stored?.asrTask?.id!==task.id || asrPhase(stored.asrTask)!=='reserving')return false;
+          stored.asrTask={...task,phase:'dispatching',pricing:task.pricing ?? billing.standardAsrPricing(),requestHash:record.requestHash};
+          return true;
+        })}:{}),
         headers:{'Content-Type':'application/json','X-Api-Key':apiKey,'X-Api-Resource-Id':task.resource,'X-Api-Request-Id':task.id,...(url?{'X-Api-Sequence':'-1'}:{})},
         body:JSON.stringify(url?{user:{uid:identity.accountId},audio:{url,format:file.extension},request:{model_name:'bigmodel'}}:{}),
       }));
       const code=response.headers?.get('X-Api-Status-Code');
       if(response.status===401 || response.status===403 || code==='45000030')throw error('ASR_NOT_AUTHORIZED','录音服务尚未获授权');
+      if(response.billingState?.phase==='unknown')return null;
       if(!response.ok)throw error('ASR_FAILED','录音服务请求失败');
       if(url && code==='20000000')return null;
       if(!url && ['20000001','20000002'].includes(code))return null;
       if(code!=='20000000')throw error('ASR_FAILED','录音转写未完成');
       const result=await response.json(),text=result.result?.text;
+      if(!url && response.billingState?.phase!=='settled')return null;
       if(typeof text!=='string' || !text.trim() || text.length>20000)throw error('ASR_FAILED','未能识别这段录音');
+      await mutate(captureId,row=>{
+        const stored=row.audio.find(item=>item.id===file.id);
+        if(stored?.asrTask?.id!==task.id)return false;
+        stored.asrTask={...stored.asrTask,phase:'completed'};
+      });
       return text;
     } catch(failure) {
-      // Network ambiguity is safe to resolve by querying the same durable task.
+      if(url && ['COMPUTE_UNAVAILABLE','COMPUTE_DISPATCH_ALREADY_CLAIMED'].includes(failure.code))return null;
+      if(url && ['COMPUTE_REPLAY','COMPUTE_CONFLICT'].includes(failure.code))
+        throw error('ASR_RECONCILIATION_REQUIRED','这笔录音算力需核对原任务，原件已保留');
+      if(url && failure.definitelyNotSubmitted) {
+        await mutate(captureId,row=>{
+          const stored=row.audio.find(item=>item.id===file.id);
+          if(stored?.asrTask?.id===task.id && asrPhase(stored.asrTask)==='reserving')delete stored.asrTask;
+        });
+        throw failure;
+      }
+      // A submitted or ambiguous provider task is only queried, never resubmitted.
       if(!['ASR_NOT_AUTHORIZED','ASR_FAILED'].includes(failure.code) && now()-task.createdAtMs<14400*1000)return null;
       throw failure;
     } finally {clearTimeout(timer);}
@@ -164,6 +198,7 @@ function createCaptureHandler({cloud,db,identity,fetcher=defaultFetch,now=Date.n
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),25000);
     try {
       const response=await meter.fetch(`${baseUrl}/chat/completions`,{method:'POST',signal:controller.signal,headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'},body:JSON.stringify({model,messages,temperature:0.3,max_tokens:reading?6000:2000})});
+      if(response.billingState?.phase==='unknown')throw error('SUBMISSION_UNKNOWN','素材整理结果尚未确认，请继续查看原请求');
       if(!response.ok)throw error('MODEL_FAILED','素材整理未完成');
       const result=await response.json(), text=result.choices?.[0]?.message?.content;
       if(reading && result.choices?.[0]?.finish_reason==='length')throw error('READ_TRUNCATED','这张材料文字过多，未能完整读取，请分成更清晰的小段图片后重试');
@@ -234,7 +269,7 @@ function createCaptureHandler({cloud,db,identity,fetcher=defaultFetch,now=Date.n
         row.analysis={status:unreadMaterial(row)?'pending':'ready',updatedAtMs:now(),pollAfterMs};
       });
     } catch(failure) {
-      const messages={PHOTO_UNAVAILABLE:'图片尚未完成上传或审核，请稍后重试。',ASR_NOT_CONFIGURED:'录音转写尚未配置。',ASR_NOT_AUTHORIZED:'录音转写服务尚未获授权。',AI_NOT_CONFIGURED:'材料读取服务尚未配置。',READ_TRUNCATED:failure.message,READ_TEXT_MISSING:failure.message,MEMORY_UNAVAILABLE:'这段记忆已不可用。'};
+      const messages={PHOTO_UNAVAILABLE:'图片尚未完成上传或审核，请稍后重试。',ASR_NOT_CONFIGURED:'录音转写尚未配置。',ASR_NOT_AUTHORIZED:'录音转写服务尚未获授权。',ASR_RECONCILIATION_REQUIRED:'录音转写需核对原任务，暂不会重新提交。',AI_NOT_CONFIGURED:'材料读取服务尚未配置。',READ_TRUNCATED:failure.message,READ_TEXT_MISSING:failure.message,MEMORY_UNAVAILABLE:'这段记忆已不可用。'};
       await mutate(event.id,row=>{
         if(row.analysis?.token!==token)return false;
         row.analysis={status:'uncertain',updatedAtMs:now(),message:(messages[failure.code] || '这次未能读完材料。')+'原件和已读内容已保留，点击继续读取可重试。'};
@@ -289,7 +324,7 @@ function createCaptureHandler({cloud,db,identity,fetcher=defaultFetch,now=Date.n
       await guard.assertIdentityStillActive(db,identity);
       await mutate(event.id,row=>{if(row.status!=='processing')throw error('CAPTURE_CHANGED','素材状态已改变');row.message='';row.pollAfterMs=0;if(evidence)row.evidence.push(evidence);if(draft)row.draft=draft;row.status=draft?'ready':'received';});
     } catch (failure) {
-      const messages={ASR_NOT_CONFIGURED:'录音转写尚未配置，原录音已保留，可先保存原件。',ASR_NOT_AUTHORIZED:'录音转写服务尚未获授权，原录音已保留，可先保存原件。',ASR_FAILED:'录音转写未完成，原录音已保留，可先保存原件。',AI_NOT_CONFIGURED:'素材整理服务尚未配置，原素材已保留，可先保存原件。',PHOTO_UNAVAILABLE:'照片尚未完成上传或审核，原素材已保留。'};
+      const messages={ASR_NOT_CONFIGURED:'录音转写尚未配置，原录音已保留，可先保存原件。',ASR_NOT_AUTHORIZED:'录音转写服务尚未获授权，原录音已保留，可先保存原件。',ASR_RECONCILIATION_REQUIRED:'录音转写需核对原任务，已保留原件，暂不会重新提交。',ASR_FAILED:'录音转写未完成，原录音已保留，可先保存原件。',AI_NOT_CONFIGURED:'素材整理服务尚未配置，原素材已保留，可先保存原件。',PHOTO_UNAVAILABLE:'照片尚未完成上传或审核，原素材已保留。'};
       const message=messages[failure?.code] || '整理未完成，原素材已保留，没有自动重复调用AI。';
       await mutate(event.id,row=>{if(row.status!=='processing')return false;row.status='uncertain';row.message=message;});
     }

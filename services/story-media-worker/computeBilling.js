@@ -1,10 +1,11 @@
 // Shared by every cloud function that calls a model. Keep copies byte-identical.
 const crypto = require("node:crypto");
 const { AsyncLocalStorage } = require("node:async_hooks");
-const { postCompute, getComputeStatement } = require("./computeGateway");
+const { postCompute, getComputeStatement, subjectFor } = require("./computeGateway");
 
 const store = new AsyncLocalStorage();
 const moduleHolds = new Map();
+const asrSettlements = new Map();
 const OPERATION_TYPES = new Set(["chatInterview", "organizeMemory", "generateBiography", "personalMemory", "storyImages", "storyAudio"]);
 const COMPUTE_UNITS_PER_YUAN = 2;
 const MINOR_PER_YUAN = 1_000_000;
@@ -248,7 +249,13 @@ function headerValue(headers, name) {
   if (typeof headers.get === "function") return String(headers.get(name) || headers.get(name.toLowerCase()) || "");
   return String(headers[name] || headers[name.toLowerCase()] || "");
 }
-function quoteCall({ url, body, model, headers, env, now = Date.now() }) {
+function standardAsrPricing(env = activeEnv()) {
+  const ratePerMinute = readPositiveOverride(env, SEEDASR_PER_MINUTE_ENV, SEEDASR_PER_MINUTE_UNITS);
+  const reserveMinutes = readPositiveOverride(env, SEEDASR_UNKNOWN_RESERVE_MINUTES_ENV, SEEDASR_UNKNOWN_RESERVE_MINUTES);
+  return ratePerMinute == null || reserveMinutes == null ? null : { ratePerMinute, reserveMinutes };
+}
+
+function quoteCall({ url, body, model, headers, env, asrTask, now = Date.now() }) {
   const parsed = messageShape(body);
   const resource = headerValue(headers, "X-Api-Resource-Id");
   const resolvedModel = model || parsed?.model || resource || null;
@@ -279,14 +286,13 @@ function quoteCall({ url, body, model, headers, env, now = Date.now() }) {
     return fixedMediaQuote({ model: resolvedModel, provider: provider || "302", env, envKey: MUSIC_2_5_PER_SONG_ENV, fallback: MUSIC_2_5_PER_SONG_UNITS });
   }
   if (resolvedModel === "volc.seedasr.auc") {
-    const perMinute = readPositiveOverride(env, SEEDASR_PER_MINUTE_ENV, SEEDASR_PER_MINUTE_UNITS);
-    const reserveMinutes = readPositiveOverride(env, SEEDASR_UNKNOWN_RESERVE_MINUTES_ENV, SEEDASR_UNKNOWN_RESERVE_MINUTES);
-    if (perMinute == null || reserveMinutes == null) return null;
+    const pricing = asrTask?.pricing ?? standardAsrPricing(env);
+    if (!pricing) return null;
+    const { ratePerMinute: perMinute, reserveMinutes } = pricing;
     let durationMs = null;
     try { durationMs = JSON.parse(body || "{}").durationMs; } catch { durationMs = null; }
     const known = Number.isSafeInteger(durationMs) && durationMs > 0;
-    const minutes = known ? durationMs / 60_000 : reserveMinutes;
-    const minor = computeUnitsToMinor(minutes * perMinute);
+    const minor = asrCostMinor(known ? durationMs : reserveMinutes * 60_000, perMinute);
     if (!minor) return null;
     return {
       model: resolvedModel, provider: "volc", source: MEDIA_PRICE_SOURCE, chat: false, maxCostMinor: minor,
@@ -294,7 +300,7 @@ function quoteCall({ url, body, model, headers, env, now = Date.now() }) {
       verifiedMinor(usage, _started, _finished, payload) {
         const duration = known ? durationMs : asrDurationMs(payload || usage);
         if (!Number.isSafeInteger(duration) || duration <= 0) return null;
-        return computeUnitsToMinor((duration / 60_000) * perMinute);
+        return asrCostMinor(duration, perMinute);
       },
     };
   }
@@ -378,26 +384,33 @@ function canonicalBillingPath(url) {
   try { path = new URL(url).pathname; } catch { /* keep the raw url */ }
   return path.replace(/\/auc\/bigmodel\/(submit|query)$/, "/auc/bigmodel/task");
 }
+function asrCostMinor(durationMs, perMinute) {
+  const minor = Math.ceil(durationMs * perMinute * MINOR_PER_YUAN / (60_000 * COMPUTE_UNITS_PER_YUAN));
+  return Number.isSafeInteger(minor) && minor > 0 ? minor : null;
+}
+
 function asrDurationMs(payload) {
   if (!payload || typeof payload !== "object") return null;
-  const values = [
-    payload.durationMs,
-    payload.audio_info && payload.audio_info.duration_ms,
-    payload.audio_info && payload.audio_info.duration,
-    payload.result && payload.result.durationMs,
-    payload.result && payload.result.additions && payload.result.additions.duration,
-    payload.result && payload.result.duration,
-    payload.data && payload.data.audio_info && payload.data.audio_info.duration,
+  // Volc standard ASR legacy duration fields are in milliseconds. Explicit
+  // seconds fields support fractions. Never infer units from magnitude.
+  const millis = [
+    payload.durationMs, payload.duration_ms,
+    payload.audio_info?.duration_ms, payload.audio_info?.duration,
+    payload.result?.durationMs, payload.result?.duration_ms,
+    payload.result?.additions?.duration_ms, payload.result?.additions?.duration,
+    payload.result?.duration, payload.data?.audio_info?.duration_ms, payload.data?.audio_info?.duration,
   ];
-  for (const value of values) {
-    if (Number.isSafeInteger(value) && value > 0 && value <= 12 * 3600_000) {
-      return value < 1000 ? Math.round(value * 1000) : value;
-    }
-    if (typeof value === "string" && value.trim()) {
-      const numeric = Number(value);
-      if (!Number.isFinite(numeric) || numeric <= 0) continue;
-      if (numeric < 1000) return Math.round(numeric * 1000);
-      if (numeric <= 12 * 3600_000) return Math.round(numeric);
+  const seconds = [
+    payload.durationSeconds, payload.duration_seconds,
+    payload.audio_info?.duration_seconds, payload.result?.duration_seconds,
+    payload.result?.additions?.duration_seconds, payload.data?.audio_info?.duration_seconds,
+  ];
+  for (const [fields, scale] of [[millis, 1], [seconds, 1000]]) {
+    for (const value of fields) {
+      if (typeof value !== "number" && (typeof value !== "string" || !/^\d+(?:\.\d+)?$/.test(value.trim()))) continue;
+      const amount = Number(value) * scale;
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 12 * 3600_000) continue;
+      return Math.ceil(amount);
     }
   }
   return null;
@@ -409,33 +422,49 @@ function operationIdFor(scope, url, model) {
   return `${prefix}-${tag}`;
 }
 function requestHashFor(operationType, model, url, body) {
+  let input = String(body ?? "");
+  if (model === "volc.seedasr.auc" && /\/auc\/bigmodel\/submit$/.test(String(url))) {
+    try {
+      const payload = JSON.parse(input);
+      if (typeof payload.audio?.url === "string") {
+        const asset = new URL(payload.audio.url);
+        // The job references an immutable server-owned object. Only its
+        // temporary signature and expiry change on a pre-submit retry.
+        payload.audio.url = asset.origin + asset.pathname;
+        input = JSON.stringify(payload);
+      }
+    } catch { /* Keep the original request hash if no signed asset can be parsed. */ }
+  }
   return crypto.createHash("sha256").update(JSON.stringify({
-    operationType, model: model || "", url: String(url || ""), body: crypto.createHash("sha256").update(String(body ?? "")).digest("hex"),
+    operationType, model: model || "", url: String(url || ""), body: crypto.createHash("sha256").update(input).digest("hex"),
   })).digest("hex");
 }
 function holdsOf(scope) {
   return scope.holdStore || moduleHolds;
 }
-function holdDocId(operationId) {
-  return "hold_" + crypto.createHash("sha256").update(operationId).digest("hex").slice(0, 32);
+function holdDocId(scope, operationId) {
+  const payer = subjectFor(scope.context);
+  return "hold_" + crypto.createHash("sha256").update(payer + "\n" + operationId).digest("hex").slice(0, 32);
 }
 async function saveHold(scope, record) {
-  holdsOf(scope).set(record.operationId, record);
+  const key = holdDocId(scope, record.operationId);
+  holdsOf(scope).set(key, record);
   if (!scope.db) return;
-  try { await scope.db.collection("compute_billing_holds").doc(holdDocId(record.operationId)).set({ data: record }); }
+  try { await scope.db.collection("compute_billing_holds").doc(key).set({ data: record }); }
   catch { /* The Drinking Time operation id remains the recoverable key. */ }
 }
 async function loadHold(scope, operationId) {
-  const cached = holdsOf(scope).get(operationId);
+  const key = holdDocId(scope, operationId);
+  const cached = holdsOf(scope).get(key);
   if (cached) return cached;
   if (!scope.db) return null;
   try {
-    const data = (await scope.db.collection("compute_billing_holds").doc(holdDocId(operationId)).get()).data;
+    const data = (await scope.db.collection("compute_billing_holds").doc(key).get()).data;
     if (data && data.operationId === operationId) {
-      holdsOf(scope).set(operationId, data);
+      holdsOf(scope).set(key, data);
       return data;
     }
-  } catch { /* missing local copy; the bridge reservation still decides */ }
+  } catch { /* The bridge reservation still decides when no payer-scoped receipt is available. */ }
   return null;
 }
 function poster(scope) {
@@ -457,14 +486,33 @@ function usageOf(payload) {
   if (cached > input || !Number.isSafeInteger(total) || total < 0) return null;
   return { input, output, cached, total };
 }
+function settlementPending() {
+  return Object.assign(new Error("算力结算待确认，请继续查看原请求"), { code: "COMPUTE_SETTLEMENT_PENDING" });
+}
+
+function acceptedSettlement(result, outcome) {
+  if (outcome.kind === "succeeded" || outcome.kind === "charged_failure") {
+    if (result?.outcome === "already_final") {
+      return result.status === "settled" && result.actualCostMinor === outcome.verifiedCostMinor ? "settled" : null;
+    }
+    return result?.outcome === "settled" &&
+      (result.status === undefined || result.status === "settled") &&
+      (result.actualCostMinor === undefined || result.actualCostMinor === outcome.verifiedCostMinor) ? "settled" : null;
+  }
+  if (outcome.kind === "not_charged_failure") {
+    return result?.outcome === "released" || (result?.outcome === "already_final" && result.status === "released") ? "released" : null;
+  }
+  return result?.outcome === "frozen" && (result.status === undefined || result.status === "submission_unknown") ? "frozen" : null;
+}
+
 async function finishHold(scope, record, outcome) {
   const pending = { ...record, phase: "settle_pending", outcome };
   await saveHold(scope, pending);
   try {
     const result = await postSettle(scope, record.operationId, outcome);
-    const phase = outcome.kind === "succeeded" || outcome.kind === "charged_failure" ? "settled"
-      : outcome.kind === "not_charged_failure" ? "released" : "frozen";
-    await saveHold(scope, { ...pending, phase, bridgeOutcome: result && result.outcome || null });
+    const phase = acceptedSettlement(result, outcome);
+    if (!phase) throw settlementPending();
+    await saveHold(scope, { ...pending, phase, bridgeOutcome: result.outcome, reconciled: true });
     return result;
   } catch (error) {
     await saveHold(scope, pending);
@@ -475,15 +523,15 @@ function replayError() {
   return billingError("COMPUTE_REPLAY", "这次请求已经提交，请勿重复发起");
 }
 
-async function prepareCall(scope, { url, body, model, headers }) {
+async function prepareCall(scope, { url, body, model, headers, beforeDispatch, asrTask }) {
   if (!scope || !scope.context) throw billingError("COMPUTE_CONTEXT_REQUIRED", "算力暂不可用，请稍后重试");
   if (!OPERATION_TYPES.has(scope.operationType)) throw unpricedError();
-  const quote = quoteCall({ url, body, model, headers, env: scope.env || process.env });
+  const quote = quoteCall({ url, body, model, headers, asrTask, env: scope.env || process.env });
   if (quote && quote.passthrough) return { passthrough: true };
   if (quote && quote.observe) {
     const operationId = operationIdFor(scope, url, quote.model);
     const existing = await loadHold(scope, operationId);
-    return { observe: true, quote, record: existing, operationId };
+    return { observe: true, quote, record: existing, operationId, asrTask };
   }
   if (!quote) throw unpricedError();
   const operationId = operationIdFor(scope, url, quote.model);
@@ -504,8 +552,14 @@ async function prepareCall(scope, { url, body, model, headers }) {
     throw billingError("COMPUTE_UNAVAILABLE", "算力暂不可用，请稍后重试");
   }
   if (reservation?.outcome === "insufficient_balance") throw insufficientError();
+  if (reservation?.outcome === "registration_required") {
+    throw billingError("COMPUTE_REGISTRATION_REQUIRED", "请先在网页登录或绑定微信，开通共享算力");
+  }
   if (reservation?.outcome === "conflict") throw billingError("COMPUTE_CONFLICT", "这次请求和已有的算力预占不一致");
-  if (reservation?.outcome === "replayed") {
+  const claimableAsrHold = reservation?.outcome === "replayed" && reservation.status === "reserved" &&
+    typeof beforeDispatch === "function" && scope.operationType === "organizeMemory" &&
+    quote.model === "volc.seedasr.auc" && /\/auc\/bigmodel\/submit$/.test(String(url));
+  if (reservation?.outcome === "replayed" && !claimableAsrHold) {
     if (existing?.phase === "settle_pending" && existing.outcome) {
       try { await finishHold(scope, existing, existing.outcome); } catch { /* keep the hold */ }
     } else if (!existing || existing.phase === "reserved") {
@@ -514,7 +568,7 @@ async function prepareCall(scope, { url, body, model, headers }) {
     }
     throw replayError();
   }
-  if (reservation?.outcome !== "reserved") throw billingError("COMPUTE_UNAVAILABLE", "算力暂不可用，请稍后重试");
+  if (reservation?.outcome !== "reserved" && !claimableAsrHold) throw billingError("COMPUTE_UNAVAILABLE", "算力暂不可用，请稍后重试");
   const record = {
     operationId, requestHash, maxCostMinor: quote.maxCostMinor, phase: "reserved",
     model: quote.model, operationType: scope.operationType, startedAt: Date.now(),
@@ -527,7 +581,10 @@ async function prepareCall(scope, { url, body, model, headers }) {
 }
 
 function httpOutcome(status) {
-  if (status >= 400 && status < 500) return { kind: "not_charged_failure" };
+  // Timeouts, in-flight conflicts and unclassified responses do not prove rejection.
+  if ([400, 401, 403, 404, 405, 413, 415, 422, 429].includes(status)) {
+    return { kind: "not_charged_failure" };
+  }
   return { kind: "submission_unknown" };
 }
 function successOutcome(payload, quote, startedAt) {
@@ -540,31 +597,51 @@ function successOutcome(payload, quote, startedAt) {
   return { kind: "succeeded", verifiedCostMinor: verified };
 }
 
-async function observeQuery(prepared, payload) {
-  if (!prepared || !prepared.record || !["reserved", "settle_pending"].includes(prepared.record.phase)) return;
+async function observeQuery(scope, prepared, payload) {
   const duration = asrDurationMs(payload);
-  if (!Number.isSafeInteger(duration) || duration <= 0) return;
-  const env = currentScope()?.env || process.env;
-  const quote = quoteCall({
-    url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
-    model: prepared.quote && prepared.quote.model || "volc.seedasr.auc",
-    body: JSON.stringify({ durationMs: duration }),
-    env,
-  });
-  const verified = quote && quote.verifiedMinor && quote.verifiedMinor(null, Date.now(), Date.now(), { durationMs: duration });
-  if (!Number.isSafeInteger(verified) || verified < 0) return;
-  await finishHold(currentScope(), prepared.record, { kind: "succeeded", verifiedCostMinor: verified });
+  if (!duration) return false;
+  const key = holdDocId(scope, prepared.operationId);
+  const running = asrSettlements.get(key);
+  if (running) return running;
+  const work = (async () => {
+    const record = await loadHold(scope, prepared.operationId);
+    if (record?.phase === "settled" && record.reconciled) return true;
+    const task = prepared.asrTask;
+    // A capture records the dispatch claim before egress. A trusted query can
+    // reconcile the original website hold even when this instance has no cache.
+    const trustedTask = scope.operationType === "organizeMemory" && prepared.quote.model === "volc.seedasr.auc" &&
+      ["dispatching", "completed"].includes(task?.phase);
+    if (!trustedTask && (!record || !["reserved", "settle_pending", "frozen"].includes(record.phase))) return false;
+    if (record?.phase === "released") return false;
+    const rate = task?.pricing?.ratePerMinute ?? task?.ratePerMinute ?? standardAsrPricing(scope.env)?.ratePerMinute;
+    const verified = asrCostMinor(duration, rate);
+    if (!Number.isSafeInteger(verified) || verified < 0) return false;
+    const outcome = record?.phase === "settle_pending" && record.outcome?.kind === "succeeded"
+      ? record.outcome : { kind: "succeeded", verifiedCostMinor: verified };
+    await finishHold(scope, record || { operationId: prepared.operationId, requestHash: task?.requestHash || null }, outcome);
+    return true;
+  })();
+  asrSettlements.set(key, work);
+  try { return await work; }
+  finally { asrSettlements.delete(key); }
 }
 
 function instrumentFetch(fetchImpl) {
   if (fetchImpl && fetchImpl.computeBilled) return fetchImpl;
   async function wrapped(url, options = {}) {
     requireBillingEnabled();
+    const { beforeDispatch, asrTask, ...requestOptions } = options;
     const model = messageShape(options.body)?.model || headerValue(options.headers, "X-Api-Resource-Id") || null;
-    const prepared = await prepareCall(currentScope(), { url, body: options.body, model, headers: options.headers });
+    const scope = currentScope();
+    const prepared = await prepareCall(scope, { url, body: options.body, model, headers: options.headers, beforeDispatch, asrTask });
     if (prepared && prepared.passthrough) return fetchImpl(url, options);
+    if (beforeDispatch && !prepared.observe) {
+      if (await beforeDispatch(prepared.record) === false) {
+        throw Object.assign(new Error("请继续查看原录音任务"), { code: "COMPUTE_DISPATCH_ALREADY_CLAIMED" });
+      }
+    }
     let response;
-    try { response = await fetchImpl(url, options); }
+    try { response = await fetchImpl(url, beforeDispatch || asrTask ? requestOptions : options); }
     catch (error) {
       if (prepared && prepared.observe) throw error;
       error.billingState = { phase: "unknown", operationId: prepared && prepared.record && prepared.record.operationId };
@@ -576,14 +653,25 @@ function instrumentFetch(fetchImpl) {
         const original = response.json.bind(response);
         response.json = async () => {
           const payload = await original();
-          try { await observeQuery(prepared, payload); } catch { /* hold remains reserved until a trusted duration arrives */ }
+          if (response.ok && headerValue(response.headers, "X-Api-Status-Code") === "20000000") {
+            let settled = false;
+            try { settled = await observeQuery(scope, prepared, payload); }
+            catch { /* Retry settlement on the next query, without another submission. */ }
+            response.billingState = { phase: settled ? "settled" : "unknown", operationId: prepared.operationId };
+          }
           return payload;
         };
       }
       return response;
     }
     if (!response || response.ok !== true) {
-      try { await prepared.settle(httpOutcome(response && response.status)); } catch { /* hold remains on an ambiguous failure */ }
+      const outcome = httpOutcome(response && response.status);
+      try { await prepared.settle(outcome); } catch { /* hold remains on an ambiguous failure */ }
+      if (outcome.kind === "submission_unknown") {
+        const billingState = { phase: "unknown", operationId: prepared.record.operationId };
+        if (response) response.billingState = billingState;
+        else throw Object.assign(new Error("供应商结果尚未确认"), { code: "SUBMISSION_UNKNOWN", billingState });
+      }
       return response;
     }
     if (typeof response.json === "function") {
@@ -621,18 +709,42 @@ function instrumentFetch(fetchImpl) {
  * the caller reads json(); until then the hold stays, which matches an unread
  * or crashed response. billCall is for SDKs that return the payload directly.
  */
-async function billCall({ model, url, body, call }) {
+async function billCall({ model, url, body, call, requireSettlement = false }) {
   requireBillingEnabled();
   const prepared = await prepareCall(currentScope(), { url, body, model });
   let value;
   try { value = await call(); }
   catch (error) {
-    try { await prepared.settle({ kind: "submission_unknown" }); } catch { /* hold remains */ }
+    const outcome = error?.billingDefinitelyNotCharged
+      ? { kind: "not_charged_failure" } : { kind: "submission_unknown" };
+    try { await prepared.settle(outcome); } catch { /* hold remains */ }
     throw error;
   }
   try { await prepared.settle(successOutcome(value, prepared.quote, prepared.record.startedAt)); }
-  catch { /* caller still receives the provider result */ }
+  catch {
+    if (requireSettlement) {
+      throw Object.assign(new Error("已保存音频，算力结算待确认"), { code: "COMPUTE_SETTLEMENT_PENDING" });
+    }
+  }
   return value;
+}
+
+// Called only after the worker validates an immutable artifact from this operation.
+async function settleStoredCall({ model, url, body }) {
+  requireBillingEnabled();
+  const scope = currentScope();
+  if (!scope?.context) throw billingError("COMPUTE_CONTEXT_REQUIRED", "算力暂不可用，请稍后重试");
+  const fields = JSON.parse(body);
+  if (scope.operationType !== "storyAudio" || model !== "tencent-tts" || fields.FastVoiceType ||
+      fields.VoiceType === 200000000 || !Number.isSafeInteger(fields.chars) || fields.chars <= 0) throw unpricedError();
+  const operationId = operationIdFor(scope, url, model);
+  const requestHash = requestHashFor(scope.operationType, model, url, body);
+  const operation = await poster(scope)(scope.context, "operation", { operationId, requestHash });
+  const amount = operation?.maxCostMinor;
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw settlementPending();
+  if (operation.status === "settled" && operation.actualCostMinor === amount) return;
+  if (!["reserved", "submitted", "submission_unknown"].includes(operation.status)) throw settlementPending();
+  await finishHold(scope, { operationId, requestHash, maxCostMinor: amount }, { kind: "succeeded", verifiedCostMinor: amount });
 }
 
 const STATEMENT_KINDS = new Set(["reserve", "settle", "release"]);
@@ -678,7 +790,7 @@ module.exports = {
   HY_VISION_INPUT_PER_1M_UNITS, HY_VISION_OUTPUT_PER_1M_UNITS, HY_VISION_RESERVE_UNITS,
   KNOWN_MODELS, MEDIA_PRICE_SOURCE, MUSIC_2_5_PER_SONG_UNITS, OPERATION_TYPES, PRICE_VERSION,
   asrDurationMs, canonicalBillingPath, SEEDASR_PER_MINUTE_UNITS, SEEDASR_UNKNOWN_RESERVE_MINUTES, TTS_PREMIUM_PER_100_CHARS_UNITS,
-  billAs, billCall, billingEnabled, clearTestScopeForTests, contextForOpenid, createScope, currentScope, enterScopeForTests, instrumentFetch, loadComputeStatement,
+  billAs, billCall, settleStoredCall, billingEnabled, clearTestScopeForTests, contextForOpenid, createScope, currentScope, enterScopeForTests, instrumentFetch, loadComputeStatement,
   noteBillingIdentity, parseStatement, priceCatalog, quoteCall, requestHashFor, resetBillingStateForTests,
-  runScope, tariffMicros, withStableBillingId,
+  runScope, standardAsrPricing, tariffMicros, withStableBillingId,
 };

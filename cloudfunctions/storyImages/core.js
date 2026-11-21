@@ -112,6 +112,28 @@ function normalizeReferencePhotoIds(value) {
   return ids;
 }
 
+function normalizeRecoveryInput(event) {
+  const familyId = String(event.familyId || "").trim();
+  const memberId = String(event.memberId || "").trim();
+  const storyId = String(event.storyId || "").trim();
+  const memoryId = event.memoryId === undefined ? "" : String(event.memoryId).trim();
+  const purpose = String(event.purpose || "");
+  const chapterId = String(event.chapterId || "").trim();
+  const requestId = event.requestId === undefined ? "" : String(event.requestId).trim();
+  if (event.memoryId !== undefined ? !/^[0-9A-Za-z_-]{1,160}$/.test(memoryId) || storyId || memberId
+    : storyId ? !ID_PATTERN.test(storyId) || memberId : !ID_PATTERN.test(memberId)) {
+    throw new StoryImageError("INVALID_STORY", "配图来源不完整");
+  }
+  if (!ID_PATTERN.test(chapterId) || (memoryId && chapterId !== "memory")
+    || !["illustration", "backdrop"].includes(purpose) || (memoryId && purpose !== "illustration")) {
+    throw new StoryImageError("INVALID_CHAPTER", "配图章节或用途无效");
+  }
+  if (event.requestId !== undefined && !REQUEST_ID_PATTERN.test(requestId)) {
+    throw new StoryImageError("INVALID_REQUEST", "请求编号无效，请重试");
+  }
+  return { familyId, memberId, storyId, memoryId, chapterId, purpose, requestId };
+}
+
 function normalizeSubmitInput(event) {
   const input = event || {};
   const familyId = String(input.familyId || "").trim();
@@ -718,6 +740,7 @@ function buildImagePrompt(scene, purpose, visualReference, source, artDirection 
  * success without a picture may already have cost money, so it stays uncertain.
  */
 function classifyGenerateError(error) {
+  if (error?.billingState?.phase === "unknown" || ["COMPUTE_REPLAY", "COMPUTE_CONFLICT"].includes(error?.code)) return { status: "unknown", errorCode: "SUBMISSION_UNKNOWN" };
   const httpStatus = error && error.httpStatus;
   if (httpStatus === 422) return { status: "blocked", errorCode: "CONTENT_BLOCKED" };
   if (httpStatus >= 400 && httpStatus < 500) return { status: "failed", errorCode: `HTTP_${httpStatus}` };
@@ -815,6 +838,7 @@ module.exports = {
   latestDraftForMember,
   latestDraftForStory,
   normalizeMemberInput,
+  normalizeRecoveryInput,
   normalizeStoryInput,
   normalizeSubmitInput,
   parseSceneJson,

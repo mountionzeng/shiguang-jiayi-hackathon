@@ -159,7 +159,12 @@ const repo = {
     });
   },
   getJob: id => getDoc(JOBS, id),
-  createJob: (id, data) => db.collection(JOBS).doc(id).set({ data: withoutId(data) }),
+  createJob: (id, data) => db.runTransaction(async tx => {
+    const existing = await getTransactionDoc(tx, JOBS, id);
+    if (existing) return existing;
+    await tx.collection(JOBS).doc(id).set({ data: withoutId(data) });
+    return undefined;
+  }),
   async createJobForActiveStory(id,data) {
     return db.runTransaction(async transaction=>{
       const existing=await getTransactionDoc(transaction,JOBS,id);
@@ -248,6 +253,18 @@ const repo = {
   },
   listImages: (familyId, memberId) => loadAll(IMAGES, { familyId, memberId, deletedAtMs: _.exists(false) }),
   listRecentJobs: (familyId, memberId, sinceMs) => loadAll(JOBS, { familyId, memberId, createdAtMs: _.gte(sinceMs) }),
+  async listRecoverableJobs({familyId, memberId, storyId, memoryId, chapterId, purpose}) {
+    const where = {familyId, chapterId, purpose, status: _.in(["submitted", "unknown"])};
+    if (memoryId) return loadAll(JOBS, {...where, memoryId});
+    if (!storyId) return loadAll(JOBS, {...where, memberId});
+    const [direct, links] = await Promise.all([
+      loadAll(JOBS, {...where, storyId}),
+      loadAll(JOB_LINKS, {familyId, storyId}),
+    ]);
+    const linked = await loadLinked(JOBS, links, "jobId");
+    return uniqueById([...direct, ...linked.filter(job => job.chapterId === chapterId && job.purpose === purpose &&
+      ["submitted", "unknown"].includes(job.status))]);
+  },
   async listStoryImages(familyId, storyId) {
     const [direct,links]=await Promise.all([
       loadAll(IMAGES,{familyId,storyId,deletedAtMs:_.exists(false)}),
@@ -274,7 +291,12 @@ const repo = {
     return response.data;
   },
   getCaptionLog: id => getDoc(CAPTION_LOGS, id),
-  createCaptionLog: (id, data) => db.collection(CAPTION_LOGS).doc(id).set({ data }),
+  createCaptionLog: (id, data) => db.runTransaction(async tx => {
+    const existing = await getTransactionDoc(tx, CAPTION_LOGS, id);
+    if (existing) return existing;
+    await tx.collection(CAPTION_LOGS).doc(id).set({ data });
+    return undefined;
+  }),
   updateCaptionLog: (id, patch) => db.collection(CAPTION_LOGS).doc(id).update({ data: patch }),
   async countCaptionLogs({ requesterOpenId, dayKey, statuses }) {
     const response = await db.collection(CAPTION_LOGS).where({ requesterOpenId, dayKey, status: _.in(statuses) }).count();
@@ -490,6 +512,7 @@ async function main(event = {}, dependencies = {}) {
       case "readMemoryImage": return await readMemoryImage(ctx,event);
       case "submit": return await handlers.submit(ctx, event);
       case "status": return await handlers.status(ctx, event);
+      case "recover": return await handlers.recover(ctx, event);
       case "list": return await handlers.list(ctx, event);
       case "remove": return await handlers.remove(ctx, event);
       // 看图写一句话: the client asks for the separate photo-to-AI consent before calling.

@@ -14,7 +14,7 @@ function subjectFor(context) {
   return "shiguang:" + crypto.createHash("sha256").update(context.APPID + ":" + context.OPENID).digest("hex");
 }
 function postCompute(context, action, fields = {}, env = process.env) {
-  if (!["balance", "reserve", "settle", "statement"].includes(action)) throw new Error("INVALID_COMPUTE_ACTION");
+  if (!["balance", "reserve", "settle", "operation", "statement"].includes(action)) throw new Error("INVALID_COMPUTE_ACTION");
   const secret = env.DRINKING_TIME_BRIDGE_SECRET || "";
   const base = env.DRINKING_TIME_BRIDGE_BASE_URL || "";
   if (secret.length < 32 || !base.startsWith("https://")) throw new Error("COMPUTE_NOT_CONFIGURED");
@@ -58,6 +58,9 @@ function postCompute(context, action, fields = {}, env = process.env) {
 }
 async function loadComputeBalance(context, post = postCompute) {
   const result = await post(context, "balance");
+  if (result?.version === 1 && result.unit === "compute" && result.status === "registration_required") {
+    return { version: 1, unit: "compute", status: "registration_required" };
+  }
   if (result?.version !== 1 || result.unit !== "compute" ||
       !["availableMicros", "reservedMicros", "spentMicros"].every(key =>
         Number.isSafeInteger(result[key]) && result[key] >= 0)) throw new Error("INVALID_COMPUTE_BALANCE");

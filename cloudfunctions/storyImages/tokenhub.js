@@ -75,7 +75,8 @@ function createTokenHubImageClient({ apiKey, baseUrl, fetchImpl = defaultFetch, 
       } finally {
         clearTimeout(timer);
       }
-      if (!response.ok) throw httpError(response.status, `TOKENHUB_HTTP_${response.status}`);
+      if (!response.ok) throw Object.assign(httpError(response.status, `TOKENHUB_HTTP_${response.status}`),
+        response.billingState ? { billingState: response.billingState } : {});
       const payload = await response.json();
       const item = payload && Array.isArray(payload.data) ? payload.data[0] : undefined;
       // A success status without a picture may still have been billed; it is not an explicit refusal.

@@ -88,18 +88,18 @@ export async function generateBiographyWithStatus(
   else if (!await requestAiConsent()) fallbackReason = "consent-declined";
   else {
     try {
-      const response = await withComputeRequest(`biography:${member.id}:${chapter?.storyId || "personal"}:${existingText.length}`, (computeRequestId) => measurePerformance("ai.biography", () => wx.cloud.callFunction({
+      const data = {
+        protagonistName: member.name,
+        // The server reloads these sources under the authenticated family.
+        // Never let a client-supplied memory body become model input.
+        memoryIds: personal.map((memory) => memory.id),
+        ...(chapter?.storyId ? { storyId: chapter.storyId } : {}),
+        ...(chapter ? { chapterTitle: chapter.chapterTitle ?? "", existingText } : {}),
+        ...(chapter?.writingInstruction !== undefined ? { writingInstruction: chapter.writingInstruction } : {}),
+      };
+      const response = await withComputeRequest(`biography:${JSON.stringify(data)}`, (computeRequestId) => measurePerformance("ai.biography", () => wx.cloud.callFunction({
         name: "generateBiography",
-        data: {
-          protagonistName: member.name,
-          // The server reloads these sources under the authenticated family.
-          // Never let a client-supplied memory body become model input.
-          memoryIds: personal.map((memory) => memory.id),
-          ...(chapter?.storyId ? { storyId: chapter.storyId } : {}),
-          ...(chapter ? { chapterTitle: chapter.chapterTitle ?? "", existingText } : {}),
-          ...(chapter?.writingInstruction !== undefined ? { writingInstruction: chapter.writingInstruction } : {}),
-          computeRequestId,
-        },
+        data: { ...data, computeRequestId },
       })));
 
       if (isCloudBiographyResult(response.result)) {

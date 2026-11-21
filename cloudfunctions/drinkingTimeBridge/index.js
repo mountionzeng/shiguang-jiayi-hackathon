@@ -279,6 +279,9 @@ module.exports = { main:async event=>{
   try{return await main(event);}
   catch(error){
     if(['MODERATION_UNAVAILABLE','MODERATION_REVIEW','CONTENT_REJECTED'].includes(error?.code))return {error:'CHAPTER_DELIVERY_ERROR',code:error.code,message:error.message};
+    if(error?.message==='registration_required')return {
+      error:'registration_required',code:'registration_required',message:'请先在网页扫码注册或绑定微信账号，再继续这项操作',
+    };
     throw error;
   }
 } };

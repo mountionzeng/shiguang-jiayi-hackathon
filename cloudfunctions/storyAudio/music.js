@@ -70,6 +70,12 @@ function createMusicService({repo,workerRepo,storage,env=process.env,fetchBytes=
       return repo.getOperation(operation.id);
     }
     if(operation.status==='queued'){
+      const {assertLegacyAudioDispatch}=require('./audioRollout');
+      const identity=operation.billingIdentity||{APPID:env.SHIGUANG_AUDIO_CANARY_APP_ID,OPENID:operation.requesterOpenid};
+      try{assertLegacyAudioDispatch(identity,env);}catch(error){
+        if(error.code!=='LEGACY_AUDIO_UPGRADE_REQUIRED')throw error;
+        return {...operation,error:{code:error.code,message:error.message}};
+      }
       if(!musicConfigured(env))return operation;
       await workerRepo.assertNarrationSource(operation);
       // Claim before POST. An interrupted POST is never automatically submitted again.
@@ -85,6 +91,9 @@ function createMusicService({repo,workerRepo,storage,env=process.env,fetchBytes=
         }, () => billing.billCall({
           model:MODEL, url:'https://api.302.ai/minimaxi/v1/music_generation', body,
           call: async () => {
+            try{assertLegacyAudioDispatch(context,env);}catch(error){
+              throw Object.assign(error,{definitelyNotSubmitted:true,billingDefinitelyNotCharged:true});
+            }
             const parsed=JSON.parse((await fetchBytes('https://api.302.ai/minimaxi/v1/music_generation',{body,headers:{Authorization:'Bearer '+env.STORY_MUSIC_302_KEY,'Content-Type':'application/json'}})).toString('utf8'));
             let audioUrl;
             try { audioUrl=safeAudioUrl(resultUrl(parsed)); }

@@ -57,13 +57,6 @@ async function main(event = {}) {
     console.error("微信账号关联暂未完成", error);
   }
 
-  // Provision the canonical gift on login once the bridge is explicitly enabled.
-  // A wallet outage must not lock the user out of existing stories or photos.
-  if (accountLinked && process.env.SHIGUANG_COMPUTE_ENABLED === "true") {
-    try { await loadComputeBalance(context); }
-    catch { console.warn("共享算力暂未同步，下次读取时重试"); }
-  }
-
   return {
     openid,
     account: identity,

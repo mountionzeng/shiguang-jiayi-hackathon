@@ -41,6 +41,12 @@ function buildSceneMessages({ title, text, artText = "", artDirection = "", refe
   ];
 }
 
+function assertBillingKnown(response) {
+  if (response.billingState?.phase === "unknown") {
+    throw Object.assign(new StoryImageError("SCENE_BILLING_UNKNOWN", "画面分析结果尚未确认，请继续查看原请求"), { billingState: response.billingState });
+  }
+}
+
 function createSceneExtractor({ apiKey, model, baseUrl, fetchImpl = defaultFetch, timeoutMs = 15_000 }) {
   const root = String(baseUrl || DEFAULT_BASE_URL).replace(/\/$/, "");
   return async function extractScene(source) {
@@ -67,8 +73,10 @@ function createSceneExtractor({ apiKey, model, baseUrl, fetchImpl = defaultFetch
     } finally {
       clearTimeout(timer);
     }
+    assertBillingKnown(response);
     if (!response.ok) throw new StoryImageError("SCENE_REQUEST_FAILED", "没读懂这一章的画面，可以再试一次");
     const payload = await response.json();
+    assertBillingKnown(response);
     const content = payload && payload.choices && payload.choices[0] && payload.choices[0].message
       ? payload.choices[0].message.content
       : "";

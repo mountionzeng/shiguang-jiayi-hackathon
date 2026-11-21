@@ -72,6 +72,13 @@ function classifyVisionError(errorCode) {
  * The log keeps who, which photos and the outcome; never the sentence or the photos.
  */
 function createCaptionHandler({ repo, vision, readPhotos, checkText, now = () => Date.now(), log = console }) {
+  function replay(existing) {
+    if (["submitted", "unknown"].includes(existing.status)) {
+      return { status: "unknown", message: "这次看图的结果尚未确认，已保留原请求", aiGenerated: false, billingState: { phase: "unknown" } };
+    }
+    throw new core.StoryImageError("DUPLICATE_REQUEST", "这一次已经看过了，请重新点一下");
+  }
+
   async function caption(ctx, event) {
     const input = normalizeCaptionInput(event);
     // photoAccess decides who may read each photo; here we only need a signed-in caller.
@@ -79,9 +86,8 @@ function createCaptionHandler({ repo, vision, readPhotos, checkText, now = () =>
     if (!vision.configured) throw new core.StoryImageError("VISION_NOT_CONFIGURED", "看图服务还没配置好");
 
     const logId = `${input.familyId}_${input.requestId}`;
-    if (await repo.getCaptionLog(logId)) {
-      throw new core.StoryImageError("DUPLICATE_REQUEST", "这一次已经看过了，请重新点一下");
-    }
+    const existing = await repo.getCaptionLog(logId);
+    if (existing) return replay(existing);
     const nowMs = now();
     const dayKey = core.chinaDayKey(nowMs);
     const used = await repo.countCaptionLogs({ requesterOpenId: ctx.openid, dayKey, statuses: CAPTION_COUNTED_STATUSES });
@@ -89,7 +95,7 @@ function createCaptionHandler({ repo, vision, readPhotos, checkText, now = () =>
       throw new core.StoryImageError("CAPTION_LIMIT", `今天已经看了 ${CAPTION_DAILY_LIMIT} 次，明天再来`);
     }
 
-    await repo.createCaptionLog(logId, {
+    const raced = await repo.createCaptionLog(logId, {
       familyId: input.familyId,
       requesterOpenId: ctx.openid,
       requestId: input.requestId,
@@ -101,6 +107,7 @@ function createCaptionHandler({ repo, vision, readPhotos, checkText, now = () =>
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     });
+    if (raced?.status) return replay(raced);
     const finish = async (status, extra = {}) => {
       await repo.updateCaptionLog(logId, { status, ...extra, updatedAtMs: now() });
     };
@@ -133,9 +140,10 @@ function createCaptionHandler({ repo, vision, readPhotos, checkText, now = () =>
 
     const answer = await vision.ask({ text: CAPTION_PROMPT, images: photos.map(photo => photo.url), timeoutMs: CAPTION_TIMEOUT_MS });
     if (!answer.ok) {
-      const status = classifyVisionError(answer.errorCode);
+      const status = answer.billingState?.phase === "unknown" ? "unknown" : classifyVisionError(answer.errorCode);
       await finish(status, { errorCode: answer.errorCode });
-      return { status, message: FALLBACK_MESSAGE, aiGenerated: false };
+      return { status, message: answer.message || FALLBACK_MESSAGE, aiGenerated: false,
+        ...(status === "unknown" ? { billingState: { phase: "unknown" } } : {}) };
     }
 
     const parsed = parseCaption(answer.content);

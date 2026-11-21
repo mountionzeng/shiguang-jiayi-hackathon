@@ -8,7 +8,7 @@ const Module = require('node:module');
  * 2026-09 它在毫无护栏的情况下把线上唯一的真实房间清空过一次。
  * 这组测试盯死一件事：没有齐全的确认，就一个字节都不许删。
  */
-function loadResetFunction({ openid = 'openid-1' } = {}) {
+function loadResetFunction({ openid = 'openid-1', canaryRows = [] } = {}) {
   const calls = { removed: [], deletedFiles: [], set: [] };
   const emptyQuery = {
     where: () => emptyQuery,
@@ -21,6 +21,7 @@ function loadResetFunction({ openid = 'openid-1' } = {}) {
   };
   const collection = name => ({
     ...emptyQuery,
+    ...(name==='shared_wallet_narration_operations'?{where:filter=>({limit:()=>({get:async()=>({data:canaryRows.filter(row=>row.familyId===filter.familyId)})})})}:{}),
     doc: id => ({
       get: async () => ({ data: { _id: id } }),
       set: async value => { calls.set.push([name, id, value]); },
@@ -119,4 +120,19 @@ test('openid 不合规时直接报错，不会落到任何房间上', async () =
   const { main, calls } = loadResetFunction({ openid: 'bad openid/../x' });
   await assert.rejects(() => main({}), /INVALID_OPENID/);
   assertNothingDestroyed(calls);
+});
+
+
+test('only a room with its own canary marker or preserved operation blocks reset', async () => {
+  const canaryRows=[{familyId:'family-open-test',kind:'reset-protection'},{familyId:'family_openid-1',status:'unknown'}];
+  const blocked=loadResetFunction({canaryRows});
+  const confirmation={confirm:'RESET_MY_ROOM',confirmFamilyId:'family_openid-1'};
+  await withEnv({ALLOW_ROOM_RESET:'yes'},()=>assert.rejects(blocked.main(confirmation),{code:'ROOM_CANARY_PROTECTED'}));
+  assertNothingDestroyed(blocked.calls);
+  const allowed=loadResetFunction({canaryRows:canaryRows.slice(0,1)});
+  const result=await withEnv({ALLOW_ROOM_RESET:'yes'},()=>allowed.main(confirmation));
+  assert.equal(result.ok,true);
+  assert.equal(result.dryRun,undefined);
+  assert.ok(allowed.calls.removed.some(([name])=>name==='families'));
+  assert.ok(allowed.calls.removed.every(([name])=>name!=='shared_wallet_narration_operations'));
 });

@@ -91,23 +91,23 @@ export async function generateInterviewPrompt(
   if (!await requestAiConsent()) return localFallbackPrompt(input, "consent-declined");
 
   try {
-    const response = await withComputeRequest(`interview:${input.storyId || ""}:${input.answer}:${(input.conversation || []).length}`, (computeRequestId) => measurePerformance("ai.interview", () => wx.cloud.callFunction({
+    const data = {
+      answer: input.answer,
+      askedDimensions: input.askedDimensions,
+      mode: input.mode ?? "personal",
+      memoryType: input.memoryType ?? "note",
+      memberName: input.memberName,
+      storyTitle: input.storyTitle,
+      storyId: input.storyId,
+      previousAnswers: input.previousAnswers ?? [],
+      conversation: input.conversation ?? [],
+      ...(input.replyIntent ? { replyIntent: input.replyIntent } : {}),
+      ...(input.sourceText !== undefined ? { sourceText: input.sourceText } : {}),
+      ...(input.sourceOnly === true ? { sourceOnly: true } : {}),
+    };
+    const response = await withComputeRequest(`interview:${JSON.stringify(data)}`, (computeRequestId) => measurePerformance("ai.interview", () => wx.cloud.callFunction({
       name: "chatInterview",
-      data: {
-        answer: input.answer,
-        askedDimensions: input.askedDimensions,
-        mode: input.mode ?? "personal",
-        memoryType: input.memoryType ?? "note",
-        memberName: input.memberName,
-        storyTitle: input.storyTitle,
-        storyId: input.storyId,
-        previousAnswers: input.previousAnswers ?? [],
-        conversation: input.conversation ?? [],
-        ...(input.replyIntent ? { replyIntent: input.replyIntent } : {}),
-        ...(input.sourceText !== undefined ? { sourceText: input.sourceText } : {}),
-        ...(input.sourceOnly === true ? { sourceOnly: true } : {}),
-        computeRequestId,
-      },
+      data: { ...data, computeRequestId },
     })));
 
     if (isCloudInterviewResult(response.result)) {

@@ -267,7 +267,7 @@ test('标准版转写持久化任务，等待与重开只查询、不重复提�
     const fetcher=async(url,options)=>{
       calls.push({url,options});
       const code=calls.length===2?'20000001':'20000000';
-      return {ok:true,status:200,headers:{get:()=>code},json:async()=>({result:{text:'虚构录音：纸船抵达灯塔。'}})};
+      return {ok:true,status:200,headers:{get:()=>code},json:async()=>({result:{text:'虚构录音：纸船抵达灯塔。'},audio_info:{duration_ms:500}})};
     };
     let handler=createCaptureHandler({...f,fetcher});
     const input={...request(),audio:[{id:'audio-123456',extension:'mp3',bytes:30}]};
@@ -277,9 +277,14 @@ test('标准版转写持久化任务，等待与重开只查询、不重复提�
     const pending=await handler.processNext(event);
     assert.equal(pending.status,'received');assert.equal(pending.pollAfterMs,5000);
     assert.equal(pending.audio[0].asrTask,undefined);
+    const storedTask=()=>[...f.state.values()].find(row=>row.id===input.id).audio[0].asrTask;
+    assert.equal(storedTask().phase,'dispatching');
+    assert.equal(storedTask().pricing.ratePerMinute,0.027);
     handler=createCaptureHandler({...f,fetcher});
     assert.equal((await handler.processNext(event)).status,'received');
     const done=await handler.processNext(event);
+    assert.equal(storedTask().phase,'completed');
+    assert.equal(storedTask().id,calls[0].options.headers['X-Api-Request-Id']);
     assert.equal(done.evidence.find(e=>e.kind==='transcript').text,'虚构录音：纸船抵达灯塔。');
     assert.equal(done.pollAfterMs,0);assert.equal(done.message,'');
     assert.equal(calls.filter(c=>c.url.endsWith('/submit')).length,1);
@@ -299,7 +304,7 @@ test('标准版提交响应丢失或函数中断后，只恢复原任务查询',
     const f=fixture();f.cloud.getTempFileURL=async()=>({fileList:[{tempFileURL:'https://example.com/private-fixture'}]});
     const calls=[];const handler=createCaptureHandler({...f,fetcher:async(url)=>{
       calls.push(url);if(url.endsWith('/submit'))throw new Error('connection lost');
-      return {ok:true,status:200,headers:{get:()=> '20000000'},json:async()=>({result:{text:'纸船。'}})};
+      return {ok:true,status:200,headers:{get:()=> '20000000'},json:async()=>({result:{text:'纸船。'},audio_info:{duration_ms:500}})};
     }});
     const input={...request(),audio:[{id:'audio-123456',extension:'mp3',bytes:30}]};
     const received=await handler.receive(input);

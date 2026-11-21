@@ -14,11 +14,19 @@ function subjectFor(context) {
   return "shiguang:" + crypto.createHash("sha256").update(context.APPID + ":" + context.OPENID).digest("hex");
 }
 function postCompute(context, action, fields = {}, env = process.env) {
-  if (!["balance", "reserve", "settle", "statement"].includes(action)) throw new Error("INVALID_COMPUTE_ACTION");
-  const secret = env.DRINKING_TIME_BRIDGE_SECRET || "";
-  const base = env.DRINKING_TIME_BRIDGE_BASE_URL || "";
+  return postBridge(context, action, fields, "/compute/", env.DRINKING_TIME_BRIDGE_BASE_URL, env.DRINKING_TIME_BRIDGE_SECRET);
+}
+
+function postCanaryCompute(context, action, fields = {}, env = process.env) {
+  const secret = env.SHIGUANG_COMPUTE_CANARY_SIGNING_KEY;
+  if (!secret || secret === env.DRINKING_TIME_BRIDGE_SECRET) throw new Error("COMPUTE_NOT_CONFIGURED");
+  return postBridge(context, action, fields, "/compute-canary/", env.SHIGUANG_COMPUTE_CANARY_BASE_URL, secret);
+}
+
+function postBridge(context, action, fields, route, base = "", secret = "") {
+  if (!["balance", "reserve", "settle", "operation", "statement"].includes(action)) throw new Error("INVALID_COMPUTE_ACTION");
   if (secret.length < 32 || !base.startsWith("https://")) throw new Error("COMPUTE_NOT_CONFIGURED");
-  const path = "/compute/" + action;
+  const path = route + action;
   const url = new URL(base.replace(/\/+$/, "") + path);
   if (url.username || url.password || url.search || url.hash) throw new Error("COMPUTE_NOT_CONFIGURED");
   const body = { ...fields, subject: subjectFor(context) };
@@ -58,6 +66,9 @@ function postCompute(context, action, fields = {}, env = process.env) {
 }
 async function loadComputeBalance(context, post = postCompute) {
   const result = await post(context, "balance");
+  if (result?.version === 1 && result.unit === "compute" && result.status === "registration_required") {
+    return { version: 1, unit: "compute", status: "registration_required" };
+  }
   if (result?.version !== 1 || result.unit !== "compute" ||
       !["availableMicros", "reservedMicros", "spentMicros"].every(key =>
         Number.isSafeInteger(result[key]) && result[key] >= 0)) throw new Error("INVALID_COMPUTE_BALANCE");
@@ -101,5 +112,5 @@ function integerIn(value, minimum, maximum) {
 }
 
 module.exports = {
-  canonicalJson, subjectFor, postCompute, loadComputeBalance, getComputeStatement, statementEnabled, statementRequestFields,
+  canonicalJson, subjectFor, postCompute, postCanaryCompute, loadComputeBalance, getComputeStatement, statementEnabled, statementRequestFields,
 };

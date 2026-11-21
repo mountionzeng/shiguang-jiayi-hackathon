@@ -30,6 +30,9 @@ function createExtractor(db,cloud) {
       const response = await require('./computeBilling').instrumentFetch(defaultFetch)(baseUrl+'/chat/completions',{method:'POST',signal:controller.signal,
         headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json','X-Request-ID':'memory-'+source.evidenceId},
         body:JSON.stringify({model,messages:[{role:'system',content:SYSTEM_PROMPT},{role:'user',content:userMessage}]})});
+      if (response.billingState?.phase === 'unknown') {
+        throw Object.assign(new Error('SUBMISSION_UNKNOWN'), { code: 'SUBMISSION_UNKNOWN', billingState: response.billingState });
+      }
       if (!response.ok) throw new Error('AI_REQUEST_FAILED');
       const payload = await response.json();
       const content = payload?.choices?.[0]?.message?.content;

@@ -21,7 +21,7 @@
   <block wx:elif="{{step==='confirm'}}">
     <view class="card">
       <view class="device">{{clientHint}}</view>
-      <view class="note">{{mode==='bind' ? '这台电脑想把你的微信绑定到它当前登录的账号，之后共用同一份网站算力。绑定不会再领取注册赠送。若已有两个独立账号，将提示无法自动合并（merge_required），原余额和预占保持不变。' : '这台电脑想用你的微信账号登录，之后与网页共用同一份网站算力。'}}</view>
+      <view class="note">{{mode==='bind' ? '这台电脑想把你的微信绑定到它当前登录的账号，之后共用同一份网站算力。绑定不会再领取注册赠送。若已有两个独立账号，将提示无法自动合并（merge_required），原余额和预占保持不变。' : '这台电脑想用你的微信账号登录。若微信还没有网站账号，确认后将新开账号并赠送 5 算力；已有网页账号请先登录网页，再从算力绑定入口扫码。'}}</view>
       <view class="warn">请确认这台电脑就在你面前，且二维码来自网页登录或绑定页，而不是邮箱来稿或故事电脑码。不是你本人操作的，请点拒绝。</view>
     </view>
     <view class="error" wx:if="{{error}}">{{error}}</view>

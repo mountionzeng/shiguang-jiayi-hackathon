@@ -3,6 +3,9 @@ const { defaultFetch } = require("./httpFetch");
 // The old hunyuan-vision entry closed on 2026-06-22; vision models now live on TokenHub.
 const DEFAULT_BASE_URL = "https://tokenhub.tencentmaas.com/v1";
 const DEFAULT_MODEL = "hy-vision-2.0-instruct";
+const unknownVision = billingState => ({
+  ok: false, errorCode: "VISION_BILLING_UNKNOWN", billingState, message: "识图结果尚未确认，请继续查看原请求",
+});
 
 /**
  * One request to a TokenHub vision model: a text instruction plus images given as
@@ -34,8 +37,12 @@ function createVisionClient({ apiKey, model, baseUrl, fetchImpl = defaultFetch }
           }],
         }),
       });
+      if (response.billingState?.phase === "unknown") {
+        return unknownVision(response.billingState);
+      }
       if (!response.ok) return { ok: false, errorCode: `VISION_HTTP_${response.status}`, httpStatus: response.status };
       const payload = await response.json();
+      if (response.billingState?.phase === "unknown") return unknownVision(response.billingState);
       const content = payload && payload.choices && payload.choices[0] && payload.choices[0].message
         ? payload.choices[0].message.content
         : "";
@@ -43,7 +50,7 @@ function createVisionClient({ apiKey, model, baseUrl, fetchImpl = defaultFetch }
     } catch (error) {
       if (error && error.definitelyNotSubmitted) throw error;
       if (error && error.billingState && error.billingState.phase === "unknown") {
-        return { ok: false, errorCode: "VISION_BILLING_UNKNOWN", billingState: error.billingState, message: "识图结果尚未确认，请使用原来的请求重试，不要新开一次" };
+        return unknownVision(error.billingState);
       }
       return { ok: false, errorCode: error && error.name === "AbortError" ? "VISION_TIMEOUT" : "VISION_REQUEST_FAILED" };
     } finally {

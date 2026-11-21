@@ -12,6 +12,7 @@ const quality = require("../cloudfunctions/storyImages/quality.js");
 const reference = require("../cloudfunctions/storyImages/reference.js");
 const { createStoryImageHandlers } = require("../cloudfunctions/storyImages/flow.js");
 
+const FIXTURE_VISION_USAGE = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 };
 const OWNER_OPENID = "o-owner";
 const FAMILY = "family_o-owner";
 const T0 = Date.parse("2026-09-13T02:00:00.000Z");
@@ -87,7 +88,11 @@ function memoryRepo() {
     async isJobLinkedToStory(familyId,storyId,jobId) { return jobLinks.get(storyId+'|'+jobId)?.familyId===familyId; },
     async listImageStoryIds(familyId,imageId) { return [...imageLinks.values()].filter(link=>link.familyId===familyId && link.imageId===imageId).map(link=>link.storyId); },
     async getJob(id) { const job = jobs.get(id); return job && { ...job }; },
-    async createJob(id, data) { jobs.set(id, { ...data, _id: id }); },
+    async createJob(id, data) {
+      const existing = jobs.get(id);
+      if (existing) return { ...existing };
+      jobs.set(id, { ...data, _id: id });
+    },
     async createJobForActiveStory(id,data) {
       const existing=jobs.get(id);
       if(existing)return {...existing};
@@ -162,6 +167,10 @@ function memoryRepo() {
     async listRecentJobs(familyId, memberId, sinceMs) {
       return [...jobs.values()].filter(job => job.familyId === familyId && job.memberId === memberId &&
         job.createdAtMs >= sinceMs);
+    },
+    async listRecoverableJobs({ familyId, chapterId, purpose }) {
+      return [...jobs.values()].filter(job => job.familyId === familyId && job.chapterId === chapterId && job.purpose === purpose &&
+        ["submitted", "unknown"].includes(job.status));
     },
     async listStoryImages(familyId, storyId) {
       return [...images.values()].filter(image => image.familyId === familyId && image.storyId === storyId && image.deletedAtMs === undefined);
@@ -872,7 +881,7 @@ test("参考图只提取有限的视觉连续性信息，并写进新图提示�
     apiKey: "k",
     fetchImpl: async (url, init) => {
       sent = { url, body: JSON.parse(init.body) };
-      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"style":"水彩","palette":[],"figures":[],"objects":[]}' } }] }) };
+      return { ok: true, json: async () => ({ usage: FIXTURE_VISION_USAGE, choices: [{ message: { content: '{"style":"水彩","palette":[],"figures":[],"objects":[]}' } }] }) };
     },
   });
   assert.equal((await analyzer.analyze("https://tmp.example/reference.png")).style, "水彩");
@@ -935,7 +944,7 @@ test("读章节画面的系统提示把正文当资料、禁止补造事实，�
     apiKey: "k", model: "hy-vision-2.0-instruct", baseUrl: "https://tokenhub.tencentmaas.com/v1/",
     fetchImpl: async (url, init) => {
       body = { url, payload: JSON.parse(init.body) };
-      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"scene":"院子","objects":[],"light":"","mood":"","eraHint":"","figures":[]}' } }] }) };
+      return { ok: true, json: async () => ({ usage: FIXTURE_VISION_USAGE, choices: [{ message: { content: '{"scene":"院子","objects":[],"light":"","mood":"","eraHint":"","figures":[]}' } }] }) };
     },
   });
   assert.equal((await extract({ title: "老院子", text: "奶奶晒被子" })).scene, "院子");
@@ -985,7 +994,7 @@ test("质检走 TokenHub 的看图模型；没配置、超时或出错时都记�
     apiKey: "k",
     fetchImpl: async (url, init) => {
       sent = { url, headers: init.headers, body: JSON.parse(init.body) };
-      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"readableText":false,"pseudoText":false,"watermarkOrLogo":false,"signature":false}' } }] }) };
+      return { ok: true, json: async () => ({ usage: FIXTURE_VISION_USAGE, choices: [{ message: { content: '{"readableText":false,"pseudoText":false,"watermarkOrLogo":false,"signature":false}' } }] }) };
     },
   });
   assert.equal((await ok.check("https://x/1.png")).quality, "pass");
@@ -1411,7 +1420,7 @@ test("出图太慢挤掉了质检的时间，就先标质检中，由定时任�
   assert.equal(h.repo.images.get(`${FAMILY}_img_req-20260913-abcd1234`).quality, "pass");
 });
 
-test("定时兜底：卡住的准备算没画成、没人查的排队去画、卡住的出图算不确定、卡住的转存放回重试", async () => {
+test("定时兜底：卡住的准备也按结果未知保留、没人查的排队去画、卡住的出图算不确定、卡住的转存放回重试", async () => {
   let h;
   h = harness({
     provider: {
@@ -1433,7 +1442,8 @@ test("定时兜底：卡住的准备算没画成、没人查的排队去画、�
 
   const result = await h.handlers.sweep();
   const statusOf = id => h.repo.jobs.get(`${FAMILY}_req-sweep-${id}`).status;
-  assert.equal(statusOf("submitted"), "failed");
+  assert.equal(statusOf("submitted"), "unknown");
+  assert.equal(h.repo.jobs.get(`${FAMILY}_req-sweep-submitted`).errorCode, "SCENE_INTERRUPTED");
   assert.equal(statusOf("generating"), "unknown");
   assert.equal(h.repo.jobs.get(`${FAMILY}_req-sweep-generating`).prompt, "");
   assert.equal(statusOf("storing"), "generated");
@@ -1869,7 +1879,7 @@ test("看图调用：没配置时不发请求；配置后按 TokenHub 格式发�
     apiKey: "k", baseUrl: "https://vision.example/v1/",
     fetchImpl: async (url, init) => {
       sent = { url, headers: init.headers, body: JSON.parse(init.body) };
-      return jsonResponse(200, { choices: [{ message: { content: "院子里晒着被子" } }] });
+      return jsonResponse(200, { usage: FIXTURE_VISION_USAGE, choices: [{ message: { content: "院子里晒着被子" } }] });
     },
   });
   const answer = await client.ask({ text: "用一句话说说", images: ["https://x/1.png", "data:image/jpeg;base64,AAAA"] });
@@ -2046,7 +2056,7 @@ test('同一次提炼接收全文美术素材、当前用途及用户要求，�
   const extract = scene.createSceneExtractor({ apiKey: 'test', model: 'hy-vision-2.0-instruct', baseUrl: 'https://tokenhub.tencentmaas.com/v1', fetchImpl: async (url, init) => {
     calls++; sent = JSON.parse(init.body);
     assert.equal(url, 'https://tokenhub.tencentmaas.com/v1/chat/completions');
-    return jsonResponse(200, { choices: [{ message: { content: JSON.stringify({ scene: '桌上的书', art, backdropTrace: '旧书平放在木桌上' }) } }] });
+    return jsonResponse(200, { usage: FIXTURE_VISION_USAGE, choices: [{ message: { content: JSON.stringify({ scene: '桌上的书', art, backdropTrace: '旧书平放在木桌上' }) } }] });
   } });
   const result = await extract({ title: '读书', text: '书平放在桌上。', artText: '已保存的全书素材', artDirection: '木刻版画', purpose: 'backdrop', referenceArt: { medium: '木刻', palette: ['靛蓝'] } });
   assert.equal(calls, 1);
@@ -2131,7 +2141,7 @@ test('旧封面最多一次风格分析，章照片优先且不会叠加额外�
 });
 
 test('style-only 解析丢弃视觉模型返回的人物物件，新图片保存有界美术配方', async () => {
-  const analyzer = reference.createReferenceAnalyzer({ apiKey: 'test', fetchImpl: async () => jsonResponse(200, { choices: [{ message: { content: '{"style":"木刻版画","palette":["墨黑"],"figures":["外来人物"],"objects":["外来物件"]}' } }] }) });
+  const analyzer = reference.createReferenceAnalyzer({ apiKey: 'test', fetchImpl: async () => jsonResponse(200, { usage: FIXTURE_VISION_USAGE, choices: [{ message: { content: '{"style":"木刻版画","palette":["墨黑"],"figures":["外来人物"],"objects":["外来物件"]}' } }] }) });
   const result = await analyzer.analyzeStyle('https://example.test/cover');
   assert.deepEqual(result, { style: '木刻版画', palette: ['墨黑'], figures: [], objects: [], styleOnly: true });
   const art = { medium: '木刻版画', marks: '粗刀痕', palette: ['墨黑'], composition: '低视点', light: '侧光' };
@@ -2153,4 +2163,374 @@ test('图片只公开生成来源，不泄露供应商提示词和账号', () =>
   assert.equal(image.sourceText,'纸船浮在水面');assert.equal(image.sourceKind,'selection');
   assert.equal(image.prompt,undefined);assert.equal(image.requesterOpenId,undefined);
   assert.equal(core.publicImage({_id:'old'},'').sourceText,'');
+});
+
+test('scene 400 cannot conceal a concurrent reference 503 or allocate another paid request', async()=>{
+  const billing=require('../cloudfunctions/storyImages/computeBilling');
+  const {createSceneExtractor}=require('../cloudfunctions/storyImages/scene');
+  const {createReferenceAnalyzer}=require('../cloudfunctions/storyImages/reference');
+  const {submitPaidImage}=require('../miniprogram/services/storyImageService');
+  const gate=()=>{
+    let open, arrived;
+    const entered=new Promise(resolve=>{arrived=resolve;});
+    const proceed=new Promise(resolve=>{open=resolve;});
+    return {enter:arrived,entered,resume:open,proceed};
+  };
+  const blocked=gate(), explicitFailure=gate(), posts=[], ids=[], storage=new Map();
+  const context={APPID:'wxReview',OPENID:ctx.openid};
+  const env={SHIGUANG_COMPUTE_ENABLED:'true'};
+  let sceneCalls=0,referenceCalls=0;
+  const scope=billing.createScope({operationType:'storyImages',context:{...context,OPENID:ctx.openid},env,holdStore:new Map(),
+    post:async(_context,action,fields)=>{
+      posts.push({action,...fields});
+      if(fields.outcome?.kind==='not_charged_failure')explicitFailure.enter();
+      return {outcome:action==='reserve'?'reserved':fields.outcome.kind==='submission_unknown'?'frozen':'released'};
+    }});
+  const h=harness({deps:{
+    extractScene:createSceneExtractor({apiKey:'mock',model:'hy-vision-2.0-instruct',fetchImpl:async()=>{sceneCalls++;return {ok:false,status:400};}}),
+    referenceAnalyzer:createReferenceAnalyzer({apiKey:'mock',fetchImpl:async()=>{referenceCalls++;blocked.enter();await blocked.proceed;return {ok:false,status:503};}}),
+  }});
+  const oldWx=global.wx, oldApp=global.getApp;
+  global.getApp=()=>({globalData:{cloudReady:true,imageAiReady:true}});
+  global.wx={
+    cloud:{async callFunction({name,data}){
+      if(name==='getOpenId')return {result:{openid:ctx.openid}};
+      ids.push(data.requestId);
+      return {result:await billing.runScope(scope,()=>h.handlers.submit({...ctx,appId:context.APPID},{...submitEvent(data.requestId),...data}))};
+    }},
+    getStorageSync:key=>storage.get(key),setStorageSync:(key,value)=>storage.set(key,value),removeStorageSync:key=>storage.delete(key),
+  };
+  try {
+    const data={memberId:'owner',chapterId:'chapter-1',purpose:'illustration',referencePhotoIds:['photo-abc'],photoReferenceConsent:true};
+    const first=submitPaidImage(data);
+    try {
+      await Promise.all([blocked.entered,explicitFailure.entered]);
+      // Wait for the explicit, already-returned branch to flow through the promise chain.
+      await new Promise(resolve=>setImmediate(resolve));
+    } finally { blocked.resume(); }
+    const firstResult=await first;
+    const retry=await submitPaidImage(data);
+    assert.equal(firstResult.job.status,'unknown');
+    assert.equal(retry.job.jobId,firstResult.job.jobId);
+    assert.deepEqual([new Set(ids).size,sceneCalls,referenceCalls],[1,1,1]);
+    assert.equal(posts.filter(p=>p.outcome?.kind==='submission_unknown').length,1);
+    const saved=h.repo.jobs.get(firstResult.job.jobId);
+    assert.deepEqual([saved.scenePreparation.status,saved.referencePreparation.status],['failed','unknown']);
+    assert.notEqual(saved.scenePreparation.operationId,saved.referencePreparation.operationId);
+  } finally {global.wx=oldWx;global.getApp=oldApp;}
+});
+
+test('an image list acknowledges a job saved by the timer so the next generation gets a new id', async()=>{
+  const {submitPaidImage,storyImageApi}=require('../miniprogram/services/storyImageService');
+  const oldWx=global.wx,oldApp=global.getApp;
+  const store=new Map(), ids=[];
+  global.getApp=()=>({globalData:{cloudReady:true,imageAiReady:true}});
+  global.wx={
+    cloud:{async callFunction({name,data}){
+      if(name==='getOpenId')return {result:{openid:'image_timer_fixture'}};
+      if(data.action==='list')return {result:{images:[],pending:[],usage:{},limits:{},finishedRequestIds:[ids[0]]}};
+      ids.push(data.requestId);
+      return {result:{job:{jobId:'family_image_timer_fixture_'+data.requestId,status:'queued',message:''}}};
+    }},
+    getStorageSync:key=>store.get(key),setStorageSync:(key,value)=>store.set(key,value),removeStorageSync:key=>store.delete(key),
+  };
+  try{
+    const input={memberId:'owner',chapterId:'timer-fixture',purpose:'illustration'};
+    await submitPaidImage(input);
+    await storyImageApi.listStoryImages('owner');
+    await submitPaidImage(input);
+    assert.notEqual(ids[0],ids[1]);
+  }finally{global.wx=oldWx;global.getApp=oldApp;}
+});
+
+test('parallel paid image preparation preserves each outcome in either completion order', { timeout: 10_000 }, async t=>{
+  const billing=require('../cloudfunctions/storyImages/computeBilling');
+  const {submitPaidImage}=require('../miniprogram/services/storyImageService');
+  const states={
+    rejected:{http:400,status:'failed',outcome:'not_charged_failure'},
+    unavailable:{http:503,status:'unknown',outcome:'submission_unknown'},
+    noUsage:{http:200,status:'unknown',outcome:'submission_unknown'},
+    success:{http:200,status:'succeeded',outcome:'succeeded'},
+  };
+  const parts=['scene','reference'];
+  const barrier=()=>{
+    let open;
+    const reached=new Promise(resolve=>{open=resolve;});
+    return {reached,open};
+  };
+  for(const sceneKind of Object.keys(states)){
+    for(const referenceKind of Object.keys(states)){
+      for(const firstPart of parts){
+        await t.test(sceneKind+' / '+referenceKind+' / '+firstPart+' first',{timeout: 2_000},async()=>{
+          const kinds={scene:sceneKind,reference:referenceKind};
+          const gates=Object.fromEntries(parts.map(part=>[part,{arrived:barrier(),release:barrier(),saved:barrier()}]));
+          const calls=[],posts=[],ids=[],storage=new Map();
+          const context={APPID:'wxReview',OPENID:ctx.openid};
+          const scope=billing.createScope({operationType:'storyImages',context,env:{SHIGUANG_COMPUTE_ENABLED:'true'},holdStore:new Map(),
+            post:async(_context,action,fields)=>{
+              posts.push({action,...fields});
+              return {outcome:action==='reserve'?'reserved':{
+                succeeded:'settled',not_charged_failure:'released',submission_unknown:'frozen',
+              }[fields.outcome.kind]};
+            }});
+          function provider(part,content){
+            return async()=>{
+              calls.push(part);
+              const gate=gates[part];
+              gate.arrived.open();
+              await gate.release.reached;
+              const kind=kinds[part];
+              return jsonResponse(states[kind].http,{
+                ...(kind==='success'?{usage:FIXTURE_VISION_USAGE}:{}),
+                choices:[{message:{content}}],
+              });
+            };
+          }
+          const h=harness({deps:{
+            extractScene:scene.createSceneExtractor({apiKey:'mock',model:'hy-vision-2.0-instruct',
+              fetchImpl:provider('scene','{"scene":"纸船","objects":[],"figures":[]}')}),
+            referenceAnalyzer:reference.createReferenceAnalyzer({apiKey:'mock',
+              fetchImpl:provider('reference','{"style":"水彩","palette":["蓝"],"figures":[],"objects":[]}')}),
+          }});
+          const saveJob=h.repo.updateJob.bind(h.repo);
+          h.repo.updateJob=async(id,patch)=>{
+            await saveJob(id,patch);
+            for(const part of parts)if(patch[part+'Preparation'])gates[part].saved.open();
+          };
+          const oldWx=global.wx,oldApp=global.getApp;
+          global.getApp=()=>({globalData:{cloudReady:true,imageAiReady:true}});
+          global.wx={
+            cloud:{async callFunction({name,data}){
+              if(name==='getOpenId')return {result:{openid:ctx.openid}};
+              ids.push(data.requestId);
+              return {result:await billing.runScope(scope,()=>h.handlers.submit({...ctx,appId:context.APPID},{...submitEvent(data.requestId),...data}))};
+            }},
+            getStorageSync:key=>storage.get(key),setStorageSync:(key,value)=>storage.set(key,value),removeStorageSync:key=>storage.delete(key),
+          };
+          try{
+            const input={memberId:'owner',chapterId:'chapter-1',purpose:'illustration',referencePhotoIds:['photo-abc'],photoReferenceConsent:true};
+            const first=submitPaidImage(input);
+            await Promise.all(parts.map(part=>gates[part].arrived.reached));
+            gates[firstPart].release.open();
+            await gates[firstPart].saved.reached;
+            gates[parts.find(part=>part!==firstPart)].release.open();
+            const {job}=await first;
+            const saved=h.repo.jobs.get(job.jobId);
+            assert.deepEqual(parts.map(part=>saved[part+'Preparation'].status),parts.map(part=>states[kinds[part]].status));
+            for(const part of parts){
+              const preparation=saved[part+'Preparation'];
+              const holds=posts.filter(entry=>entry.action==='reserve'&&entry.operationId.startsWith(preparation.operationId+'-'));
+              assert.equal(holds.length,1);
+              const op=holds[0].operationId;
+              const settlements=posts.filter(entry=>entry.action==='settle'&&entry.operationId===op);
+              assert.deepEqual(settlements.map(entry=>entry.outcome.kind),[states[kinds[part]].outcome]);
+              if(preparation.status==='unknown')assert.equal(preparation.billingOperationId,op);
+            }
+            assert.notEqual(saved.scenePreparation.operationId,saved.referencePreparation.operationId);
+            const unknown=parts.some(part=>states[kinds[part]].status==='unknown');
+            const failed=parts.some(part=>states[kinds[part]].status==='failed');
+            assert.equal(job.status,unknown?'unknown':failed?'failed':'queued');
+            if(unknown){
+              const before=posts.length;
+              const retry=await submitPaidImage(input);
+              assert.equal(retry.job.jobId,job.jobId);
+              assert.equal(retry.job.status,'unknown');
+              assert.equal(ids.length,2);
+              assert.equal(new Set(ids).size,1);
+              assert.equal(posts.length,before);
+            }
+            assert.deepEqual(calls.sort(),parts.slice().sort());
+            assert.equal(h.calls.generate.length,0);
+          }finally{
+            for(const part of parts)gates[part].release.open();
+            global.wx=oldWx;global.getApp=oldApp;
+          }
+        });
+      }
+    }
+  }
+});
+
+test('paid vision with a lost settlement response exposes the original operation and settles only once',async()=>{
+  const billing=require('../cloudfunctions/storyImages/computeBilling');
+  const posts=[];
+  const scope=billing.createScope({operationType:'storyImages',stableId:'vision-settle-reply-lost',
+    env:{SHIGUANG_COMPUTE_ENABLED:'true'},holdStore:new Map(),
+    post:async(_context,action,data)=>{
+      posts.push({action,...data});
+      if(action==='reserve')return {outcome:'reserved'};
+      throw Error('simulated lost settle reply');
+    },
+  });
+  const instrumented=billing.instrumentFetch(async()=>jsonResponse(200,{usage:FIXTURE_VISION_USAGE}));
+  const response=await billing.runScope(scope,()=>instrumented('https://tokenhub.tencentmaas.com/v1/chat/completions',{
+    body:JSON.stringify({model:'hy-vision-2.0-instruct',messages:[{role:'user',content:'synthetic'}],max_tokens:100}),
+  }));
+  await Promise.all([response.json(),response.json()]);
+  assert.deepEqual(posts.map(post=>post.action),['reserve','settle']);
+  assert.equal(posts[1].outcome.kind,'succeeded');
+  assert.deepEqual(response.billingState,{phase:'unknown',operationId:posts[0].operationId});
+});
+
+test("CloudBase recovery scans past a page of mismatched payers and the real repository claims a retried ID once", async () => {
+  const Module = require("node:module");
+  const mainFile = require.resolve("../cloudfunctions/storyImages");
+  const tables = new Map();
+  const table = name => {
+    if (!tables.has(name)) tables.set(name, new Map());
+    return tables.get(name);
+  };
+  const id = FAMILY + "_req-retry-runtime-aaaa";
+  const oldId = FAMILY + "_req-z-old-aaaa";
+  const original = {familyId:FAMILY, memberId:"owner", chapterId:"chapter-1", purpose:"illustration", status:"unknown", createdAtMs:1};
+  table("image_jobs").set(oldId, {...original, _id:oldId, requesterOpenId:OWNER_OPENID});
+  for (let i = 0; i < 21; i++) {
+    const key = FAMILY + "_req-a-legacy-" + String(i).padStart(2, "0");
+    table("image_jobs").set(key, {...original, _id:key, requesterOpenId:"other_owner"});
+  }
+  table("biography_drafts").set("draft", {
+    ...revisionRecord({id:"draft", savedAt:"2026-09-12T10:00:00.000Z", chapters:[CHAPTER]}), _id:"draft",
+  });
+  let bothArrived;
+  const bothRead = new Promise(resolve => { bothArrived = resolve; });
+  let ordinaryReads = 0, writes = 0, sceneCalls = 0, transaction = Promise.resolve();
+  const offsets = [];
+  function collection(name, inTransaction) {
+    const rows = table(name);
+    return {
+      doc(key) {
+        return {
+          async get() {
+            const row = rows.get(key);
+            if (!inTransaction && name === "image_jobs" && key === id && !row && ordinaryReads < 2) {
+              if (++ordinaryReads === 2) bothArrived();
+              await bothRead;
+            }
+            if (!row) throw new Error("document not found");
+            return {data:structuredClone(row)};
+          },
+          async set({data}) { assert.equal(inTransaction, true); writes++; rows.set(key, {...data, _id:key}); },
+          async update({data}) { rows.set(key, {...rows.get(key), ...data}); },
+        };
+      },
+      where(where) {
+        let offset=0, limit=20;
+        const query = {
+          orderBy(){ return query; },
+          skip(value){ offset=value; return query; },
+          limit(value){ limit=value; return query; },
+          async get(){
+            if (name === "image_jobs" && Array.isArray(where.status)) offsets.push(offset);
+            const has = row => Object.entries(where).every(([k,v])=>Array.isArray(v)?v.includes(row[k]):row[k]===v);
+            return {data:structuredClone([...rows.values()].filter(has).sort((a,b)=>a._id.localeCompare(b._id)).slice(offset, offset+limit))};
+          },
+        };
+        return query;
+      },
+    };
+  }
+  const db = {
+    command:{in:values=>values},
+    collection:name=>collection(name, false),
+    runTransaction(callback) {
+      const result=transaction.then(()=>callback({collection:name=>collection(name,true)}));
+      transaction=result.catch(()=>undefined);
+      return result;
+    },
+    async createCollection(name){ table(name); },
+  };
+  const fakeCloud = {init(){}, database:()=>db, getWXContext:()=>({APPID:"wxReview", OPENID:OWNER_OPENID})};
+  const load = Module._load;
+  const settings = {TOKENHUB_API_KEY:"fixture",AI_API_KEY:"fixture",AI_MODEL:"hy-vision-2.0-instruct",AIGC_CONTENT_PRODUCER:"fixture"};
+  const previous = Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]));
+  let main;
+  try {
+    Object.assign(process.env, settings);
+    Module._load = function(request, parent, ...rest) {
+      if (parent?.filename === mainFile && request === "wx-server-sdk") return fakeCloud;
+      if (parent?.filename === mainFile && request === "./scene") return {createSceneExtractor:()=>async()=>{
+        sceneCalls++;return {scene:"纸船",objects:[],figures:[]};
+      }};
+      return load.call(this,request,parent,...rest);
+    };
+    delete require.cache[mainFile];
+    main=require(mainFile).main;
+  } finally {
+    Module._load=load;
+    delete require.cache[mainFile];
+    for (const [key,value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key]=value;
+    }
+  }
+  const {requestId: _requestId, ...scope} = submitEvent();
+  const recover = await main({action:"recover",...scope});
+  assert.equal(recover.job.jobId,oldId);
+  assert.deepEqual(offsets,[0,20]);
+  assert.equal(sceneCalls,0);
+  assert.equal((await main({action:"recover",...scope,familyId:"family_foreign"})).error.code,"NOT_FAMILY_OWNER");
+  const event={action:"submit",...submitEvent("req-retry-runtime-aaaa")};
+  const [first, second] = await Promise.all([main(event),main(event)]);
+  assert.equal(first.job.jobId,id);
+  assert.equal(second.job.jobId,id);
+  assert.equal(writes,1);
+  assert.equal(ordinaryReads,2);
+  assert.equal(sceneCalls,1);
+});
+
+test("a definitive extra-image moderation rejection is durable, scoped, hidden and never dispatched", async () => {
+  let checks = 0;
+  const h = harness({ deps: { textChecker: { async check() {
+    checks++;
+    return checks === 1 ? {ok:false} : {ok:false,risky:true};
+  } } } });
+  const event = {...submitEvent("req-rejected-terminal"), artDirection:"淡墨配色", additionalImage:true};
+  const payer = {...ctx, appId:"wxReceiptTest"};
+  await assert.rejects(h.handlers.submit(payer,event),{code:"ART_DIRECTION_CHECK_FAILED"});
+  assert.equal(h.repo.jobs.size,0);
+  const rejected = {job:null,rejection:{state:"rejected_before_create",code:"ART_DIRECTION_BLOCKED",requestId:event.requestId}};
+  assert.deepEqual(await h.handlers.submit(payer,event),rejected);
+  assert.deepEqual(await h.handlers.recover(payer,event),rejected);
+  assert.deepEqual(await h.handlers.submit(payer,event),rejected);
+  assert.equal(checks,2);
+  assert.deepEqual((await h.handlers.list(ctx,event)).pending,[]);
+  assert.deepEqual(await h.handlers.recover(ctx,{...event,requestId:undefined}),{job:null});
+  await assert.rejects(h.handlers.recover({openid:"different_owner"},event),{code:"NOT_FAMILY_OWNER"});
+  await assert.rejects(h.handlers.recover(ctx,event),{code:"REQUEST_CONFLICT"});
+  await assert.rejects(h.handlers.recover({...payer,appId:"wxOtherTest"},event),{code:"REQUEST_CONFLICT"});
+  await assert.rejects(h.handlers.submit(payer,{...event,artDirection:"明亮水彩"}),{code:"REQUEST_CONFLICT"});
+  assert.equal(h.calls.scene.length,0);
+  assert.equal(h.calls.generate.length,0);
+});
+
+test("a concurrent rejection and creation for the same extra-image ID return the winning terminal receipt", async () => {
+  for (const rejectFirst of [true,false]) {
+    const checks = [];
+    let bothReached;
+    const reached = new Promise(resolve=>{bothReached=resolve;});
+    const h = harness({deps:{textChecker:{check(){
+      return new Promise(resolve=>{
+        checks.push(resolve);
+        if(checks.length===2)bothReached();
+      });
+    }}}});
+    const event = {...submitEvent("req-rejection-create-race"),artDirection:"淡墨配色",additionalImage:true};
+    const rejectedPath=h.handlers.submit(ctx,event);
+    const allowedPath=h.handlers.submit(ctx,event);
+    await reached;
+    if(rejectFirst){
+      checks[0]({ok:false,risky:true});
+      assert.equal((await rejectedPath).rejection.state,"rejected_before_create");
+      checks[1]({ok:true});
+    }else{
+      checks[1]({ok:true});
+      assert.equal((await allowedPath).job.status,"queued");
+      checks[0]({ok:false,risky:true});
+    }
+    const [a,b]=await Promise.all([rejectedPath,allowedPath]);
+    assert.deepEqual(a,b);
+    assert.deepEqual(await h.handlers.recover(ctx,event),a);
+    assert.equal(h.repo.jobs.size,1);
+    assert.equal(h.calls.scene.length,rejectFirst?0:1);
+    assert.equal(h.calls.generate.length,0);
+  }
 });

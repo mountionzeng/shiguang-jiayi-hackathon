@@ -1,3 +1,4 @@
 {
-  "material_captures": { "read": false, "write": false }
+  "material_captures": { "read": false, "write": false },
+  "compute_billing_holds": { "read": false, "write": false }
 }

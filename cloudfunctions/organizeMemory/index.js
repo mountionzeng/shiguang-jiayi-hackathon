@@ -371,7 +371,7 @@ async function main(event, dependencies = {}) {
     if (error && error.name === "AbortError") {
       const fallback = buildLocalCard(transcript, memoryType);
       if (!dependencies.skipGuard) await assertIdentityStillActive(db, identity);
-      return { ...fallback, computeUsage: meter.snapshot() };
+      return { ...fallback, computeUsage: meter.snapshot(), ...(error.billingState ? { billingState: { phase: error.billingState.phase } } : {}) };
     }
     throw error;
   } finally {

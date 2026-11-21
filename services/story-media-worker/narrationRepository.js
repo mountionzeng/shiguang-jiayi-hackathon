@@ -1,5 +1,5 @@
 const {StoryAudioError,assertUnrestrictedStory,sourceSnapshot,stable}=require('../../cloudfunctions/storyAudio/core');
-const RUNNABLE_NARRATION_STATUSES=['queued','processing'];
+const RUNNABLE_NARRATION_STATUSES=['queued','processing','storing'];
 const withoutId=value=>{const {_id,...data}=value;return data;};
 const isMissing=error=>/not found|does not exist/i.test(String(error?.message||error?.errMsg||error));
 

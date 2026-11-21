@@ -1,4 +1,5 @@
 const {StoryAudioError}=require('./core');
+const {inspectWav}=require('./inspectWav');
 const fail=(code,message)=>{throw new StoryAudioError(code,message);};
 const clean=value=>typeof value==='string'&&value.trim()?value.trim():'';
 
@@ -39,25 +40,60 @@ function normalizeTencentTtsResponse(response) {
   return {audioBase64,subtitles:subtitles(response?.Subtitles)};
 }
 
-function createTencentTtsAdapter({client}) {
+function ttsBillingRequest(args, input) {
+  return {
+    model:'tencent-tts',url:'https://tts.tencentcloudapi.com',
+    body:JSON.stringify({
+      SessionId:args.sessionId,VoiceType:input.VoiceType,FastVoiceType:input.FastVoiceType||'',
+      chars:Array.from(args.text).length,
+      textDigest:require('node:crypto').createHash('sha256').update(args.text).digest('hex'),
+      segmentId:args.sessionId,
+    }),
+  };
+}
+
+function acceptedWav(response) {
+  const result=normalizeTencentTtsResponse(response);
+  let info;
+  try {info=inspectWav(Buffer.from(result.audioBase64,'base64'));}
+  catch {fail('TTS_AUDIO_INVALID','腾讯云返回的朗读音频格式无效');}
+  if(info.sampleRate!==16000||info.channels!==1||info.bitsPerSample!==16||info.durationMs<=0)
+    fail('TTS_AUDIO_INVALID','腾讯云返回的朗读音频格式无效');
+  if(result.subtitles.some(cue=>cue.endMs>info.durationMs))
+    fail('TTS_SUBTITLE_TIME_INVALID','腾讯云字幕超过音频时长');
+  return result;
+}
+
+function createTencentTtsAdapter({client,assertDispatch,requireVerifiedReceipt}) {
   if(!client)throw new Error('TENCENT_TTS_CLIENT_REQUIRED');
-  async function synthesize(args) {
+  async function synthesize(args, accept) {
     if(typeof client.TextToVoice!=='function')fail('INVALID_INPUT','朗读参数无效');
     const input=buildTencentTtsInput(args);
     const billing=require('./computeBilling');
-    const response=await billing.withStableBillingId(args.sessionId,()=>billing.billCall({
-      model:'tencent-tts', url:'https://tts.tencentcloudapi.com',
-      body:JSON.stringify({
-        SessionId:args.sessionId,VoiceType:input.VoiceType,FastVoiceType:input.FastVoiceType||'',
-        chars:Array.from(args.text).length,
-        textDigest:require('node:crypto').createHash('sha256').update(args.text).digest('hex'),
-        segmentId:args.sessionId,
-      }),
-      call:() => client.TextToVoice(input),
+    if(assertDispatch)await assertDispatch();
+    return billing.withStableBillingId(args.sessionId,()=>billing.billCall({
+      ...ttsBillingRequest(args,input),
+      requireSettlement:Boolean(accept),
+      call:async()=>{
+        if(assertDispatch){
+          try{await assertDispatch();}
+          catch(error){
+            // The current caller owns a fresh reservation and has not entered the SDK.
+            throw Object.assign(error,{code:error.code==='LEGACY_AUDIO_UPGRADE_REQUIRED'?error.code:'CANARY_DISPATCH_STOPPED_AFTER_RESERVE',definitelyNotSubmitted:true,billingDefinitelyNotCharged:true});
+          }
+        }
+        const result=acceptedWav(await client.TextToVoice(input));
+        if(accept)await accept(result);
+        return result;
+      },
     }));
-    return normalizeTencentTtsResponse(response);
   }
-  return {synthesize};
+  async function settleStored(args) {
+    const input=buildTencentTtsInput(args);
+    const billing=require('./computeBilling');
+    return billing.withStableBillingId(args.sessionId,()=>billing.settleStoredCall({...ttsBillingRequest(args,input),requireVerifiedReceipt:requireVerifiedReceipt?.()===true}));
+  }
+  return {synthesize,settleStored};
 }
 
 module.exports={buildTencentTtsInput,createTencentTtsAdapter,normalizeTencentTtsResponse};

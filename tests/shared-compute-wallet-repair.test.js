@@ -562,6 +562,61 @@ test("未知计费失败重试复用同一逻辑操作 id，真正的新操作�
   assert.notEqual(newComputeRequestId(), newComputeRequestId());
 });
 
+test("微信超时信封及本地回退重试保留操作号，并发同一操作共用一个号", async () => {
+  const { withComputeRequest } = require("../miniprogram/services/computeRequest");
+  const key = "organize:cloud-timeout";
+  let requestId;
+  await assert.rejects(withComputeRequest(key, async id => {
+    requestId = id;
+    throw { errMsg: "cloud.callFunction:fail -504003 Invoking task timed out" };
+  }));
+  const fallback = await withComputeRequest(key, async id => {
+    assert.equal(id, requestId);
+    return { result: { billingState: { phase: "unknown" } } };
+  });
+  assert.equal(fallback.result.billingState.phase, "unknown");
+  let finish;
+  const inFlight = withComputeRequest(key, id => {
+    assert.equal(id, requestId);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await withComputeRequest(key, async id => { assert.equal(id, requestId); });
+  finish();
+  await inFlight;
+  await withComputeRequest(key, async id => { assert.notEqual(id, requestId); });
+});
+
+test("小程序重启后仍用同一未知请求号，设备存储不含正文", async () => {
+  const saved = new Map();
+  const previousWx = global.wx;
+  const computeModule = require.resolve("../miniprogram/services/computeRequest");
+  global.wx = {
+    cloud: { callFunction: async () => ({ result: { openid: "wallet-restart-synthetic" } }) },
+    getStorageSync: key => saved.get(key),
+    setStorageSync: (key, value) => saved.set(key, value),
+    removeStorageSync: key => saved.delete(key),
+  };
+  try {
+    await require("../miniprogram/services/cloudRoomStorage").currentFamilyId();
+    const action = "organize:synthetic-test-input";
+    let reservedId;
+    await assert.rejects(require(computeModule).withComputeRequest(action, async id => {
+      reservedId = id;
+      throw { errCode: -504003 };
+    }));
+    assert.equal(saved.size, 1);
+    assert.match([...saved.keys()][0], /^compute-request:v1:[a-f0-9]{64}$/);
+    assert.deepEqual([...saved.values()], [reservedId]);
+    delete require.cache[computeModule];
+    const reloaded = require(computeModule);
+    await reloaded.withComputeRequest(action, async id => assert.equal(id, reservedId));
+    assert.equal(saved.size, 0);
+    await reloaded.withComputeRequest(action, async id => assert.notEqual(id, reservedId));
+  } finally {
+    global.wx = previousWx;
+  }
+});
+
 test("flash ASR 与克隆音色缺价时明确阻断且不调用供应商", async () => {
   for (const item of [
     { url: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash", model: "volc.bigasr.auc_turbo", body: "{}", headers: { "X-Api-Resource-Id": "volc.bigasr.auc_turbo" } },
