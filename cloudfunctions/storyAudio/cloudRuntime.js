@@ -1,3 +1,4 @@
+const {Agent}=require('node:https');
 const billing=require('./computeBilling');
 const {rolloutSubject,assertLegacyAudioDispatch}=require('./audioRollout');
 const {capabilityConfigFromEnv}=require('./capabilities');
@@ -42,13 +43,27 @@ function runtimeCapabilityConfig(env=process.env) {
   return config;
 }
 
-function createTencentClient(env=process.env) {
+class SingleTtsRequestAgent extends Agent {
+  addRequest(request, options) {
+    // The pinned SDK reuses this agent when its transport follows a redirect.
+    if(this.started)throw Object.assign(new Error('A second TTS HTTP request was blocked'),{code:'TTS_SECOND_HTTP_REQUEST_BLOCKED'});
+    this.started=true;
+    super.addRequest(request, options);
+  }
+}
+
+function createTencentClient(env=process.env,{limitTtsToSingleRequest=false}={}) {
   const credential=credentialsFromEnv(env);
   if(!credential.secretId||!credential.secretKey)throw new Error('TENCENT_RUNTIME_CREDENTIALS_UNAVAILABLE');
   const {Client}=require('tencentcloud-sdk-nodejs-tts').tts.v20190823;
-  const client=new Client({credential,region:tencentRegionFromEnv(env),profile:{httpProfile:{endpoint:'tts.tencentcloudapi.com',reqTimeout:15}}});
+  const makeClient=agent=>new Client({
+    credential,region:tencentRegionFromEnv(env),
+    profile:{httpProfile:{endpoint:'tts.tencentcloudapi.com',reqTimeout:15,agent}},
+  });
+  const client=makeClient();
   const call=name=>async input=>{
-    try{return await client[name](input);}
+    const agent=limitTtsToSingleRequest&&name==='TextToVoice'?new SingleTtsRequestAgent({keepAlive:false}):undefined;
+    try{return await (agent?makeClient(agent):client)[name](input);}
     catch(error){
       if(name==='TextToVoice' && /^(AuthFailure|UnauthorizedOperation|InvalidParameter)(?:\.|$)/.test(String(error?.code||''))){
         error.definitelyNotSubmitted=true;
@@ -56,6 +71,7 @@ function createTencentClient(env=process.env) {
       }
       throw error;
     }
+    finally{agent?.destroy();}
   };
   return {
     TextToVoice:call('TextToVoice'),GetTrainingText:call('GetTrainingText'),
@@ -95,7 +111,8 @@ function createCloudStorage(cloud) {
 function createCloudAudioRuntime({cloud,db,env=process.env,client,canary}={}) {
   const capabilityConfig=runtimeCapabilityConfig(env),storage=createCloudStorage(cloud);
   if(canary)capabilityConfig.voiceWorkerEnabled=false;
-  const runtimeClient=(capabilityConfig.ttsEnabled||capabilityConfig.voiceWorkerEnabled)?(client||createTencentClient(env)):undefined;
+  const runtimeClient=(capabilityConfig.ttsEnabled||capabilityConfig.voiceWorkerEnabled)
+    ?(client||createTencentClient(env,{limitTtsToSingleRequest:Boolean(canary)})):undefined;
   const narrationRepo=capabilityConfig.ttsEnabled?createNarrationWorkerRepository({db,command:db.command,canaryNarration:Boolean(canary)}):undefined;
   const narrationProcessor=narrationRepo?createNarrationJobProcessor({
     repo:narrationRepo,provider:createTencentTtsAdapter({client:runtimeClient,

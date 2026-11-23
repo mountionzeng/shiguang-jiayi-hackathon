@@ -125,6 +125,53 @@ test('operation creation is transactionally create-once', async () => {
   assert.equal(db.read('audio_operations',operation.id).fingerprint,'one');
 });
 
+test('canary TTS blocks a second HTTP request during a dispatch and leaves legacy transport intact',async()=>{
+  const {readFileSync}=require('node:fs');
+  const {createRequire}=require('node:module');
+  const {runInNewContext}=require('node:vm');
+  const runtimePath=require.resolve('../cloudfunctions/storyAudio/cloudRuntime');
+  const localRequire=createRequire(runtimePath),module={exports:{}};
+  const requests=[];
+  let transport;
+  class Agent {
+    addRequest(request){requests.push(request);}
+    destroy(){}
+  }
+  class TencentClient {
+    constructor({profile}){this.agent=profile.httpProfile.agent;}
+    async TextToVoice({redirect=false,sessionId}){
+      const send=()=>this.agent?this.agent.addRequest(sessionId):requests.push(sessionId);
+      send();
+      if(redirect)send();
+      return {Audio:'fixture'};
+    }
+  }
+  runInNewContext(readFileSync(runtimePath,'utf8'),{module,require(name){
+    if(name==='node:https')return {Agent};
+    if(name==='tencentcloud-sdk-nodejs-tts')return {tts:{v20190823:{Client:TencentClient}}};
+    if(name==='./tencentTts')return {createTencentTtsAdapter({client}){transport=client;return {};}};
+    return localRequire(name);
+  }});
+  const db=fakeDatabase();
+  db.command={in:value=>value};
+  const createRuntime=canary=>module.exports.createCloudAudioRuntime({cloud:{},db,canary,env:{
+    STORY_AUDIO_TENCENT_SECRET_ID:'fixture',STORY_AUDIO_TENCENT_SECRET_KEY:'fixture',
+  }});
+  createRuntime({});
+  await assert.rejects(transport.TextToVoice({redirect:true,sessionId:'canary-redirect'}),error=>{
+    assert.equal(error.code,'TTS_SECOND_HTTP_REQUEST_BLOCKED');
+    assert.equal(error.definitelyNotSubmitted,undefined);
+    assert.equal(error.billingDefinitelyNotCharged,undefined);
+    return true;
+  });
+  assert.deepEqual(requests,['canary-redirect']);
+  await transport.TextToVoice({sessionId:'canary-next'});
+  assert.deepEqual(requests,['canary-redirect','canary-next']);
+  createRuntime();
+  await transport.TextToVoice({redirect:true,sessionId:'legacy'});
+  assert.deepEqual(requests,['canary-redirect','canary-next','legacy','legacy']);
+});
+
 test('canary and legacy audio operations are separate for creation, polling, sweep and segment recovery', async () => {
   const {createNarrationWorkerRepository}=require('../cloudfunctions/storyAudio/narrationRepository');
   const db=fakeDatabase(), command={in:value=>value};
