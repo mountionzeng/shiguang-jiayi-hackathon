@@ -110,3 +110,46 @@ test("opening the inbox after a QR visit ignores the stale launch scene, but a n
   assert.deepEqual(calls.map(c => c.action), ["mailboxList", "mailboxPreview"]);
   assert.equal(p.data.preview.title, "New scan");
 });
+
+test("plays the marked finished film and lets the friend copy the desktop invitation", async () => {
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const desktopEditUrl = `https://www.drinkingtime.top/collaborate/${id}/${"a".repeat(64)}`;
+  const film = { kind: "video", label: "Paper plane", url: "https://www.drinkingtime.top/film.mp4", finished: true };
+  const take = { kind: "video", label: "Shot 1", url: "https://www.drinkingtime.top/take.mp4" };
+  const copied: string[] = [];
+  (globalThis as any).wx = {
+    setClipboardData: ({ data }: { data: string }) => copied.push(data),
+    cloud: { callFunction: async () => ({ result: { document: {
+      id, mine: false, title: "Paper plane", shared: true, chapters: [], images: [],
+      media: [take, film], desktopEditUrl,
+    } } }) },
+  };
+  const p = await page();
+  await p.read(id);
+  assert.deepEqual(p.data.film, film);
+  assert.deepEqual(p.data.otherMedia, [take]);
+  p.copyDesktopEditLink();
+  assert.deepEqual(copied, [desktopEditUrl]);
+  p.data.document.mine = true;
+  p.copyDesktopEditLink();
+  assert.deepEqual(copied, [desktopEditUrl]);
+});
+
+test("loads a saved collaboration notice after the author document becomes available", async () => {
+  const id = "12345678-1234-4234-8234-123456789abc";
+  let finish: (value: unknown) => void;
+  (globalThis as any).wx = {
+    cloud: { callFunction: async ({ data }: any) => {
+      if (data.action === "mailboxUpdates") return new Promise(resolve => { finish = resolve; });
+      return { result: { document: { id, title: "Paper plane", mine: true, shared: true, chapters: [], images: [], media: [] } } };
+    } },
+  };
+  const p = await page();
+  await p.read(id);
+  assert.equal(p.data.busy, false);
+  assert.equal(p.data.document.title, "Paper plane");
+  finish!({ result: { updates: [{ authorName: "岱", savedAt: "2026-11-28", joined: false, changes: [{ kind: "timelineItems" }] }] } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(p.data.document.updates[0].summary, "更新了版本");
+  assert.equal(p.data.document.updates[0].detail, "剪辑");
+});

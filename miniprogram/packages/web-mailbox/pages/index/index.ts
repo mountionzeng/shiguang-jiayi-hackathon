@@ -1,11 +1,14 @@
 export {};
+type CollaborationUpdate = { authorName: string; savedAt: string; joined: boolean; changes: Array<{ kind: string; names?: string[] }> };
 type NativeDocument = {
   id: string;
   title: string;
   mine: boolean;
   chapters: Array<{ title: string; text: string }>;
   images: string[];
-  media: Array<{ kind: "video" | "audio"; label: string; url: string }>;
+  media: Array<{ kind: "video" | "audio"; label: string; url: string; finished?: boolean }>;
+  desktopEditUrl?: string;
+  updates?: Array<CollaborationUpdate & { summary: string; detail: string }>;
   shared: boolean;
 };
 async function call(action: string, input: Record<string, unknown> = {}) {
@@ -30,6 +33,9 @@ Page({
     stories: [] as Array<{ id: string; title: string }>,
     shareToken: "",
     sharedToken: "",
+    receiptId: "",
+    film: null as NativeDocument["media"][number] | null,
+    otherMedia: [] as NativeDocument["media"],
   },
   run: 0,
   alive: true,
@@ -44,6 +50,9 @@ Page({
       document: null,
       shareToken: "",
       sharedToken: "",
+      receiptId: "",
+      film: null,
+      otherMedia: [],
       code: "",
     });
     wx.hideShareMenu({ menus: ["shareAppMessage", "shareTimeline"] });
@@ -80,8 +89,9 @@ Page({
       try {
         scene = decodeURIComponent(enter.query.scene);
       } catch {}
-      if (scene && scene !== this.lastScene) this.onLoad(enter.query);
+      if (scene && scene !== this.lastScene) { this.onLoad(enter.query); return; }
     }
+    if (this.data.document) void this.refresh();
   },
   onUnload() {
     this.alive = false;
@@ -104,17 +114,39 @@ Page({
       if (current()) this.setData({ busy: false });
     }
   },
+  showDocument(document: NativeDocument) {
+    const film = document.media?.find(item => item.kind === "video" && item.finished) ?? null;
+    const updates = this.data.document?.id === document.id ? this.data.document.updates : undefined;
+    this.setData({ document: { ...document, updates }, film,
+      otherMedia: (document.media ?? []).filter(item => item !== film) });
+    if (document.mine && document.shared) void this.refreshUpdates(document.id, this.run);
+  },
+  async refreshUpdates(id: string, run: number) {
+    const result = await call("mailboxUpdates", { id }).catch(() => null);
+    if (!result || !this.alive || this.run !== run || this.data.document?.id !== id) return;
+    const labels: Record<string, string> = {
+      text: "正文", chapters: "章节", images: "图片", videos: "视频", audio: "声音",
+      timelineItems: "剪辑", bookVersions: "书稿版本", chapterVersions: "章节版本",
+      videoVersions: "视频版本", exports: "成片", editing: "故事内容",
+    };
+    const updates = (result.updates as CollaborationUpdate[]).map(update => ({
+      ...update,
+      summary: update.joined ? "加入了协作" : "更新了版本",
+      detail: [...new Set(update.changes.map(change => labels[change.kind]).filter(Boolean))].join("、"),
+    }));
+    this.setData({ document: { ...this.data.document, updates } });
+  },
   async refresh() {
     await this.perform(async (current: () => boolean) => {
       if (this.data.code) {
         const preview = await call("mailboxPreview", { code: this.data.code });
         if (current()) this.setData({ preview });
-      } else if (this.data.document) {
+      } else if (this.data.receiptId || this.data.document?.id) {
         const result = await call("mailboxRead", {
-          id: this.data.document.id,
+          id: this.data.receiptId || this.data.document!.id,
           ...(this.data.sharedToken ? { token: this.data.sharedToken } : {}),
         });
-        if (current()) this.setData({ document: result.document });
+        if (current()) this.showDocument(result.document);
       } else {
         const result = await call("mailboxList");
         if (current()) this.setData({ stories: result.stories });
@@ -130,6 +162,7 @@ Page({
       this.setData({
         code: "",
         preview: null,
+        receiptId: result.id,
         document: {
           id: result.id,
           title: "",
@@ -141,30 +174,39 @@ Page({
         },
       });
       const read = await call("mailboxRead", { id: result.id });
-      if (current()) this.setData({ document: read.document });
+      if (current()) this.showDocument(read.document);
     });
   },
   async read(id: string) {
     await this.perform(async (current: () => boolean) => {
+      this.setData({ receiptId: id });
       const result = await call("mailboxRead", {
         id,
         ...(this.data.sharedToken ? { token: this.data.sharedToken } : {}),
       });
-      if (current()) this.setData({ document: result.document });
+      if (current()) this.showDocument(result.document);
     });
   },
   open(event: WechatMiniprogram.TouchEvent) {
-    this.setData({ sharedToken: "", shareToken: "" });
+    this.setData({ sharedToken: "", shareToken: "", document: null, film: null, otherMedia: [] });
     void this.read(event.currentTarget.dataset.id);
   },
-  prepareShare() {
+  copyDesktopEditLink() {
+    const url = this.data.document?.desktopEditUrl;
+    if (!url || this.data.document?.mine ||
+        !/^https:\/\/[^/]+\/collaborate\/[0-9a-f-]{36}\/[a-f0-9]{64}$/.test(url)) return;
+    wx.setClipboardData({ data: url });
+  },
+  prepareShare(event?: WechatMiniprogram.TouchEvent) {
     if (!this.data.document?.mine || this.data.busy) return;
+    const collaboration = event?.currentTarget.dataset.mode === "collaboration";
     const scope = this.run,
       id = this.data.document.id;
     wx.showModal({
-      title: "转给微信朋友",
-      content:
-        "只有这份已接收的内容会被分享。拿到链接的微信用户可以查看，其他故事保持私密。",
+      title: collaboration ? "邀请一起完成" : "转给微信朋友",
+      content: collaboration
+        ? "好友可以用自己的微信在电脑加入协作。加入后你能看到好友保存的改动。"
+        : "好友可以查看这次分享的故事和成片。",
       confirmText: "准备分享",
       success: (result) => {
         if (
@@ -174,12 +216,11 @@ Page({
           this.data.document?.id === id
         )
           void this.perform(async (current: () => boolean) => {
-            const r = await call("mailboxShare", { id });
-            if (current() && this.data.document?.id === id)
-              this.setData({
-                shareToken: r.token,
-                document: { ...this.data.document!, shared: true },
-              });
+            const r = await call("mailboxShare", { id, ...(collaboration ? { collaboration } : {}) });
+            if (!current() || this.data.document?.id !== id) return;
+            this.setData({ shareToken: r.token, document: { ...this.data.document!, shared: true } });
+            const updated = await call("mailboxRead", { id });
+            if (current()) this.showDocument(updated.document);
           });
       },
     });
@@ -188,11 +229,10 @@ Page({
     if (!this.data.document?.mine) return;
     await this.perform(async (current: () => boolean) => {
       await call("mailboxRevoke", { id: this.data.document!.id });
-      if (current())
-        this.setData({
-          shareToken: "",
-          document: { ...this.data.document!, shared: false },
-        });
+      if (!current()) return;
+      this.setData({ shareToken: "", document: { ...this.data.document!, shared: false } });
+      const result = await call("mailboxRead", { id: this.data.document!.id });
+      if (current()) this.showDocument(result.document);
     });
   },
   onShareAppMessage() {

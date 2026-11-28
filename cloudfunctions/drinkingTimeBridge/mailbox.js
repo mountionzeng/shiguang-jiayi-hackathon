@@ -6,6 +6,7 @@ const actions = {
   mailboxRead: "read",
   mailboxShare: "share",
   mailboxRevoke: "revoke",
+  mailboxUpdates: "updates",
 };
 const PATH = "/mailbox";
 function mailboxBody(event, context) {
@@ -19,10 +20,14 @@ function mailboxBody(event, context) {
       throw new Error("invalid_input");
     body.code = event.code;
   }
-  if (["read", "share", "revoke"].includes(action)) {
+  if (["read", "share", "revoke", "updates"].includes(action)) {
     if (!/^[a-f0-9-]{36}$/.test(event.id || ""))
       throw new Error("invalid_input");
     body.id = event.id;
+  }
+  if (action === "share" && event.collaboration !== undefined) {
+    if (typeof event.collaboration !== "boolean") throw new Error("invalid_input");
+    body.collaboration = event.collaboration;
   }
   if (action === "read" && event.token !== undefined) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(event.token))
@@ -68,6 +73,10 @@ function shape(action) {
         typeof doc.title === "string" &&
         typeof doc.mine === "boolean" &&
         typeof doc.shared === "boolean" &&
+        (doc.desktopEditUrl === undefined ||
+          (!doc.mine && httpsUrl(doc.desktopEditUrl) &&
+            /^\/collaborate\/[0-9a-f-]{36}\/[a-f0-9]{64}$/.test(new URL(doc.desktopEditUrl).pathname) &&
+            !new URL(doc.desktopEditUrl).search && !new URL(doc.desktopEditUrl).hash)) &&
         Array.isArray(doc.chapters) &&
         doc.chapters.every(
           (c) => typeof c.title === "string" && typeof c.text === "string",
@@ -79,6 +88,7 @@ function shape(action) {
           (m) =>
             ["video", "audio"].includes(m.kind) &&
             typeof m.label === "string" &&
+            (m.finished === undefined || (m.finished === true && m.kind === "video")) &&
             httpsUrl(m.url),
         ) &&
         (!doc.mine || /^[a-f0-9]{64}$/.test(data.fingerprint || "")),
@@ -86,6 +96,10 @@ function shape(action) {
         typeof data.token === "string" &&
         /^[A-Za-z0-9_-]{43}$/.test(data.token),
       revoke: () => data.token === null,
+      updates: () => Array.isArray(data.updates) && data.updates.length <= 200 &&
+        data.updates.every(update => typeof update?.authorName === "string" &&
+          typeof update.savedAt === "string" && typeof update.joined === "boolean" &&
+          Array.isArray(update.changes) && update.changes.every(change => typeof change?.kind === "string")),
     }[action];
     return valid && valid() ? null : "bridge_unavailable";
   };
