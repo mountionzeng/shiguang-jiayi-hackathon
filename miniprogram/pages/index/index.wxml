@@ -1,3 +1,4 @@
+<import src="../../templates/story-book-cover.wxml" />
 <scroll-view class="home-scroll" scroll-y enhanced show-scrollbar="{{false}}">
   <view class="home page-enter">
     <image
@@ -62,68 +63,11 @@
               role="button"
               aria-label="打开故事 {{item.title}}"
             >
-              <view class="book-pages-under"></view>
-              <view class="book-cover-leaf">
-                <view class="book-cover-picture" wx:if="{{item.bookArtUrl}}" aria-hidden="true">
-                  <image
-                    class="book-cover-picture-art"
-                    src="{{item.bookArtUrl}}"
-                    mode="scaleToFill"
-                  ></image>
-                </view>
-                <image
-                  wx:else
-                  class="ancient-book-art"
-                  src="/assets/illustrations/story-book-cover.png"
-                  mode="aspectFill"
-                  aria-hidden="true"
-                ></image>
-                <view class="book-cover-copy {{item.bookArtUrl ? 'book-cover-copy-printed' : ''}}">
-                  <text class="book-kicker typewriter">拾 光 录</text>
-                  <view class="book-copy">
-                    <view class="book-slip">
-                      <image wx:if="{{item.bookArtUrl}}" class="book-label-paper" src="/assets/illustrations/home-paper.jpg" mode="scaleToFill" aria-hidden="true" />
-                      <view class="book-title typewriter">{{item.title}}</view>
-                      <view class="book-subtitle">{{item.subtitle}}</view>
-                    </view>
-
-                  </view>
-                </view>
-              </view>
+              <template is="story-book-cover" data="{{item}}" />
             </view>
-      <view class="book-stats book-actions" role="group" aria-label="这本书的记忆、章节、人物和图像">
-        <image class="book-label-paper" src="/assets/illustrations/home-paper.jpg" mode="scaleToFill" aria-hidden="true" />
-        <button
-          class="book-stat-action book-stat-note"
-          bindtap="openStoryMemories"
-          hover-class="none"
-          aria-label="这本书里的记忆"
-        >
-          <text class="book-stat-num">{{item.memoryCount}}</text>
-          <text class="book-stat-label">段记忆</text>
-        </button>
-        <button
-          class="book-stat-action book-stat-memoir"
-          bindtap="openStoryChapters"
-          hover-class="none"
-          aria-label="这本书整理好的章节"
-        >
-          <text class="book-stat-num">{{item.chapterCount}}</text>
-          <text class="book-stat-label">章节</text>
-        </button>
-        <button
-          class="book-stat-action book-stat-home"
-          bindtap="openPeople"
-          hover-class="none"
-          aria-label="这本书里的人物与章节权限"
-        >
-          <text class="book-stat-num">{{item.peopleCount}}</text>
-          <text class="book-stat-label">人物</text>
-        </button>
-        <button class="book-stat-action" bindtap="openStoryImages" hover-class="none" aria-label="这本书的图像与来源">
-          <text class="book-stat-label">图像</text>
-        </button>
-      </view>
+            <template is="story-book-tools" data="{{item, video: item.storyId}}" />
+            <button wx:if="{{item.hasSourceUpdate}}" class="book-source-update" data-story="{{item.storyId}}"
+              bindtap="openBookSourceUpdate" hover-class="none" aria-label="查看《{{item.title}}》的好友更新"><text aria-hidden="true">↑</text></button>
           </view>
         </swiper-item>
       </swiper>

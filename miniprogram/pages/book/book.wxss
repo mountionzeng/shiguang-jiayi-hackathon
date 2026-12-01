@@ -1,3 +1,4 @@
+@import "../../styles/story-book-cover.wxss";
 @import "./action-icons.wxss";
 @import "../../styles/xiaoyi-companion.wxss";
 /* Fixed tools, two native fields, scrolling within the body. */
@@ -286,3 +287,33 @@ page { height: 100%; overflow: hidden; }
 .article-media-mask.article-media-keyboard { padding:12rpx; }
 .article-media-keyboard .article-media-panel { max-height:100%; }
 .article-media-keyboard .article-media-preview { max-height:72rpx; }
+
+.film-entry { display:flex; align-items:center; flex-wrap:wrap; gap:16rpx; margin-top:20rpx; }
+.writing-page .film-button { display:inline-flex; align-items:center; min-height:76rpx; width:auto; margin:0; padding:0 26rpx; border:1rpx solid var(--jade); border-radius:12rpx; background:var(--jade); color:var(--paper-card); font-size:29rpx; font-weight:600; }
+.writing-page .film-button[disabled] { opacity:.55; }
+.film-gesture, .film-shot-detail { color:var(--ink-soft); font-size:25rpx; line-height:1.55; }
+.film-player { display:block; width:100%; margin:0; background:#191c1a; border-radius:16rpx; }
+.film-message, .film-shot { padding:26rpx; border:1rpx solid var(--line); border-radius:16rpx; background:var(--paper-card); color:var(--ink); font-size:29rpx; line-height:1.6; }
+.film-message .film-button { display:flex; margin-top:18rpx; }
+.film-shot { margin-top:20rpx; }
+.film-shot-name { font-weight:600; }
+.film-shot-detail { display:block; margin-top:6rpx; }
+.film-storyboard-section { margin-top:16rpx; white-space:pre-wrap; }
+.film-mailbox-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 850rpx;
+}
+.contents-view .film-chapter { max-width:none; border-bottom:1rpx solid var(--line); }
+.film-mailbox-details.film-mailbox-details {
+  display:inline-flex;
+  align-items:center;
+  width:auto;
+  min-height:88rpx;
+  margin:12rpx 0 0;
+  padding:0 12rpx;
+  color:var(--jade);
+  font-size:27rpx;
+}

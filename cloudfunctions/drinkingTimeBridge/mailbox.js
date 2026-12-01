@@ -4,11 +4,21 @@ const actions = {
   mailboxConfirm: "confirm",
   mailboxList: "list",
   mailboxRead: "read",
+  mailboxReceiveBook: "receiveBook",
+  mailboxSavedBook: "savedBook",
   mailboxShare: "share",
   mailboxRevoke: "revoke",
   mailboxUpdates: "updates",
+  mailboxVideoReview: "videoReview",
+  mailboxVideoClip: "videoClip",
+  mailboxAvatar: "avatar",
+  mailboxBookFilm: "bookFilm",
+  mailboxShareBookFilm: "shareBookFilm",
+  mailboxShareFilm: "shareMailboxFilm",
+  mailboxReadSharedFilm: "readSharedFilm",
 };
 const PATH = "/mailbox";
+const savedBookPattern = /^story-received-([0-9a-f-]{36})-[0-9a-f]{44}$/;
 function mailboxBody(event, context) {
   const action = actions[event.action];
   if (!action || !context.OPENID || !context.APPID)
@@ -20,7 +30,7 @@ function mailboxBody(event, context) {
       throw new Error("invalid_input");
     body.code = event.code;
   }
-  if (["read", "share", "revoke", "updates"].includes(action)) {
+  if (["read", "receiveBook", "share", "revoke", "updates", "videoReview", "videoClip", "avatar", "shareMailboxFilm"].includes(action)) {
     if (!/^[a-f0-9-]{36}$/.test(event.id || ""))
       throw new Error("invalid_input");
     body.id = event.id;
@@ -29,15 +39,53 @@ function mailboxBody(event, context) {
     if (typeof event.collaboration !== "boolean") throw new Error("invalid_input");
     body.collaboration = event.collaboration;
   }
-  if (action === "read" && event.token !== undefined) {
+  if (["shareBookFilm", "shareMailboxFilm"].includes(action) && event.withStoryboard !== undefined) {
+    if (typeof event.withStoryboard !== "boolean") throw new Error("invalid_input");
+    if (event.withStoryboard) body.withStoryboard = true;
+  }
+  if (["read", "receiveBook", "videoReview", "videoClip", "avatar", "shareMailboxFilm"].includes(action) && event.token !== undefined) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(event.token))
       throw new Error("invalid_input");
     body.token = event.token;
   }
+  if (action === "videoClip") {
+    if (!uuid(event.thread) || typeof event.clip !== "string" || !event.clip || event.clip.length > 200)
+      throw new Error("invalid_input");
+    body.thread = event.thread;
+    body.clip = event.clip;
+  }
+  if (action === "bookFilm" || action === "shareBookFilm" || action === "savedBook") {
+    if (!/^story-[a-z0-9-]{1,100}$/.test(event.storyId || "")) throw new Error("invalid_input");
+    body.storyId = event.storyId;
+    if (action === "savedBook") {
+      if (!savedBookPattern.test(body.storyId)) throw new Error("invalid_input");
+      if (event.view !== undefined) {
+        if (event.view !== "source") throw new Error("invalid_input");
+        body.view = event.view;
+      }
+    }
+    if (action === "shareBookFilm") {
+      if (!Number.isSafeInteger(event.exportedAt) || event.exportedAt < 1) throw new Error("invalid_input");
+      body.exportedAt = event.exportedAt;
+    }
+  }
+  if (action === "avatar") {
+    if (typeof event.base64 !== "string" || event.base64.length > 44000 ||
+        !/^[A-Za-z0-9+/]{16,}={0,2}$/.test(event.base64)) throw new Error("invalid_input");
+    body.base64 = event.base64;
+  }
+  if (action === "readSharedFilm") {
+    if (!filmProof(event.proof)) throw new Error("invalid_input");
+    body.proof = event.proof;
+  }
   return body;
 }
+const filmProof = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{12,220}\.[a-f0-9]{64}$/.test(value);
 const uuid = (v) => typeof v === "string" && /^[a-f0-9-]{36}$/.test(v);
+const revision = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const sourceVersion = (value) => value && revision(value.baseline) && revision(value.current);
 const httpsUrl = (v) => {
+  if (typeof v !== "string") return false;
   try {
     const u = new URL(v);
     return u.protocol === "https:" && !u.username && !u.password;
@@ -45,6 +93,43 @@ const httpsUrl = (v) => {
     return false;
   }
 };
+function validShotRanges(ranges) {
+  if (ranges === undefined) return true; // Legacy exports can still play.
+  if (!Array.isArray(ranges) || ranges.length > 2000) return false;
+  let end = 0;
+  return ranges.every(range => {
+    if (!range || !Number.isSafeInteger(range.shotNo) || range.shotNo < 1 ||
+        !Number.isFinite(range.startMs) || range.startMs < end ||
+        !Number.isFinite(range.endMs) || range.endMs <= range.startMs ||
+        (range.description !== undefined && (typeof range.description !== "string" || range.description.length > 180))) return false;
+    end = range.endMs;
+    return true;
+  });
+}
+function validStoryboard(chapters) {
+  if (chapters === undefined) return true;
+  return Array.isArray(chapters) && chapters.length <= 2000 &&
+    chapters.every(chapter => typeof chapter?.title === "string" && typeof chapter.text === "string");
+}
+async function approveStoryboard(chapters, context, moderate) {
+  const text = chapters.flatMap(chapter => [chapter.title, chapter.text]).join("\n");
+  const approve = async part => {
+    if (part.trim() && (await moderate(part, context.OPENID, "分享视频分镜", context)) !== true)
+      throw new Error("CONTENT_REJECTED");
+  };
+  if (Buffer.byteLength(text) <= 240000) return approve(text);
+
+  // checkOutgoingText accepts 240,000 UTF-8 bytes. Each code point takes up to
+  // four bytes. Within each request StoryBooks still splits text for WeChat.
+  const codePoints = Array.from(text);
+  const batchSize = 60000;
+  for (let offset = 0; offset < codePoints.length; offset += batchSize)
+    await approve(codePoints.slice(offset, offset + batchSize).join(""));
+}
+const publicChapters = (chapters) => chapters.map(({ title, text }) => ({ title, text }));
+const publicShotRanges = (ranges) => ranges.map(({ shotNo, startMs, endMs, description }) => ({
+  shotNo, startMs, endMs, ...(description !== undefined ? { description } : {}),
+}));
 function shape(action) {
   return (contentType, data) => {
     if (
@@ -63,6 +148,12 @@ function shape(action) {
         data.inventory &&
         typeof data.inventory === "object",
       confirm: () => uuid(data.id) && typeof data.repeated === "boolean",
+      receiveBook: () => /^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/.test(data.storyId) &&
+        typeof data.title === "string" && Array.isArray(data.chapters) &&
+        data.chapters.every(c => typeof c?.title === "string" && typeof c.text === "string") &&
+        Array.isArray(data.shotRanges) && validShotRanges(data.shotRanges),
+      savedBook: () => doc?.mine === false && shape("read")(contentType, data) === null &&
+        (doc.sourceVersion === undefined || doc.shared && sourceVersion(doc.sourceVersion)),
       list: () =>
         Array.isArray(data.stories) &&
         data.stories.length <= 200 &&
@@ -73,25 +164,33 @@ function shape(action) {
         typeof doc.title === "string" &&
         typeof doc.mine === "boolean" &&
         typeof doc.shared === "boolean" &&
+        (doc.coverUrl === undefined || (typeof doc.coverUrl === "string" && doc.coverUrl.length <= 2048 && httpsUrl(doc.coverUrl))) &&
+        (doc.canSave === undefined || doc.canSave === true) &&
         (doc.desktopEditUrl === undefined ||
           (!doc.mine && httpsUrl(doc.desktopEditUrl) &&
             /^\/collaborate\/[0-9a-f-]{36}\/[a-f0-9]{64}$/.test(new URL(doc.desktopEditUrl).pathname) &&
             !new URL(doc.desktopEditUrl).search && !new URL(doc.desktopEditUrl).hash)) &&
         Array.isArray(doc.chapters) &&
         doc.chapters.every(
-          (c) => typeof c.title === "string" && typeof c.text === "string",
+          (c) => typeof c?.title === "string" && typeof c.text === "string",
         ) &&
         Array.isArray(doc.images) &&
         doc.images.every(httpsUrl) &&
         Array.isArray(doc.media) &&
         doc.media.every(
           (m) =>
-            ["video", "audio"].includes(m.kind) &&
+            ["video", "audio"].includes(m?.kind) &&
             typeof m.label === "string" &&
             (m.finished === undefined || (m.finished === true && m.kind === "video")) &&
-            httpsUrl(m.url),
+            validShotRanges(m.shotRanges) && httpsUrl(m.url),
         ) &&
         (!doc.mine || /^[a-f0-9]{64}$/.test(data.fingerprint || "")),
+      avatar: () => data.saved === true,
+      shareBookFilm: () => filmProof(data.proof),
+      shareMailboxFilm: () => filmProof(data.proof),
+      readSharedFilm: () => httpsUrl(data.film?.url) && validShotRanges(data.film?.shotRanges) &&
+        validStoryboard(data.film?.storyboard) && (data.saveSource === undefined || uuid(data.saveSource)),
+      bookFilm: () => data.film === null || (httpsUrl(data.film?.url) && validShotRanges(data.film?.shotRanges)),
       share: () =>
         typeof data.token === "string" &&
         /^[A-Za-z0-9_-]{43}$/.test(data.token),
@@ -100,10 +199,43 @@ function shape(action) {
         data.updates.every(update => typeof update?.authorName === "string" &&
           typeof update.savedAt === "string" && typeof update.joined === "boolean" &&
           Array.isArray(update.changes) && update.changes.every(change => typeof change?.kind === "string")),
+      videoReview: () => typeof data.joined === "boolean" && Array.isArray(data.tracks) &&
+        data.tracks.every(track => uuid(track?.id) && typeof track.authorName === "string" &&
+          Array.isArray(track.clips) && track.clips.every(clip =>
+            typeof clip?.id === "string" && clip.id.length > 0 && clip.id.length <= 200 &&
+            ["added", "updated", "removed"].includes(clip.change) &&
+            Number.isFinite(clip.startMs) && clip.startMs >= 0 &&
+            Number.isFinite(clip.endMs) && clip.endMs > clip.startMs)),
+      videoClip: () => data.url === null || (httpsUrl(data.url) &&
+        /^\/api\/collaboration-clips\/native\/[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(new URL(data.url).pathname)),
     }[action];
     return valid && valid() ? null : "bridge_unavailable";
   };
 }
+
+// Forward only the display fields from the authorized share snapshot.
+function mailboxDisplayDocument(doc) {
+  return {
+    id: doc.id,
+    title: doc.title,
+    mine: doc.mine,
+    shared: doc.shared,
+    ...(doc.coverUrl ? { coverUrl: doc.coverUrl } : {}),
+    ...(doc.canSave === true ? { canSave: true } : {}),
+    ...(doc.mine && doc.collaborationShared === true ? { collaborationShared: true } : {}),
+    ...(doc.mine && doc.filmShared === true ? { filmShared: true } : {}),
+    ...(!doc.mine && doc.desktopEditUrl ? { desktopEditUrl: doc.desktopEditUrl } : {}),
+    chapters: publicChapters(doc.chapters),
+    images: doc.images,
+    media: doc.media.map(({ kind, label, url, finished, exportedAt, shotRanges }) => ({
+      kind, label, url,
+      ...(finished === true ? { finished: true } : {}),
+      ...(Number.isSafeInteger(exportedAt) && exportedAt > 0 ? { exportedAt } : {}),
+      ...(shotRanges ? { shotRanges: publicShotRanges(shotRanges) } : {}),
+    })),
+  };
+}
+
 async function runMailbox(event, context, { post, moderate }) {
   const body = mailboxBody(event, context);
   if (body.action === "share") {
@@ -129,6 +261,36 @@ async function runMailbox(event, context, { post, moderate }) {
       throw new Error("CONTENT_REJECTED");
     body.fingerprint = result.fingerprint;
   }
-  return post(PATH, body, shape(body.action));
+  const result = await post(PATH, body, shape(body.action));
+  if (body.withStoryboard) {
+    const { film } = await post(PATH, { subject: body.subject, action: "readSharedFilm", proof: result.proof }, shape("readSharedFilm"));
+    if (film.storyboard?.length) await approveStoryboard(film.storyboard, context, moderate);
+    return { proof: result.proof };
+  }
+  if (body.action === "readSharedFilm") {
+    const { url, exportedAt, shotRanges, storyboard } = result.film;
+    return {
+      film: {
+        url,
+        ...(Number.isSafeInteger(exportedAt) && exportedAt > 0 ? { exportedAt } : {}),
+        ...(shotRanges ? { shotRanges: publicShotRanges(shotRanges) } : {}),
+        ...(storyboard?.length ? { storyboard: publicChapters(storyboard) } : {}),
+      },
+      ...(result.saveSource ? { saveSource: result.saveSource } : {}),
+    };
+  }
+  if (body.action === "read" && result.document.id !== body.id) throw new Error("mailbox_unavailable");
+  if (body.action === "savedBook") {
+    const doc = result.document;
+    if (doc.id !== savedBookPattern.exec(body.storyId)[1] || (body.view === "source" && !doc.sourceVersion))
+      throw new Error("mailbox_unavailable");
+    const document = mailboxDisplayDocument(doc);
+    if (doc.sourceVersion) document.sourceVersion = {
+      baseline: doc.sourceVersion.baseline, current: doc.sourceVersion.current,
+    };
+    return { document };
+  }
+  if (body.action === "read") return { document: mailboxDisplayDocument(result.document) };
+  return result;
 }
 module.exports = { actions, mailboxBody, runMailbox, shape };

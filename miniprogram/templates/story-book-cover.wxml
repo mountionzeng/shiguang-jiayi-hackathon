@@ -1,0 +1,79 @@
+<template name="story-book-cover">
+  <view class="book-pages-under"></view>
+  <view class="book-cover-leaf">
+    <view class="book-cover-picture" wx:if="{{item.bookArtUrl}}" aria-hidden="true">
+      <image
+        class="book-cover-picture-art"
+        src="{{item.bookArtUrl}}"
+        mode="scaleToFill"
+      ></image>
+    </view>
+    <image
+      wx:else
+      class="ancient-book-art"
+      src="/assets/illustrations/story-book-cover.png"
+      mode="aspectFill"
+      aria-hidden="true"
+    ></image>
+    <image
+      wx:if="{{item.sharedCoverUrl}}"
+      class="book-cover-shared-art"
+      src="{{item.sharedCoverUrl}}"
+      mode="aspectFill"
+      data-cover="{{item.sharedCoverUrl}}"
+      data-story="{{item.storyId}}"
+      binderror="onSharedCoverError"
+      aria-hidden="true"
+    />
+    <view class="book-cover-copy {{item.bookArtUrl || item.sharedCoverUrl ? 'book-cover-copy-printed' : ''}}">
+      <text class="book-kicker typewriter">拾 光 录</text>
+      <view class="book-copy">
+        <view class="book-slip">
+          <image wx:if="{{item.bookArtUrl || item.sharedCoverUrl}}" class="book-label-paper" src="/assets/illustrations/home-paper.jpg" mode="scaleToFill" aria-hidden="true" />
+          <view class="book-title typewriter">{{item.title}}</view>
+          <view class="book-subtitle">{{item.subtitle}}</view>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<template name="story-book-tools">
+  <view class="book-stats book-actions {{video ? 'book-actions-with-video' : ''}}" role="group" aria-label="这本书的内容入口">
+    <image class="book-label-paper" src="/assets/illustrations/home-paper.jpg" mode="scaleToFill" aria-hidden="true" />
+    <button
+      class="book-stat-action book-stat-note"
+      bindtap="openStoryMemories" disabled="{{readOnly}}"
+      hover-class="none"
+      aria-label="这本书里的记忆"
+    >
+      <text class="book-stat-num">{{item.memoryCount}}</text>
+      <text class="book-stat-label">段记忆</text>
+    </button>
+    <button
+      class="book-stat-action book-stat-memoir"
+      bindtap="openStoryChapters"
+      hover-class="none"
+      aria-label="这本书整理好的章节"
+    >
+      <text class="book-stat-num">{{item.chapterCount}}</text>
+      <text class="book-stat-label">章节</text>
+    </button>
+    <button
+      class="book-stat-action book-stat-home"
+      bindtap="openPeople" disabled="{{readOnly}}"
+      hover-class="none"
+      aria-label="这本书里的人物与章节权限"
+    >
+      <text class="book-stat-num">{{item.peopleCount}}</text>
+      <text class="book-stat-label">人物</text>
+    </button>
+    <button class="book-stat-action" bindtap="openStoryImages" disabled="{{readOnly && !item.hasImages}}" hover-class="none" aria-label="这本书的图像与来源">
+      <text class="book-stat-label">图像</text>
+    </button>
+    <button wx:if="{{video}}" class="book-stat-action book-stat-video" data-story="{{item.storyId}}"
+      bindtap="openCoverVideo" hover-class="none" aria-label="观看《{{item.title}}》的视频">
+      <text class="book-stat-label">视频</text>
+    </button>
+  </view>
+</template>

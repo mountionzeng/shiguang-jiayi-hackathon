@@ -5,6 +5,7 @@ import {homeReturnNotice, loadPendingReturns} from "../../services/storyReturnsI
 import {hasAiConsent} from "../../services/aiConsent";
 import { storyCoverApi } from "../../services/storyCoverService";
 import { bookCoverKey, renderBookCover } from "../../services/bookFrameColor";
+import { hasUnreadBookUpdate, ownedBookVideoPath, readReceivedBook, receivedBookId, sharedBookCoverUrl } from "../../services/bookFilm";
 import { bookCoverExists, cachedBookCover } from "../../services/bookCoverCache";
 import {
   accountOwner,
@@ -66,6 +67,8 @@ interface BookSlideView {
   coverImageId: string;
   coverUrl: string;
   bookArtUrl?: string;
+  sharedCoverUrl?: string;
+  hasSourceUpdate?: boolean;
   memoryCount: number;
   chapterCount: number;
   peopleCount: number;
@@ -427,7 +430,7 @@ Page({
       this.recommendationOffset,
     );
     const recentStories = recentStoriesFor(visiblePool);
-    const currentStory = shelf.find((story) => story.title === currentStoryTitle);
+    const currentStory = storedStory ?? shelf.find((story) => story.title === currentStoryTitle);
     // 这个故事里出现的人：只算名单上还在的人。
     const activeMemberIds = new Set(
       currentState.members.filter(isActiveMember).map((member) => member.id),
@@ -521,6 +524,20 @@ Page({
   preloadBookCovers(index: number) {
     const slides = this.data.bookSlides as BookSlideView[];
     if (!slides.length) return;
+    const active = slides[index];
+    if (active && receivedBookId(active.storyId) && !this.coverRequests[active.storyId]) {
+      const refreshId = this.coverRefreshId;
+      const storyId = active.storyId;
+      this.coverRequests[storyId] = true;
+      void readReceivedBook(storyId).then(document => {
+        const slide = this.data.bookSlides[index];
+        if (refreshId !== this.coverRefreshId || slide?.storyId !== storyId || !document) return;
+        this.setData({
+          [`bookSlides[${index}].hasSourceUpdate`]: hasUnreadBookUpdate(storyId, document.shared ? document.sourceVersion : undefined),
+          ...(!slide.coverImageId ? { [`bookSlides[${index}].sharedCoverUrl`]: sharedBookCoverUrl(document.coverUrl) } : {}),
+        });
+      }).catch(() => { if (refreshId === this.coverRefreshId) delete this.coverRequests[storyId]; });
+    }
     for (const offset of [0, -1, 1]) {
       const slideIndex = (index + offset + slides.length) % slides.length;
       const slide = slides[slideIndex];
@@ -537,6 +554,13 @@ Page({
       this.coverRequests[key] = true;
       this.resolveActiveBookCover(this.coverRefreshId, slide.storyId, slide.coverImageId);
     }
+  },
+
+  onSharedCoverError(event: { currentTarget: { dataset: { cover?: string; story?: string } } }) {
+    const { cover, story } = event.currentTarget.dataset;
+    if (!cover || !story) return;
+    const index = this.data.bookSlides.findIndex(item => item.storyId === story && item.sharedCoverUrl === cover);
+    if (index >= 0) this.setData({ [`bookSlides[${index}].sharedCoverUrl`]: "" });
   },
 
   resolveActiveBookCover(coverRefreshId: number, storyId: string, coverImageId: string, attempt = 0) {
@@ -688,6 +712,21 @@ Page({
       this.setData({ bookOpening: false });
       this.openStoryChapters();
     }, 620);
+  },
+
+  openCoverVideo(event: { currentTarget: { dataset: { story?: string } } }) {
+    const storyId = event.currentTarget.dataset.story;
+    if (storyId && !this.data.bookOpening && this.data.bookSlides.some(slide => slide.storyId === storyId)) {
+      wx.navigateTo({ url: ownedBookVideoPath(storyId) });
+    }
+  },
+
+  openBookSourceUpdate(event: { currentTarget: { dataset: { story?: string } } }) {
+    const storyId = event.currentTarget.dataset.story;
+    if (storyId && !this.data.bookOpening && receivedBookId(storyId) &&
+        this.data.bookSlides.some(slide => slide.storyId === storyId && slide.hasSourceUpdate)) {
+      wx.navigateTo({ url: "/packages/web-mailbox/pages/index/index?savedBookId=" + encodeURIComponent(storyId) + "&view=source" });
+    }
   },
 
   openStoryMemories() {

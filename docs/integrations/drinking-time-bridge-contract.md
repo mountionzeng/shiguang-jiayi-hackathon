@@ -710,3 +710,21 @@ canonicalJson(正文)，单行，没有末尾换行：
 - document 包括 id/title/mine/chapters[{title,text}]/images[HTTPS URL]/media[{kind:video|audio,label,url}]/shared/createdAt。小程序可阅读、看图、播放现成视频/声音；不提供网页剪辑线编辑或原生书稿编辑。
 - 受管视频/音频沿用邮箱独立留存，签名媒体能力20分钟有效并随分享撤销失效；其他远端图片/视频沿用原 HTTPS 来源，不能保证第三方地址永久有效。网页可配置 `WECHAT_MAILBOX_PUBLIC_ORIGIN`，默认正式站；该 HTTPS 域名及实际远端媒体域名需符合小程序合法域名配置。
 - 本次包JSON上限900KiB，每网页账号最多200份来稿；超限保留原稿并明确失败。服务端新增0042两表；旧数据不重写，账号不回填。上线先迁移，再同时部署 Web、drinkingTimeBridge、storyDesktopAccess 与小程序包，完成真实两账号/媒体/撤销验证后才开启三处 WECHAT_MAILBOX_ENABLED。没有新增腾讯云公网路由，复用既有出码入口。
+
+## 原生故事分享卡与封面视频
+
+- 新发的原生故事卡用来稿 `id` 与现有好友 `token` 进入 `pages/book/book?mailboxId=…&mailboxToken=…`。书页通过 `mailboxRead` 核验当前微信和凭证。接收者收到 `mine:false` 和 `canSave:true` 时，用 `mailboxReceiveBook` 创建或打开接收者自己的书架故事。服务器签发的 `story-received-…` 标识用于定位和重复打开，已有正文编辑保留。仅获观看权限时走同样的封面和授权目录，书架无需写入。
+- 网页签名接口 `POST /api/shiguang/mailbox` 的 `read` 需要补充可选的 `document.coverUrl`。仅在作者将封面选进此分享快照时提供，值为该封面的 HTTPS 读取地址，签名应绑定来稿与当前分享授权并遵守媒体有效期。字段缺省时用小程序默认书封。无法从其他图片推断封面。
+- 书页使用同一份来稿的 `document.title`、`chapters[].title`、`chapters[].text`。供「分享详情」使用的 `images` 和 `media` 也只来自该快照的明确选择。原生云函数仅转交展示字段，源稿数据、内部指纹和多余的嵌套字段留在服务端。
+- 封面工具排「视频」使用来稿 `media` 中带 `kind: "video"` 和 `finished: true` 的已分享成片。成片需要 `url`，可附 `exportedAt` 与 `shotRanges[{shotNo,startMs,endMs,description?}]`。未分享成片时显示空态。书架故事按自己的 `storyId` 请求 `mailboxBookFilm`，接收副本的封面按该 ID 请求 `mailboxSavedBook`，沿用相同的可选 `document.coverUrl`。
+
+### 接收书封面的好友更新
+
+- 小程序在首页读取当前接收书时复用签名的 `savedBook`。网页服务需要为仍然有效的原分享代次附上 `document.sourceVersion: {baseline, current}`。两项均为不透明的 64 位小写十六进制标识。`baseline` 对应收到的快照，`current` 对应原作者最新已保存且仍属于原分享范围的投影。两项相同时没有内容变动。标识应按来稿和分享代次限定，并排除签名 URL 的时效变化、未分享内容和接收方自己的编辑。
+- 点击封面图标后，签名调用 `savedBook {storyId, view:"source"}`，返回与 `sourceVersion.current` 同版本的 `document`，字段沿用已授权的书名、章节、图片和媒体格式。普通 `savedBook` 继续返回收到时留存的素材。接收者成功读到源版本后，小程序按接收书 ID 在当前设备记已读。
+- 网页服务必须同时核验接收者专属 `storyId` 和当前分享代次，并确认接收者与发送者为不同账号。撤权、换发使旧代次失效，或原作不可读时，普通 `savedBook` 省略 `sourceVersion`，源版本视图拒绝读取。留存书稿仍属于接收者。网页服务尚需接入此契约。
+
+### 转发成片时附上关联分镜
+
+- 新小程序在签名的 `shareBookFilm` 和 `shareMailboxFilm` 请求中加 `withStoryboard:true`。网页端将明确选中的关联分镜绑定到该次成片凭证，旧凭证维持原来的观看范围。普通网页来稿仍使用 `document.chapters` 中标题带「分镜」的条目。
+- `readSharedFilm` 可以返回 `film.storyboard: [{title,text}]`，最多 2,000 节，整份桥接 HTTP 响应仍限 1 MiB。原生桥在交付新卡片凭证前回读该凭证对应的分镜，审核标题与正文。长文本分批送给 `checkOutgoingText`，每批最多 240,000 UTF-8 字节，继续由故事云函数按现有微信审核分段处理。收件页在视频下显示白名单里的标题和正文，共享凭证仍由网页端核验。原有书稿保存授权单独由 `saveSource` 决定。

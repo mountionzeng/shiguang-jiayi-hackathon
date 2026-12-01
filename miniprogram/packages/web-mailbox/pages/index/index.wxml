@@ -1,3 +1,6 @@
+<template name="shared-chapters">
+ <view wx:for="{{chapters}}" wx:key="index" class="chapter"><view class="chapter-title">{{item.title}}</view><text user-select="true">{{item.text}}</text></view>
+</template>
 <view class="page">
  <view wx:if="{{error}}" class="error">{{error}}</view>
  <view wx:if="{{busy}}" class="hint">正在读取…</view>
@@ -8,20 +11,49 @@
  </view>
  <block wx:elif="{{document}}">
   <view class="title">{{document.title}}</view>
-  <view class="hint">{{document.mine ? '这里保留本次接收的故事和成片。' : '朋友分享的故事'}}</view>
+  <view class="hint">{{showLinkedSource ? '好友更新了这个故事' : savedBookId ? '保存时收到的原始素材' : document.mine ? '这里保留本次接收的故事和成片。' : '朋友分享的故事'}}</view>
+  <template wx:if="{{showLinkedSource}}" is="shared-chapters" data="{{chapters: document.chapters}}" />
   <view wx:if="{{film}}" class="media">
    <view class="chapter-title">成片</view>
    <video src="{{film.url}}" controls="true" class="video" />
   </view>
+  <view wx:elif="{{!showLinkedSource}}" class="hint">这份来稿还没有可播放的成片。</view>
+  <button wx:if="{{!savedBookId && document.canSave}}" bindtap="saveToShelf" disabled="{{busy}}">保存到我的书架并编辑</button>
+  <button wx:if="{{!savedBookId}}" class="secondary" bindtap="openBookContents">打开书籍目录</button>
+  <button wx:if="{{document.desktopEditUrl || document.collaborationShared}}" class="secondary"
+    open-type="chooseAvatar" bindchooseavatar="chooseCollaborationAvatar" disabled="{{busy}}">使用微信头像</button>
   <block wx:if="{{document.desktopEditUrl}}">
    <button bindtap="copyDesktopEditLink" disabled="{{busy}}">复制电脑协作链接</button>
    <view class="hint">在电脑浏览器打开链接，用当前微信扫码，选择「一起完成」。</view>
   </block>
+  <view wx:if="{{document.collaborationShared || document.desktopEditUrl}}" class="media peer-video">
+   <view class="chapter-title">协作视频改动</view>
+   <view wx:if="{{videoReviewSync === 'loading' && !videoReview}}" class="hint">正在读取改动…</view>
+   <view wx:if="{{videoReviewSync === 'failed'}}" class="hint">暂时同步不上，可点「重新读取」。</view>
+   <view wx:if="{{videoReviewSync === 'ready' && !videoReview.tracks.length}}" class="hint">
+    {{videoReview.joined ? '对方还没有保存视频改动。' : (document.mine ? '等好友在电脑加入协作。' : '在电脑加入后，这里会显示作者保存的视频改动。')}}
+   </view>
+   <view wx:for="{{videoReview.tracks}}" wx:for-item="track" wx:key="id" class="peer-track">
+    <view class="peer-name">{{track.authorName}}</view>
+    <block wx:for="{{track.clips}}" wx:for-item="clip" wx:key="id">
+     <view wx:if="{{clip.change === 'removed'}}" class="peer-clip peer-clip--removed">
+      <text>{{clip.label}}</text><text>{{clip.time}}</text>
+     </view>
+     <button wx:else class="peer-clip peer-clip--{{clip.change}}" data-thread="{{track.id}}" data-clip="{{clip.id}}" bindtap="openCollaborationClip">
+      <text>{{clip.label}}</text><text>{{clip.time}} · 播放</text>
+     </button>
+     <block wx:if="{{clipPlayer.thread === track.id && clipPlayer.clip === clip.id}}">
+      <video wx:if="{{clipPlayer.url}}" src="{{clipPlayer.url}}" data-url="{{clipPlayer.url}}" binderror="collaborationClipError" controls="true" autoplay="true" class="video" />
+      <view wx:else class="hint">{{clipPlayer.error || '正在打开片段…'}}</view>
+     </block>
+    </block>
+   </view>
+  </view>
   <view wx:for="{{document.updates}}" wx:key="savedAt" class="chapter">
    <view>{{item.authorName}}{{item.summary}}</view>
    <view wx:if="{{item.detail}}" class="hint">{{item.detail}}</view>
   </view>
-  <view wx:for="{{document.chapters}}" wx:key="index" class="chapter"><view class="chapter-title">{{item.title}}</view><text user-select="true">{{item.text}}</text></view>
+  <template wx:if="{{!showLinkedSource}}" is="shared-chapters" data="{{chapters: document.chapters}}" />
   <image wx:for="{{document.images}}" wx:key="*this" src="{{item}}" mode="widthFix" class="picture" />
   <view wx:for="{{otherMedia}}" wx:key="url" class="media"><view>{{item.label}}</view><video wx:if="{{item.kind === 'video'}}" src="{{item.url}}" controls="true" class="video" /><audio wx:else src="{{item.url}}" name="{{item.label}}" controls="true" /></view>
   <block wx:if="{{document.mine}}">
@@ -30,7 +62,7 @@
     <button bindtap="prepareShare" disabled="{{busy}}" class="secondary">只分享观看</button>
    </block>
    <button wx:else open-type="share">选择微信朋友</button>
-   <button wx:if="{{document.shared}}" bindtap="stopSharing" disabled="{{busy}}" class="secondary">停止这份故事的分享</button>
+   <button wx:if="{{document.shared || document.filmShared}}" bindtap="stopSharing" disabled="{{busy}}" class="secondary">停止这份故事的分享</button>
   </block>
  </block>
  <block wx:else>
