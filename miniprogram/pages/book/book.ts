@@ -1,3 +1,5 @@
+import { bookFilmProof, bookStoryId, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readForwardedBookFilm, filmShotAt, leftSwipeFromCover, readBookFilm, readMailboxBook, readReceivedBookCover, sharedBookCoverUrl, type BookFilm, type FilmShot, type MailboxBook } from "../../services/bookFilm";
+import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage } from "../../services/articleConversation";
 import {createArticleMediaTask,pendingArticleMedia,storeArticleMedia,finishArticleMedia,runArticleMedia,mediaDefinitelyNotSubmitted,type ArticleMediaKind,type ArticleMediaTask} from '../../services/articleMediaGeneration';
@@ -98,6 +100,13 @@ const memoryRow = (memory: MemoryContribution): MemoryRow => ({
 
 Page({
   data: {
+    mailboxBookMode: false, mailboxBook: null as MailboxBook | null, mailboxBookError: "",
+    mailboxChapterIndex: -1, bookFilmOpen: false, bookFilmLoading: false, bookFilmError: "",
+    bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "", forwardedFilm: false, directVideo: false,
+    mailboxCover: null as { title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
+    mailboxScrollTarget: "",
+    filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false,
+    bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
     retainedDrafts: [] as ChapterDraft[],
     articleSessionId: "",
     articleChatPhotos: [] as Array<{id:string;path:string}>,
@@ -489,7 +498,166 @@ Page({
     } finally { if (!this.unloaded) this.setData({ articleSending: false }); }
   },
 
-  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string } = {}) {
+  mailboxBookId: "", mailboxBookToken: "", bookFilmEpoch: 0, mailboxBookEpoch: 0, mailboxBookHidden: false, mailboxReceiveAttempted: false,
+  filmTouch: null as { x: number; y: number } | null,
+  async loadMailboxBook() {
+    const epoch = ++this.mailboxBookEpoch;
+    this.setData({ mailboxBookError: "", mailboxBook: null, mailboxCover: null });
+    try {
+      const document = await readMailboxBook(this.mailboxBookId, this.mailboxBookToken);
+      if (epoch !== this.mailboxBookEpoch || this.unloaded) return;
+      const cover = { title: document.title, subtitle: document.chapters.length ? `已分享 ${document.chapters.length} 章` : "",
+        sharedCoverUrl: sharedBookCoverUrl(document.coverUrl), chapterCount: document.chapters.length, memoryCount: 0, peopleCount: 0,
+        hasImages: Boolean(document.images?.length) };
+      this.setData({ mailboxBook: document, mailboxCover: cover });
+      if (document.mine === false && document.canSave === true && !this.mailboxReceiveAttempted) {
+        this.mailboxReceiveAttempted = true;
+        await this.saveReceivedBook();
+      }
+    } catch {
+      if (epoch === this.mailboxBookEpoch && !this.unloaded) {
+        if (this.data.bookFilmOpen) this.closeBookFilm();
+        this.setData({ mailboxBookError: "暂时无法读取这本书，请重试。" });
+      }
+    }
+  },
+  openStoryChapters() {
+    this.setData({ mailboxScrollTarget: "" }, () => this.setData({ mailboxScrollTarget: "mailbox-chapters" }));
+  },
+  openStoryImages() { this.openMailboxDetails(); },
+  onSharedCoverError(event: { currentTarget: { dataset: { cover?: string } } }) {
+    const cover = this.data.mailboxCover;
+    if (cover?.sharedCoverUrl && cover.sharedCoverUrl === event.currentTarget.dataset.cover)
+      this.setData({ mailboxCover: { ...cover, sharedCoverUrl: "" } });
+  },
+  openMailboxDetails() {
+    if (!this.data.mailboxBook) return;
+    const id = encodeURIComponent(this.mailboxBookId);
+    const token = this.mailboxBookToken;
+    wx.navigateTo({ url: `/packages/web-mailbox/pages/index/index?id=${id}${token ? "&token=" + encodeURIComponent(token) : ""}` });
+  },
+  openMailboxChapter(event: WechatMiniprogram.TouchEvent) {
+    this.setData({ mailboxChapterIndex: Number(event.currentTarget.dataset.index) });
+  },
+  mailboxBookBack() {
+    if (this.data.forwardedFilm || this.data.directVideo) { wx.navigateBack({ fail: () => wx.reLaunch({ url: "/pages/index/index" }) }); return; }
+    if (this.data.bookFilmOpen) this.closeBookFilm();
+    else if (this.data.mailboxChapterIndex !== -1) this.setData({ mailboxChapterIndex: -1 });
+    else wx.navigateBack({ fail: () => wx.reLaunch({ url: "/pages/index/index" }) });
+  },
+  startBookFilmSwipe(event: WechatMiniprogram.TouchEvent) {
+    const touch = event.touches[0];
+    this.filmTouch = touch && event.touches.length === 1 && !this.data.keyboardHeight ? { x: touch.clientX, y: touch.clientY } : null;
+  },
+  cancelBookFilmSwipe() { this.filmTouch = null; },
+  endBookFilmSwipe(event: WechatMiniprogram.TouchEvent) {
+    const start = this.filmTouch;
+    this.filmTouch = null;
+    const touch = event.changedTouches[0];
+    if (start && touch && leftSwipeFromCover(start, { x: touch.clientX, y: touch.clientY })) void this.openBookFilm();
+  },
+  openCoverVideo() { return this.openBookFilm(); },
+  async openBookFilm() {
+    if (this.data.editing || this.data.saving || this.data.generating || this.data.bookFilmLoading) return;
+    const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
+    this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, bookFilmShareBusy: false, bookFilmShareNotice: "", filmSaveSource: "",
+      ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
+    try {
+      const film = this.data.forwardedFilm ? await readForwardedBookFilm(this.data.bookFilmShareProof) : this.data.mailboxBookMode && !this.data.directVideo
+        ? (await readMailboxBook(this.mailboxBookId, this.mailboxBookToken)).media.find(item => item.kind === "video" && item.finished) ?? null
+        : await readBookFilm(storyId);
+      if (!this.unloaded && epoch === this.bookFilmEpoch && storyId === this.data.storyId)
+        this.setData({ bookFilm: film, bookFilmShot: filmShotAt(film?.shotRanges ?? [], 0),
+          filmSaveSource: film && "saveSource" in film && typeof film.saveSource === "string" ? film.saveSource : "" });
+    } catch {
+      if (!this.unloaded && epoch === this.bookFilmEpoch)
+        this.setData({ bookFilmError: this.data.forwardedFilm ? "视频暂时无法打开，链接可能已过期或被撤销。" : "成片暂时无法读取，请重试。" });
+    } finally {
+      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmLoading: false });
+    }
+  },
+  async saveReceivedBook() {
+    const document = this.data.mailboxBook;
+    const id = this.data.forwardedFilm ? this.data.filmSaveSource
+      : document?.canSave === true && document.mine === false && this.mailboxBookId;
+    if (!id || this.data.shelfSaving) return;
+    this.setData({ shelfSaving: true, shelfError: "" });
+    try {
+      const storyId = await saveMailboxBook(id, this.mailboxBookToken);
+      if (!this.unloaded) {
+        saveCurrentStoryId(storyId);
+        await wx.reLaunch({ url: "/pages/index/index" });
+      }
+    } catch (error) {
+      if (!this.unloaded) this.setData({ shelfError: error instanceof Error ? error.message : "暂时无法打开副本，请重试。" });
+    } finally {
+      if (!this.unloaded) this.setData({ shelfSaving: false });
+    }
+  },
+  openReceivedMaterials() {
+    if (receivedBookId(this.data.storyId))
+      wx.navigateTo({ url: "/packages/web-mailbox/pages/index/index?savedBookId=" + this.data.storyId });
+  },
+  closeBookFilm() {
+    ++this.bookFilmEpoch;
+    this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "" });
+  },
+  onBookFilmTime(event: { detail: { currentTime: number } }) {
+    if (!this.data.bookFilmOpen || !this.data.bookFilm) return;
+    const next = filmShotAt(this.data.bookFilm?.shotRanges ?? [], event.detail.currentTime);
+    if (next?.startMs !== this.data.bookFilmShot?.startMs) this.setData({ bookFilmShot: next });
+  },
+  onBookFilmError() {
+    if (this.data.bookFilmOpen) this.setData({ bookFilm: null, bookFilmShot: null, bookFilmError: "成片暂时无法播放，请重新读取。" });
+  },
+
+  async prepareFilmForward() {
+    const film = this.data.bookFilm;
+    if (!film || this.data.bookFilmShareBusy || this.data.bookFilmShareProof) return;
+    const epoch = this.bookFilmEpoch;
+    this.setData({ bookFilmShareBusy: true, bookFilmShareNotice: "" });
+    try {
+      const proof = await prepareBookFilmShare(this.data.mailboxBookMode && !this.data.directVideo
+        ? { id: this.mailboxBookId, token: this.mailboxBookToken }
+        : { storyId: this.data.storyId, exportedAt: film.exportedAt ?? 0 });
+      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareProof: proof });
+    } catch {
+      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareNotice: "暂时无法准备视频卡片，请重试。" });
+    } finally {
+      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareBusy: false });
+    }
+  },
+
+  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
+    if (options.filmShare) {
+      this.unloaded = false;
+      this.setData({ mailboxBookMode: true, forwardedFilm: true, bookFilmOpen: true,
+        bookFilmShareProof: options.filmShare,
+        viewportHeight: wx.getWindowInfo().windowHeight });
+      this.updateBookNavigation();
+      if (bookFilmProof(options.filmShare)) void this.openBookFilm();
+      else this.setData({ bookFilmError: "视频链接无效。" });
+      return;
+    }
+    if (options.mailboxId !== undefined) {
+      this.mailboxBookId = mailboxReceiptId(options.mailboxId) ? options.mailboxId : "";
+      this.mailboxBookToken = mailboxShareToken(options.mailboxToken) ? options.mailboxToken : "";
+      this.unloaded = false;
+      wx.hideShareMenu?.({ menus: ["shareAppMessage", "shareTimeline"] });
+      this.setData({ mailboxBookMode: true, viewportHeight: wx.getWindowInfo().windowHeight });
+      this.updateBookNavigation();
+      if (this.mailboxBookId) void this.loadMailboxBook();
+      else this.setData({ mailboxBookError: "这份故事分享链接无效。" });
+      return;
+    }
+    if (options.view === "film") {
+      this.unloaded = false;
+      this.setData({ mailboxBookMode: true, directVideo: true, bookFilmOpen: true,
+        storyId: bookStoryId(options.storyId) ? options.storyId : "", viewportHeight: wx.getWindowInfo().windowHeight });
+      this.updateBookNavigation();
+      void this.openBookFilm();
+      return;
+    }
     this.pendingChapterClaim = /^[A-Za-z0-9_-]{43}$/.test(options.chapterClaim || '') ? options.chapterClaim! : '';
     this.sendSnapshot = undefined;
     this.sendAccountScope = "";
@@ -532,7 +700,7 @@ Page({
     this.setData({navTop, navHeight:valid ? Math.max(44, capsule.height + 2 * (capsule.top - navTop)) : 44,
       navRight:valid ? window.windowWidth - capsule.left + 8 : 96});
   },
-  onBookBack() { return this.data.panel ? this.closePanel() : this.onBack(); },
+  onBookBack() { if (this.data.bookFilmOpen) return this.closeBookFilm(); return this.data.panel ? this.closePanel() : this.onBack(); },
   showBookStatus() {
     const retryLoad = Boolean(this.data.loadError);
     const retrySave = !this.data.saving && (this.data.articleDirty || this.data.editing);
@@ -584,6 +752,11 @@ Page({
     });
   },
   onHide() {
+    if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
+    if (this.data.mailboxBookMode) {
+      this.mailboxBookHidden = Boolean(this.mailboxBookId);
+      return;
+    }
     if (!this.data.mediaPickingReference) this.closeArticleMediaPanel();
     this.mediaHidden=true; this.releaseArticleAudio();
     this.articleCaretEpoch++;
@@ -602,6 +775,9 @@ Page({
     }
   },
   onUnload() {
+    ++this.bookFilmEpoch;
+    ++this.mailboxBookEpoch;
+    if (this.data.mailboxBookMode) { this.unloaded = true; return; }
     this.mediaHidden=true; this.releaseArticleAudio(false);
     this.articleCaretEpoch++;
     this.saveArticleChat();
@@ -617,6 +793,14 @@ Page({
     this.editorContext = undefined;
   },
   onShow() {
+    if (this.data.mailboxBookMode) {
+      if (this.mailboxBookHidden) {
+        this.mailboxBookHidden = false;
+        this.closeBookFilm();
+        void this.loadMailboxBook();
+      }
+      return;
+    }
     this.mediaHidden=false; void this.resumeArticleMedia();
     // A staged snapshot belongs to this navigation attempt only. Consume it
     // even if another return path (for example image selection) does not
@@ -789,6 +973,7 @@ Page({
       editTitle: this.titleBuffer, editBody: this.bodyBuffer, editChapterTitle: this.chapterTitleBuffer, view,
       organizeBooks, organizeBookKey, organizeBookTitle: organizeBooks.find(item => item.id === organizeBookKey)?.title || "",
       protagonistName: member.name, memberId: member.id, storyId: story?.id || "", savedRevisionId: current.revisionId || "", writingMode: story?.writingMode || "creative",
+      isReceivedBook: receivedBookId(story?.id || ""),
       sources: qualified.map(item => ({ id: item.id, text: item.text, byline: item.authorName + " · 讲述" })),
       sourceCount: qualified.length, draft: current.draft ?? null,
       editIntroduction: this.introductionBuffer,
@@ -817,6 +1002,10 @@ Page({
         : storyCoverApi.resolveUrl(bookId, coverSource);
       void coverUrl.then(url => {
         if (!this.unloaded && refreshId === this.refreshId) this.setData({coverUrl:url});
+      }).catch(() => undefined);
+    } else if (story && receivedBookId(story.id)) {
+      void readReceivedBookCover(story.id).then(url => {
+        if (!this.unloaded && refreshId === this.refreshId && url) this.setData({ coverUrl: url });
       }).catch(() => undefined);
     }
     if (backup) {
@@ -1026,6 +1215,7 @@ Page({
   },
   onEditorReady() {
     wx.createSelectorQuery().in(this).select("#manuscript-editor").context(result => {
+      if (this.unloaded || !result?.context) return;
       this.editorContext = result.context as WechatMiniprogram.EditorContext;
       this.seedEditor();
     }).exec();
@@ -1415,6 +1605,8 @@ Page({
       else if (!this.data.article) actions.push({label:"添加图片",action:"photo-menu"});
     }
     if (this.data.draft) actions.push({label:"历史版本",action:"history"});
+    if (this.data.view === "contents" && this.data.isReceivedBook)
+      actions.push({label:"收到的素材",action:"received-materials"});
     if (this.story && this.data.storyId)
       actions.push({label:"删除本书",action:"delete-story"});
     if (!actions.length) { wx.showToast({title:"先写下你的故事",icon:"none"});return; }
@@ -1550,6 +1742,7 @@ Page({
       case "down": void this.moveActiveChapter(1); break;
       case "delete-chapter": void this.deleteActiveChapter(); break;
       case "images": this.openImages(); break;
+      case "received-materials": this.openReceivedMaterials(); break;
       case "audio": this.openAudioStory(); break;
       case "invite": if(this.data.storyId)wx.navigateTo({url:'/packages/story-sharing/pages/invite/index?storyId='+encodeURIComponent(this.data.storyId)}); break;
       case "people": if(this.data.storyId)wx.navigateTo({url:'/pages/room/room?storyId='+encodeURIComponent(this.data.storyId)}); break;
@@ -3672,6 +3865,10 @@ Page({
     } else wx.reLaunch({ url: "/pages/index/index" });
   },
   onShareAppMessage(event: WechatMiniprogram.Page.IShareAppMessageOption): { title: string; path: string } {
+    if (event?.from === "button" && event.target?.dataset?.filmShare &&
+        this.data.bookFilmOpen && this.data.bookFilm && bookFilmProof(this.data.bookFilmShareProof)) {
+      return { title: "好友分享了一部视频", path: "/pages/book/book?filmShare=" + encodeURIComponent(this.data.bookFilmShareProof) };
+    }
     if (event?.from === 'button' && event.target?.dataset?.chapterShare && this.data.articleShareUrl && this.data.articleShareRevision === this.revisionId && this.data.articleShareChapterId === this.activeChapterId) {
       const message = { title: this.data.articleShareTitle, path: '/pages/book/book?chapterClaim=' + chapterClaimToken(this.data.articleShareUrl) };
       // A claim belongs to one recipient. A subsequent send must prepare a new card,

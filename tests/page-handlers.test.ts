@@ -31,7 +31,7 @@ interface TestPageInstance extends TestPageDefinition {
 
 const definitions = new Map<string, TestPageDefinition>();
 
-async function pageDefinition(name: "index" | "interview" | "room" | "book" | "profiles" | "archive" | "me" | "stories" | "recall" | "invite" | "personal-memory"): Promise<TestPageDefinition> {
+async function pageDefinition(name: "index" | "interview" | "room" | "book" | "profiles" | "archive" | "me" | "stories" | "recall" | "invite" | "personal-memory" | "web-mailbox"): Promise<TestPageDefinition> {
   const cached = definitions.get(name);
   if (cached) return cached;
 
@@ -56,6 +56,8 @@ async function pageDefinition(name: "index" | "interview" | "room" | "book" | "p
       await import("../miniprogram/pages/room/room");
     } else if (name === "book") {
       await import("../miniprogram/pages/book/book");
+    } else if (name === "web-mailbox") {
+      await import("../miniprogram/packages/web-mailbox/pages/index/index");
     } else if (name === "profiles") {
       await import("../miniprogram/pages/profiles/profiles");
     } else if (name === "archive") {
@@ -86,7 +88,7 @@ function instantiate(definition: TestPageDefinition): TestPageInstance {
   } as TestPageInstance;
   instance.setData = (update) => {
     for (const [key, value] of Object.entries(update)) {
-      const slideField = /^bookSlides\[(\d+)\]\.(coverUrl|bookArtUrl)$/.exec(key);
+      const slideField = /^bookSlides\[(\d+)\]\.(coverUrl|bookArtUrl|sharedCoverUrl|hasSourceUpdate)$/.exec(key);
       if (slideField) (instance.data.bookSlides as Array<Record<string, unknown>>)[Number(slideField[1])][slideField[2]] = value;
       else instance.data[key] = value;
     }
@@ -2129,8 +2131,11 @@ test("keyboard layout subtracts height once even when Android shrinks its window
 
 
 test("home book cover is a horizontal swiper with direct-open affordance", () => {
-  const template = readFileSync("miniprogram/pages/index/index.wxml", "utf8");
-  const styles = readFileSync("miniprogram/pages/index/index.wxss", "utf8");
+  const home = readFileSync("miniprogram/pages/index/index.wxml", "utf8");
+  const template = home + readFileSync("miniprogram/templates/story-book-cover.wxml", "utf8");
+  const styles = readFileSync("miniprogram/pages/index/index.wxss", "utf8") + readFileSync("miniprogram/styles/story-book-cover.wxss", "utf8");
+  assert.match(home, /<template is="story-book-cover"/);
+  assert.match(template, /class="book-stat-action book-stat-video"[^>]*bindtap="openCoverVideo"/);
   assert.match(template, /<swiper[\s\S]*class="book-swiper"[\s\S]*bindchange="onBookSlideChange"/);
   assert.doesNotMatch(template, /<swiper[\s\S]*class="book-swiper"[\s\S]*vertical/);
   assert.match(template, /wx:for="{{bookSlides}}"/);
@@ -2139,7 +2144,7 @@ test("home book cover is a horizontal swiper with direct-open affordance", () =>
   assert.match(template, /class="book-cover-picture-art"[\s\S]*src="{{item.bookArtUrl}}"[\s\S]*mode="scaleToFill"/);
   assert.doesNotMatch(template, /class="book-cover-frame/);
   assert.match(template, /wx:else[\s\S]*class="ancient-book-art"[\s\S]*story-book-cover\.png[\s\S]*mode="aspectFill"/);
-  assert.match(template, /class="book-cover-copy {{item.bookArtUrl \? 'book-cover-copy-printed' : ''}}/);
+  assert.match(template, /class="book-cover-copy {{item.bookArtUrl \|\| item.sharedCoverUrl \? 'book-cover-copy-printed' : ''}}/);
   assert.doesNotMatch(template, /book-cover-dominant|book-cover-paper-texture|book-cover-material(?:\s|"|-color)|book-cover-picture-wash|ancient-book-art-overlay|story-book-spine|story-switcher-book-edges|capture-memoir-book|onBookCoverLoad|story-book-cover-material-texture\.png/);
   assert.match(styles, /\.book-swiper[^{]*{[^}]*height: 850rpx/);
   assert.doesNotMatch(styles, /\.book-cover-leaf::before|\.book-cover-leaf::after|repeating-linear-gradient\(90deg|book-cover-dominant|book-cover-paper-texture|book-custom-cover|ancient-book-art-overlay|book-cover-picture-wash|background-image: url\("\/assets\/illustrations\/story-book-cover\.png"\)/);
@@ -2152,6 +2157,71 @@ test("home book cover is a horizontal swiper with direct-open affordance", () =>
   assert.match(styles, /\.book-stat-action[^{]*{[^}]*border: 0/);
   assert.match(styles, /\.book-stat-action \+ \.book-stat-action::before[^{]*{[^}]*content: "•"/);
   assert.doesNotMatch(template, /class="book-rail/);
+});
+
+test("the home cover Video action opens the tapped story without changing the active book or firing the directory route", async () => {
+  const wxMock = installWxMock(createInitialRoomState());
+  const home = instantiate(await pageDefinition("index"));
+  home.setData({ storyId: "story-current", activeBookIndex: 0, bookSlides: [{ storyId: "story-current" }, { storyId: "story-tapped" }] });
+  callPage(home, "openCoverVideo", { currentTarget: { dataset: { story: "story-tapped" } } });
+  callPage(home, "openCoverVideo", { currentTarget: { dataset: { story: "story-unlisted" } } });
+  assert.deepEqual(wxMock.navigations, ["/pages/book/book?storyId=story-tapped&view=film"]);
+  assert.equal(home.data.activeBookIndex, 0);
+  assert.equal(home.data.storyId, "story-current");
+  assert.equal(home.data.bookOpening, false);
+
+  const calls: unknown[] = [];
+  (wx as any).cloud = { callFunction: async ({ data }: any) => { calls.push(data); return { result: { film: null } }; } };
+  const video = instantiate(await pageDefinition("book"));
+  callPage(video, "onLoad", { storyId: "story-tapped", view: "film" });
+  callPage(video, "onShow");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [{ action: "mailboxBookFilm", storyId: "story-tapped" }]);
+  assert.equal(video.data.bookFilmOpen, true);
+  assert.equal(video.data.bookFilm, null);
+  assert.equal(video.data.bookFilmError, "");
+  callPage(video, "mailboxBookBack");
+  assert.equal(wxMock.backCount(), 1);
+});
+
+test("a received cover flags a new source revision on that copy and clears it after reading", async context => {
+  const wxMock = installWxMock(createInitialRoomState());
+  context.after(wxMock.restore);
+  const home = instantiate(await pageDefinition("index"));
+  const { markBookUpdateRead } = await import("../miniprogram/services/bookFilm");
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const storyId = `story-received-${id}-${"a".repeat(44)}`;
+  const baseline = "a".repeat(64);
+  let current = baseline;
+  let live = true;
+  const cover = { storyId, coverImageId: "", title: "同名故事" };
+  const own = { storyId: "story-own", coverImageId: "", title: "同名故事" };
+  (wx as any).cloud = { callFunction: async ({ data }: any) => {
+    assert.deepEqual(data, { action: "mailboxSavedBook", storyId });
+    return { result: { document: { id, mine: false, shared: live, ...(live ? { sourceVersion: { baseline, current } } : {}) } } };
+  } };
+  async function refreshCover() {
+    home.coverRequests = {};
+    home.setData({ storyId, activeBookIndex: 0, bookSlides: [{ ...cover }, { ...own }] });
+    callPage(home, "preloadBookCovers", 0);
+    await new Promise(resolve => setImmediate(resolve));
+    return home.data.bookSlides as Array<{ hasSourceUpdate?: boolean }>;
+  }
+  assert.equal((await refreshCover())[0].hasSourceUpdate, false);
+  current = "b".repeat(64);
+  const slides = await refreshCover();
+  assert.equal(slides[0].hasSourceUpdate, true);
+  assert.equal(slides[1].hasSourceUpdate, undefined);
+  for (const id of [own.storyId, storyId]) callPage(home, "openBookSourceUpdate", { currentTarget: { dataset: { story: id } } });
+  assert.deepEqual(wxMock.navigations, [`/packages/web-mailbox/pages/index/index?savedBookId=${storyId}&view=source`]);
+  assert.equal(home.data.bookOpening, false);
+  assert.equal(home.data.storyId, storyId);
+  markBookUpdateRead(storyId, { baseline, current });
+  assert.equal((await refreshCover())[0].hasSourceUpdate, false);
+  current = "c".repeat(64);
+  assert.equal((await refreshCover())[0].hasSourceUpdate, true);
+  live = false;
+  assert.equal((await refreshCover())[0].hasSourceUpdate, false);
 });
 
 test("writing UI uses native fields without an expanding textarea or bottom navigation", () => {
@@ -3842,8 +3912,8 @@ test('人物入口在导航栈已满时仍打开同一记忆之家，失败也�
   assert.equal(requested,'/pages/room/room?storyId=story-with-no-people');
   assert.equal(replaced,requested);assert.match(toast,/人物页未能打开/);
   const template=readFileSync('miniprogram/pages/index/index.wxml','utf8');
-  assert.ok(template.indexOf('class="book-stats book-actions"')<template.indexOf('</swiper-item>'), 'controls follow each book slide');
-  assert.match(template, /item.peopleCount/);
+  assert.match(template, /<swiper-item[\s\S]*?<template is="story-book-tools"[\s\S]*?<\/swiper-item>/);
+  assert.match(readFileSync('miniprogram/templates/story-book-cover.wxml','utf8'), /item.peopleCount/);
 });
 
 test('article bird keeps unsent thoughts and photos isolated across chapters and reopening', async context => {
@@ -4702,4 +4772,243 @@ test('article sends consume input immediately and keep typing during a reply',as
  finish({result:{turnId:sent.turnId,status:'ready',reply:'直接给出表达提议'}});await pending;
  assert.equal(page.data.xiaoyiAnswer,'新输入');assert.equal(page.data.xiaoyiLoading,false);
  assert.deepEqual((page.xiaoyiConversation as any[]).map(t=>t.text),['第一条','直接给出表达提议']);
+});
+
+test("the book cover opens a film without consuming chapter swipes and playback advances the shot card", async () => {
+  installWxMock(createInitialRoomState());
+  const ranges = [{ shotNo: 1, startMs: 0, endMs: 1500 }, { shotNo: 2, startMs: 1500, endMs: 3000 }];
+  let film: { url: string; shotRanges: typeof ranges } | null = { url: "https://example.test/film.mp4", shotRanges: ranges };
+  const wxMock = (globalThis as any).wx;
+  wxMock.cloud = { callFunction: async ({ data }: any) => {
+    assert.equal(data.action, "mailboxBookFilm");
+    assert.equal(data.storyId, "story-demo");
+    return { result: { film } };
+  } };
+  const page = instantiate(await pageDefinition("book"));
+  page.data.storyId = "story-demo";
+  callPage(page, "startChapterSwipe", { touches: [{ clientX: 240, clientY: 40 }], currentTarget: { dataset: { id: "chapter-one" } } });
+  callPage(page, "moveChapterSwipe", { touches: [{ clientX: 130, clientY: 42 }] });
+  callPage(page, "endChapterSwipe");
+  assert.equal(page.data.swipeOpenChapterId, "chapter-one");
+  assert.equal(page.data.bookFilmOpen, false);
+  callPage(page, "startBookFilmSwipe", { touches: [{ clientX: 240, clientY: 40 }] });
+  callPage(page, "endBookFilmSwipe", { changedTouches: [{ clientX: 130, clientY: 42 }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.bookFilmOpen, true);
+  assert.equal((page.data.bookFilmShot as { shotNo: number }).shotNo, 1);
+  callPage(page, "onBookFilmTime", { detail: { currentTime: 1.5 } });
+  assert.equal((page.data.bookFilmShot as { shotNo: number }).shotNo, 2);
+  callPage(page, "closeBookFilm");
+  film = null;
+  await callPage(page, "openBookFilm");
+  assert.equal(page.data.bookFilm, null);
+  assert.equal(page.data.bookFilmError, "");
+});
+
+test("a video-only share card opens directly in the book player and can be forwarded again", async () => {
+  installWxMock(createInitialRoomState());
+  const proof = "a".repeat(30) + "." + "b".repeat(64);
+  const wxMock = (globalThis as any).wx;
+  const calls: unknown[] = [];
+  wxMock.cloud = { callFunction: async ({ data }: any) => {
+    calls.push(data);
+    if (data.action === "mailboxBookFilm") return { result: { film: { url: "https://example.test/film.mp4", exportedAt: 125 } } };
+    if (data.action === "mailboxShareBookFilm") return { result: { proof } };
+    if (data.action === "mailboxReadSharedFilm") return { result: { film: { url: "https://example.test/forwarded.mp4" } } };
+    throw new Error("unexpected bridge action");
+  } };
+  const author = instantiate(await pageDefinition("book"));
+  author.data.storyId = "story-demo";
+  await callPage(author, "openBookFilm");
+  await callPage(author, "prepareFilmForward");
+  assert.deepEqual(calls[1], { action: "mailboxShareBookFilm", storyId: "story-demo", exportedAt: 125, withStoryboard: true });
+  const shareEvent = { from: "button", target: { dataset: { filmShare: true } } };
+  const card = callPage(author, "onShareAppMessage", shareEvent);
+  assert.deepEqual(card, { title: "好友分享了一部视频", path: "/pages/book/book?filmShare=" + proof });
+
+  const friend = instantiate(await pageDefinition("book"));
+  callPage(friend, "onLoad", { filmShare: proof });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(friend.data.forwardedFilm, true);
+  assert.equal(friend.data.bookFilmOpen, true);
+  assert.equal((friend.data.bookFilm as { url: string }).url, "https://example.test/forwarded.mp4");
+  assert.equal((friend.data.bookFilm as { storyboard?: unknown }).storyboard, undefined);
+  assert.deepEqual(callPage(friend, "onShareAppMessage", shareEvent), card);
+  assert.deepEqual(calls[2], { action: "mailboxReadSharedFilm", proof });
+});
+
+test("a forwarded video can show its storyboard without creating shelf rights", async context => {
+  const storage = installWxMock(createInitialRoomState());
+  context.after(storage.restore);
+  const proof = "a".repeat(30) + "." + "b".repeat(64);
+  const storyboard = [{ title: "分镜 · 第 2 镜", text: "走过窗前。" }];
+  const saveSource = "12345678-1234-4234-8234-123456789abc";
+  let maySave = false;
+  (wx as any).cloud = { callFunction: async ({ data }: any) => {
+    assert.deepEqual(data, { action: "mailboxReadSharedFilm", proof });
+    return { result: { film: { url: "https://example.test/forwarded.mp4", storyboard }, ...(maySave ? { saveSource } : {}) } };
+  } };
+  const definition = await pageDefinition("book");
+  const watch = instantiate(definition);
+  callPage(watch, "onLoad", { filmShare: proof });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((watch.data.bookFilm as { storyboard: unknown }).storyboard, storyboard);
+  assert.equal(watch.data.filmSaveSource, "");
+  await callPage(watch, "saveReceivedBook");
+  assert.deepEqual(storage.relaunches, []);
+  maySave = true;
+  const authorized = instantiate(definition);
+  callPage(authorized, "onLoad", { filmShare: proof });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(authorized.data.filmSaveSource, saveSource);
+  assert.deepEqual((authorized.data.bookFilm as { storyboard: unknown }).storyboard, storyboard);
+});
+
+test("a native story card opens only its authorized receipt and an editable share selects one independent shelf story", async context => {
+  const wxMock = installWxMock(createInitialRoomState());
+  const { runMailbox } = require("../cloudfunctions/drinkingTimeBridge/mailbox");
+  const { subjectFor } = require("../cloudfunctions/drinkingTimeBridge/core");
+  const { fixture } = require("./helpers/story-access-fixture");
+  const { createStoryService } = require("../cloudfunctions/storyBooks/service");
+  const { repo, account } = fixture();
+  const accounts = { author: account("author"), friend: account("friend") };
+  const books = createStoryService(repo, { approveChapterText: async () => true });
+  const { current } = await import("../miniprogram/domain/storyBookCore");
+  const { loadCurrentStoryId } = await import("../miniprogram/services/storySelection");
+  const oldApp = (globalThis as any).getApp;
+  (globalThis as any).getApp = () => ({ globalData: { cloudReady: true } });
+  context.after(() => { (globalThis as any).getApp = oldApp; wxMock.restore(); });
+  const id = "12345678-1234-4234-8234-123456789abc", token = "i".repeat(43);
+  const copiedId = `story-received-${id}-${"a".repeat(44)}`;
+  const appId = "wx-test", coverUrl = "https://fixture.test/selected-cover.png";
+  const wxApi = wx as any;
+  let openid: "author" | "friend" = "author", active = false, canSave = false;
+  const chapters = [{ title: "选中的章节", text: "选中的正文" }];
+  const creations: string[] = [];
+  await books({ OPENID: "friend" }, { action: "create", storyId: "story-earlier", title: "同名故事",
+    writingMode: "creative", memoryIds: [], requestId: "create-earlier" });
+  let media = [{ kind: "video", label: "已分享成片", url: "https://fixture.test/selected.mp4", finished: true,
+    shotRanges: [{ shotNo: 1, startMs: 0, endMs: 10000 }, { shotNo: 2, startMs: 10000, endMs: 20000 }] }];
+  const seen: Array<{ id: string; subject: string; token?: string }> = [];
+  wxApi.cloud = { callFunction: async ({ name, data }: any) => {
+    if (name === "getOpenId") return { result: { openid, account: accounts[openid] } };
+    if (name === "storyBooks") {
+      if (data.action === "create") creations.push(data.storyId);
+      return { result: await books({ OPENID: openid }, data) };
+    }
+    assert.equal(name, "drinkingTimeBridge");
+    const result = await runMailbox(data, { APPID: appId, OPENID: openid }, {
+      moderate: async () => true,
+      post: async (_path: string, input: any, validate: (type: string, data: unknown) => string | null) => {
+        const mine = input.subject === subjectFor(appId, "author");
+        assert.equal(input.id, id);
+        let response;
+        if (input.action === "share") {
+          assert.equal(mine, true);
+          assert.equal(input.fingerprint, "b".repeat(64));
+          active = true;
+          response = { token };
+        } else if (input.action === "updates") {
+          response = { updates: [] };
+        } else {
+          seen.push(input);
+          if (!mine && (!active || input.token !== token)) throw new Error("not shared");
+          if (input.action === "receiveBook") {
+            assert.ok(canSave && !mine);
+            response = { title: "同名故事", storyId: copiedId, chapters, shotRanges: [] };
+          } else {
+            response = { document: { id, title: "同名故事", coverUrl, mine, shared: active,
+              ...(canSave ? { canSave: true } : {}),
+              privateNotes: "私有资料", chapters: [{ ...chapters[0], raw: "没选的正文" }],
+              images: [], media }, fingerprint: "b".repeat(64) };
+          }
+        }
+        assert.equal(validate("application/json", response), null);
+        return response;
+      },
+    });
+    return { result };
+  } };
+  const author = instantiate(await pageDefinition("web-mailbox"));
+  await callPage(author, "read", id);
+  await callPage(author, "prepareShare", { currentTarget: { dataset: {} } });
+  await new Promise(resolve => setImmediate(resolve));
+  const card = callPage(author, "onShareAppMessage") as { title: string; path: string; imageUrl: string };
+  assert.deepEqual(card, { title: "同名故事", path: `/pages/book/book?mailboxId=${id}&mailboxToken=${token}`, imageUrl: coverUrl });
+  const route = Object.fromEntries(new URL(card.path, "https://fixture.test").searchParams);
+
+  openid = "friend";
+  const recipient = instantiate(await pageDefinition("book"));
+  callPage(recipient, "onLoad", route);
+  callPage(recipient, "onShow");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(seen[seen.length - 1], { action: "read", id, token, subject: subjectFor(appId, "friend") });
+  const displayed = recipient.data.mailboxBook as { coverUrl: string; chapters: unknown[] };
+  assert.equal(displayed.coverUrl, coverUrl);
+  assert.deepEqual(displayed.chapters, [{ title: "选中的章节", text: "选中的正文" }]);
+  assert.doesNotMatch(JSON.stringify(displayed), /私有资料|没选的正文|fingerprint/);
+  assert.equal(recipient.data.directVideo, false);
+  assert.equal(recipient.data.storyId, "");
+  callPage(recipient, "openMailboxChapter", { currentTarget: { dataset: { index: 0 } } });
+  assert.equal(recipient.data.mailboxChapterIndex, 0);
+  callPage(recipient, "mailboxBookBack");
+  assert.equal(recipient.data.mailboxChapterIndex, -1);
+  await callPage(recipient, "openCoverVideo");
+  callPage(recipient, "onBookFilmTime", { detail: { currentTime: 10.1 } });
+  assert.equal((recipient.data.bookFilmShot as { shotNo: number }).shotNo, 2);
+  callPage(recipient, "mailboxBookBack");
+  media = [];
+  await callPage(recipient, "openCoverVideo");
+  assert.equal(recipient.data.bookFilm, null);
+  assert.equal(recipient.data.bookFilmError, "");
+  callPage(recipient, "mailboxBookBack");
+  callPage(recipient, "openMailboxDetails");
+  assert.equal(wxMock.navigations[wxMock.navigations.length - 1], `/packages/web-mailbox/pages/index/index?id=${id}&token=${token}`);
+  active = false;
+  callPage(recipient, "onHide");
+  callPage(recipient, "onShow");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(recipient.data.mailboxBook, null);
+  assert.equal(recipient.data.mailboxCover, null);
+  assert.match(String(recipient.data.mailboxBookError), /暂时无法读取/);
+  const broken = instantiate(await pageDefinition("book"));
+  const count = seen.length;
+  callPage(broken, "onLoad", { mailboxId: "bad-link" });
+  callPage(broken, "onShow");
+  assert.equal(seen.length, count);
+  assert.equal(broken.data.mailboxBookMode, true);
+  assert.match(String(broken.data.mailboxBookError), /链接无效/);
+  assert.deepEqual(creations, [], "view-only, denied and wrong-ID paths never create a story");
+  assert.deepEqual(wxMock.relaunches, []);
+
+  active = canSave = true;
+  const definition = await pageDefinition("book");
+  async function openEditableCard() {
+    const page = instantiate(definition);
+    const load = page.loadMailboxBook as () => Promise<void>;
+    let opened: Promise<void> | undefined;
+    page.loadMailboxBook = () => opened = load.call(page);
+    callPage(page, "onLoad", route);
+    assert.ok(opened);
+    await opened;
+    return page;
+  }
+  const editable = await openEditableCard();
+  assert.equal(editable.data.shelfError, "");
+  assert.deepEqual(wxMock.relaunches, ["/pages/index/index"]);
+  assert.equal(loadCurrentStoryId(), copiedId);
+  const afterReceive = await books({ OPENID: "friend" }, { action: "state" });
+  assert.deepEqual(afterReceive.stories.map((story: { id: string }) => story.id).sort(), ["story-earlier", copiedId].sort());
+  const draft = current(afterReceive, copiedId).draft!;
+  assert.equal(draft.title, "同名故事");
+  assert.equal(draft.chapters?.[0].content[0].text, chapters[0].text);
+
+  const again = await openEditableCard();
+  assert.equal(again.data.shelfError, "");
+  assert.deepEqual(creations, [copiedId], "opening the same card again reuses the copy");
+  assert.deepEqual(wxMock.relaunches, ["/pages/index/index", "/pages/index/index"]);
+  openid = "author";
+  await openEditableCard();
+  assert.equal(wxMock.relaunches.length, 2);
+  assert.equal((await books({ OPENID: "author" }, { action: "state" })).stories.length, 0);
 });

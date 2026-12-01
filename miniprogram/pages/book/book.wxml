@@ -1,3 +1,4 @@
+<import src="../../templates/story-book-cover.wxml" />
 <wxs module="header">
 function status(error, article, notice, saving, editing) {
   if (error) return error;
@@ -7,16 +8,88 @@ function status(error, article, notice, saving, editing) {
 }
 module.exports = {status: status};
 </wxs>
-<view class="writing-page {{keyboardHeight ? 'keyboard-open' : ''}} {{xiaoyiOpen && article ? 'companion-open' : ''}}" style="height: {{viewportHeight ? viewportHeight + 'px' : '100%'}}; --book-nav-bottom: {{navTop + navHeight}}px;">
+<template name="book-film">
+  <scroll-view class="reading-panel" scroll-y>
+    <view class="panel-content film-content">
+      <view wx:if="{{loading}}" class="film-message" aria-live="polite">正在读取成片…</view>
+      <view wx:elif="{{error}}" class="film-message" aria-live="polite">
+        {{error}}<button class="film-button" bindtap="openBookFilm">重试</button>
+      </view>
+      <view wx:elif="{{!film}}" class="film-message">{{shared ? '这份分享没有可播放的成片。' : '这本书还没有可播放的成片。'}}</view>
+      <block wx:else>
+        <video id="book-film-player" class="film-player" src="{{film.url}}" controls
+          object-fit="contain" bindtimeupdate="onBookFilmTime" binderror="onBookFilmError" />
+        <view wx:if="{{forwarded && film.storyboard.length}}" class="film-shot">
+          <view class="film-shot-name">分镜</view>
+          <view wx:for="{{film.storyboard}}" wx:key="index" class="film-storyboard-section">
+            <view wx:if="{{item.title}}" class="film-shot-name">{{item.title}}</view>
+            <text user-select="true" class="film-shot-detail">{{item.text}}</text>
+          </view>
+        </view>
+        <view class="film-entry">
+          <button wx:if="{{shareProof}}" class="film-button" open-type="share" data-film-share="true">转发给微信好友</button>
+          <button wx:else class="film-button" bindtap="prepareFilmForward" loading="{{shareBusy}}" disabled="{{shareBusy}}">准备转发视频</button>
+          <text wx:if="{{shareNotice}}" class="film-gesture" aria-live="polite">{{shareNotice}}</text>
+        </view>
+        <view class="film-shot">
+          <view wx:if="{{shot}}" class="film-shot-name">第 {{shot.shotNo}} 镜</view>
+          <text wx:if="{{shot.description}}" class="film-shot-detail">{{shot.description}}</text>
+          <view wx:elif="{{!shot}}" class="film-shot-detail">{{film.shotRanges ? '此处没有对应镜头' : '这份旧成片没有镜头时间信息。'}}</view>
+        </view>
+        <button wx:if="{{canSave}}" class="film-button" bindtap="saveReceivedBook" loading="{{savingCopy}}" disabled="{{savingCopy}}">保存到我的书架并编辑</button>
+        <text wx:elif="{{forwarded}}" class="film-gesture">想编辑这个故事，可以请好友发「邀请一起完成」卡片。</text>
+        <text wx:if="{{saveError}}" class="film-message" aria-live="polite">{{saveError}}</text>
+      </block>
+    </view>
+  </scroll-view>
+</template>
+<view wx:if="{{mailboxBookMode}}" class="writing-page" style="height: {{viewportHeight}}px;">
   <view class="article-toolbar book-navigation" style="padding-top:{{navTop}}px; padding-right:{{navRight}}px; height:{{navTop + navHeight}}px;">
-    <button class="book-nav-back" bindtap="onBookBack" aria-label="{{panel ? '回到正文或目录' : view === 'chapter' ? '返回目录' : '返回书架'}}">‹</button>
-    <button class="book-nav-title" bindtap="showBookStatus">{{header.status(loadError, article && view === 'chapter' ? articleStatus : '', saveNotice, saving, editing && !article) || editTitle || '人生之书'}}</button>
-    <block wx:if="{{!openingChapter && !panel}}">
+    <button class="book-nav-back" bindtap="mailboxBookBack" aria-label="返回">‹</button>
+    <view class="book-nav-title">{{bookFilmOpen ? '成片' : mailboxBook.title || '书籍目录'}}</view>
+  </view>
+  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, canSave: forwardedFilm && filmSaveSource, forwarded: forwardedFilm, savingCopy: shelfSaving, saveError: shelfError, shared: !directVideo}}" />
+  <scroll-view wx:else class="reading-panel contents-view" scroll-y scroll-into-view="{{mailboxScrollTarget}}">
+    <view class="panel-content contents-content">
+      <view wx:if="{{mailboxBookError}}" class="film-message">{{mailboxBookError}}<button class="film-button" bindtap="loadMailboxBook">重试</button></view>
+      <view wx:elif="{{!mailboxBook}}" class="film-message">正在打开这本书…</view>
+      <view wx:elif="{{shelfSaving}}" class="film-message" aria-live="polite">正在放进你的书架…</view>
+      <block wx:elif="{{mailboxChapterIndex < 0}}">
+        <view wx:if="{{shelfError}}" class="film-message" aria-live="polite">
+          {{shelfError}}<button class="film-button" bindtap="saveReceivedBook">重试</button>
+        </view>
+        <view class="film-mailbox-stage">
+          <view class="book" bindtap="openStoryChapters" role="button" aria-label="打开故事 {{mailboxCover.title}}">
+            <template is="story-book-cover" data="{{item: mailboxCover}}" />
+          </view>
+          <template is="story-book-tools" data="{{item: mailboxCover, video: true, readOnly: true}}" />
+        </view>
+        <view class="contents-section serif" id="mailbox-chapters">目录</view>
+        <button wx:for="{{mailboxBook.chapters}}" wx:key="index" class="chapter-row film-chapter" data-index="{{index}}" bindtap="openMailboxChapter">
+          <text class="chapter-number">第 {{index + 1}} 章</text><text class="chapter-copy chapter-name serif">{{item.title || '未命名章节'}}</text><text class="chapter-arrow">›</text>
+        </button>
+        <view wx:if="{{!mailboxBook.chapters.length}}" class="panel-note">这本书还没有章节。</view>
+        <button class="film-mailbox-details" bindtap="openMailboxDetails">分享详情 ›</button>
+      </block>
+      <block wx:else>
+        <view class="panel-title serif">{{mailboxBook.chapters[mailboxChapterIndex].title}}</view>
+        <text class="retained-draft-text" user-select="true">{{mailboxBook.chapters[mailboxChapterIndex].text}}</text>
+      </block>
+    </view>
+  </scroll-view>
+</view>
+<view wx:else class="writing-page {{keyboardHeight ? 'keyboard-open' : ''}} {{xiaoyiOpen && article ? 'companion-open' : ''}}" style="height: {{viewportHeight ? viewportHeight + 'px' : '100%'}}; --book-nav-bottom: {{navTop + navHeight}}px;">
+  <view class="article-toolbar book-navigation" style="padding-top:{{navTop}}px; padding-right:{{navRight}}px; height:{{navTop + navHeight}}px;">
+    <button class="book-nav-back" bindtap="onBookBack" aria-label="{{bookFilmOpen ? '返回目录' : panel ? '回到正文或目录' : view === 'chapter' ? '返回目录' : '返回书架'}}">‹</button>
+    <view wx:if="{{bookFilmOpen}}" class="book-nav-title">成片</view>
+    <button wx:else class="book-nav-title" bindtap="showBookStatus">{{header.status(loadError, article && view === 'chapter' ? articleStatus : '', saveNotice, saving, editing && !article) || editTitle || '人生之书'}}</button>
+    <block wx:if="{{!openingChapter && !panel && !bookFilmOpen}}">
       <button wx:if="{{!article && storyImageSelected}}" catchtouchstart="placeSelectedStoryImage" disabled="{{!editorReady || saving || refreshingStoryImage}}">插入</button>
       <button wx:if="{{draft && (!protectedCopy || article) && !storyImageSelected}}" bindtap="sendCurrentArticle" disabled="{{pickingPhoto || articleSending || saving}}">发送</button>
       <button bindtap="showMore" aria-label="更多操作">操作</button>
     </block>
   </view>
+  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice}}" />
   <scroll-view wx:if="{{openingChapter}}" class="reading-panel" scroll-y>
     <view class="panel-content">
       <view class="contents-section serif">{{openingChapter.title || '还没起名字'}}</view>
@@ -66,9 +139,9 @@ module.exports = {status: status};
   <view class="book-generation" wx:if="{{loading && !draft && !loadError && !openingChapter}}"><generation-status text="正在打开这本书…" /></view>
   <view class="book-generation" wx:if="{{generating}}"><generation-status text="{{articleSessionId ? '正在准备文章预览…' : '正在整理正文，完成后可以先预览…'}}" /></view>
   <!-- Contents: the book title and its chapters. Kept mounted so the native title input keeps its value. -->
-  <scroll-view class="reading-panel contents-view" scroll-y="{{!draggingChapterId}}" hidden="{{openingChapter || !draft || panel || view !== 'contents'}}">
+  <scroll-view class="reading-panel contents-view" scroll-y="{{!draggingChapterId}}" hidden="{{openingChapter || !draft || panel || bookFilmOpen || view !== 'contents'}}">
     <view class="panel-content contents-content">
-      <view class="contents-head">
+      <view class="contents-head" bindtouchstart="startBookFilmSwipe" bindtouchend="endBookFilmSwipe" bindtouchcancel="cancelBookFilmSwipe">
         <image wx:if="{{coverUrl}}" class="contents-cover-background" src="{{coverUrl}}" mode="aspectFill" binderror="onCoverError" aria-hidden="true"></image>
         <view class="contents-book-copy">
           <view class="field-label">书名</view>

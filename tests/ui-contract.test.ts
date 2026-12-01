@@ -60,17 +60,23 @@ test("capture options keep both note and memoir illustrations as real assets", (
 });
 
 test("custom book covers use a generated book image while keeping the printed text layer separate", () => {
-  assert.match(homeMarkup, /class="book-cover-picture" wx:if="\{\{item.bookArtUrl\}\}"/);
-  assert.match(homeMarkup, /class="book-cover-picture-art"[\s\S]*src="\{\{item.bookArtUrl\}\}"[\s\S]*mode="scaleToFill"/);
+  const cover = readFileSync("miniprogram/templates/story-book-cover.wxml", "utf8");
+  assert.match(homeMarkup, /<import src="..\/..\/templates\/story-book-cover.wxml"/);
+  assert.match(cover, /class="book-cover-picture" wx:if="\{\{item.bookArtUrl\}\}"/);
+  assert.match(cover, /class="book-cover-picture-art"[\s\S]*src="\{\{item.bookArtUrl\}\}"[\s\S]*mode="scaleToFill"/);
   assert.doesNotMatch(homeMarkup, /class="book-cover-frame/);
-  assert.match(homeMarkup, /wx:else[\s\S]*class="ancient-book-art"[\s\S]*story-book-cover\.png[\s\S]*mode="aspectFill"/);
+  assert.match(cover, /wx:else[\s\S]*class="ancient-book-art"[\s\S]*story-book-cover\.png[\s\S]*mode="aspectFill"/);
   assert.doesNotMatch(homeMarkup, /book-cover-dominant|book-cover-paper-texture|book-cover-material|book-cover-material-color|book-cover-picture-wash|book-cover-edge-mask|ancient-book-art-overlay|story-book-spine|story-switcher-book-edges|capture-memoir-book|story-book-cover-paper-texture\.png|onBookCoverLoad/);
-  assert.match(homeMarkup, /class="book-cover-copy \{\{item.bookArtUrl \? 'book-cover-copy-printed' : ''\}\}"/);
-  assert.match(homeMarkup, /<text class="book-kicker typewriter">拾 光 录<\/text>/);
-  assert.match(homeMarkup, /<view class="book-title typewriter">\{\{item.title\}\}<\/view>/);
-  assert.match(homeMarkup, /<text class="book-stat-label">段记忆<\/text>/);
-  assert.match(homeMarkup, /<text class="book-stat-label">章节<\/text>/);
-  assert.match(homeMarkup, /<text class="book-stat-label">人物<\/text>/);
+  assert.match(cover, /class="book-cover-copy \{\{item.bookArtUrl \|\| item.sharedCoverUrl \? 'book-cover-copy-printed' : ''\}\}"/);
+  assert.match(cover, /<text class="book-kicker typewriter">拾 光 录<\/text>/);
+  assert.match(cover, /<view class="book-title typewriter">\{\{item.title\}\}<\/view>/);
+  const tools = cover.split('<template name="story-book-tools">')[1];
+  assert.match(homeMarkup, /<template is="story-book-tools" data="{{item, video: item.storyId}}"/);
+  assert.deepEqual([...tools.matchAll(/<text class="book-stat-label">([^<]*)<\/text>/g)].map(match => match[1]),
+    ["段记忆", "章节", "人物", "图像", "视频"]);
+  const book = readFileSync("miniprogram/pages/book/book.wxml", "utf8");
+  assert.match(book, /<template is="story-book-tools" data="{{item: mailboxCover, video: true, readOnly: true}}"/);
+  assert.doesNotMatch(book, /看视频 ›|封面左滑也可打开/);
   assert.match(
     coverMarkup,
     /<image class="cover-art"[^>]*mode="aspectFill"/,

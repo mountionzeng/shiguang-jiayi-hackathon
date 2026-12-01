@@ -102,3 +102,158 @@ test("malformed successful bridge responses do not masquerade as receipt or play
   document.media[0].url = "https://www.drinkingtime.top/video.mp4";
   assert.equal(shape("read")("application/json", { document }), null);
 });
+
+test("the book film lookup and avatar upload use only the verified WeChat subject", () => {
+  const { shape } = require("../cloudfunctions/drinkingTimeBridge/mailbox");
+  const film = { url: "https://www.drinkingtime.top/book-film.mp4", shotRanges: [{ shotNo: 1, startMs: 0, endMs: 2000 }] };
+  assert.deepEqual(mailboxBody({ action: "mailboxBookFilm", storyId: "story-paper", userId: 2 }, context),
+    { storyId: "story-paper", action: "bookFilm", subject: subjectFor(context.APPID, context.OPENID) });
+  assert.equal(shape("bookFilm")("application/json", { film }), null);
+  assert.equal(shape("bookFilm")("application/json", { film: null }), null);
+  assert.equal(shape("bookFilm")("application/json", { film: { ...film, shotRanges: [{ shotNo: 1, startMs: 20, endMs: 10 }] } }), "bridge_unavailable");
+  assert.equal(mailboxBody({ action: "mailboxAvatar", id, base64: "A".repeat(24), token: "a".repeat(43) }, context).action, "avatar");
+  assert.throws(() => mailboxBody({ action: "mailboxAvatar", id, base64: "A".repeat(50000) }, context));
+});
+
+test("native collaboration clip requests carry a receipt and a clip, with identity only from WeChat", () => {
+  const { shape } = require("../cloudfunctions/drinkingTimeBridge/mailbox");
+  const thread = "87654321-1234-4234-8234-123456789abc", token = "a".repeat(43), clip = "primary:paper";
+  assert.deepEqual(mailboxBody({ action: "mailboxVideoClip", id, token, thread, clip, userId: 33, subject: "forged" }, context),
+    { action: "videoClip", subject: subjectFor(context.APPID, context.OPENID), id, token, thread, clip });
+  assert.throws(() => mailboxBody({ action: "mailboxVideoClip", id, token, thread: "other", clip }, context));
+  const url = `https://www.drinkingtime.top/api/collaboration-clips/native/token.${"a".repeat(64)}`;
+  assert.equal(shape("videoClip")("application/json", { url }), null);
+  assert.equal(shape("videoClip")("application/json", { url: null }), null);
+  assert.equal(shape("videoClip")("application/json", { url: "https://www.drinkingtime.top/api/videos/take-1.mp4" }), "bridge_unavailable");
+  const tracks = [{ id: thread, authorName: "Friend", clips: [{ id: clip, change: "updated", startMs: 100, endMs: 200 }] }];
+  assert.equal(shape("videoReview")("application/json", { joined: true, tracks }), null);
+  tracks[0].clips[0].endMs = 0;
+  assert.equal(shape("videoReview")("application/json", { joined: true, tracks }), "bridge_unavailable");
+});
+
+test("saved-book source versions are bound to the receipt and expose only the consented projection", async () => {
+  const storyId = `story-received-${id}-${"a".repeat(44)}`;
+  const baseline = "b".repeat(64), current = "c".repeat(64);
+  const original = {
+    id, title: "Story", mine: false, shared: true,
+    chapters: [{ title: "Published chapter", text: "Visible text", secret: "Private text" }],
+    images: [], media: [],
+    sourceVersion: { baseline, current, secret: "Private source id" },
+  };
+  const request = { action: "mailboxSavedBook", storyId, view: "source", subject: "forged" };
+  const post = (document) => async (_path, body, validate) => {
+    assert.deepEqual(body, { action: "savedBook", storyId, view: "source", subject: subjectFor(context.APPID, context.OPENID) });
+    const response = { document };
+    if (validate("application/json", response)) throw new Error("invalid response");
+    return response;
+  };
+  const result = await runMailbox(request, context, { post: post(original) });
+  assert.deepEqual(result.document.sourceVersion, { baseline, current });
+  assert.deepEqual(result.document.chapters, [{ title: "Published chapter", text: "Visible text" }]);
+  assert.doesNotMatch(JSON.stringify(result), /Private/);
+  for (const document of [
+    { ...original, shared: false }, { ...original, sourceVersion: undefined },
+    { ...original, id: "98765432-1234-4234-8234-123456789abc" },
+  ]) await assert.rejects(runMailbox(request, context, { post: post(document) }));
+});
+
+test("sharing a video with its storyboard checks the exact proof's text before returning the card", async () => {
+  const proof = "a".repeat(30) + "." + "b".repeat(64);
+  const film = { url: "https://example.test/shared.mp4", storyboard: [{ title: "第 1 镜", text: "桥边的风。" }] };
+  for (const card of [{ action: "mailboxShareFilm", id }, { action: "mailboxShareBookFilm", storyId: "story-one", exportedAt: 10 }]) {
+    const calls = [], reviews = [];
+    const post = async (_path, body, validate) => {
+      calls.push(body);
+      const result = body.action === "readSharedFilm" ? { film } : { proof };
+      assert.equal(validate("application/json", result), null);
+      return result;
+    };
+    assert.deepEqual(await runMailbox({ ...card, withStoryboard: true }, context, {
+      post, moderate: async (...args) => { reviews.push(args); return true; },
+    }), { proof });
+    assert.equal(calls[0].withStoryboard, true);
+    assert.deepEqual(calls[1], { action: "readSharedFilm", proof, subject: subjectFor(context.APPID, context.OPENID) });
+    assert.deepEqual(reviews, [["第 1 镜\n桥边的风。", context.OPENID, "分享视频分镜", context]]);
+    await assert.rejects(runMailbox({ ...card, withStoryboard: true }, context, { post, moderate: async () => false }), /CONTENT_REJECTED/);
+  }
+  assert.throws(() => mailboxBody({ action: "mailboxShareFilm", id, withStoryboard: "true" }, context));
+  const emptyPost = async (_path, body) => body.action === "readSharedFilm" ? { film: { url: film.url } } : { proof };
+  const moderate = async () => assert.fail("a film without storyboard text needs no additional review");
+  for (const option of [undefined, true]) {
+    assert.deepEqual(await runMailbox({ action: "mailboxShareFilm", id, withStoryboard: option }, context, { post: emptyPost, moderate }), { proof });
+  }
+});
+
+test("the film proof exposes only storyboard titles and text and preserves separate save permission", async () => {
+  const proof = "a".repeat(30) + "." + "b".repeat(64);
+  const url = "https://example.test/shared.mp4";
+  const storyboard = [{ title: "分镜", text: "跟随人物穿过树林。", privateNotes: "Private" }];
+  const request = { action: "mailboxReadSharedFilm", proof, withStoryboard: true };
+  const post = (snapshot) => async (_path, body, validate) => {
+    assert.equal(body.withStoryboard, undefined);
+    if (validate("application/json", snapshot)) throw new Error("bad film response");
+    return snapshot;
+  };
+  const watch = await runMailbox(request, context, { post: post({ film: { url, storyboard, privateBook: "Private" } }) });
+  assert.deepEqual(watch, { film: { url, storyboard: [{ title: "分镜", text: "跟随人物穿过树林。" }] } });
+  assert.deepEqual(await runMailbox(request, context, { post: post({ film: { url }, saveSource: id }) }), { film: { url }, saveSource: id });
+  assert.deepEqual(await runMailbox(request, context, { post: post({ film: { url } }) }), { film: { url } });
+  await assert.rejects(runMailbox(request, context, { post: post({ film: { url, storyboard: [{ title: "分镜", text: 123 }] } }) }), /bad film response/);
+});
+
+test("the bridge keeps all 2,000 frozen storyboard entries within its response budget, including shot 31", async () => {
+  const proof = "a".repeat(30) + "." + "b".repeat(64);
+  const storyboard = Array.from({ length: 2000 }, (_, index) => ({
+    title: index === 30 ? "晚风".repeat(65) : `第 ${index + 1} 镜`,
+    text: `第 ${index + 1} 镜的冻结正文。`,
+  }));
+  const result = { film: { url: "https://example.test/shared.mp4", storyboard } };
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) < 1024 * 1024);
+  const read = async storyboard => runMailbox({ action: "mailboxReadSharedFilm", proof }, context, {
+    post: async (_path, _body, validate) => {
+      const response = { film: { ...result.film, storyboard } };
+      const error = validate("application/json", response);
+      if (error) throw new Error(error);
+      return response;
+    },
+  });
+  const received = await read(storyboard);
+  assert.deepEqual(received.film.storyboard[30], storyboard[30]);
+  assert.deepEqual(received.film.storyboard[1999], storyboard[1999]);
+  await assert.rejects(read([...storyboard, storyboard[0]]), /bridge_unavailable/);
+});
+
+test("oversize moderation requests preserve complete Unicode text through WeChat segmentation", async () => {
+  const { createTextModerator } = require("../cloudfunctions/storyBooks/moderation");
+  const proof = "a".repeat(30) + "." + "b".repeat(64);
+  const storyboard = [
+    { title: "第 1 镜", text: "🌉".repeat(61000) },
+    { title: "第 31 镜", text: "片尾正文" },
+  ];
+  const film = { url: "https://example.test/shared.mp4", storyboard };
+  const request = { action: "mailboxShareFilm", id, withStoryboard: true };
+  const post = async (_path, body, validate) => {
+    const result = body.action === "readSharedFilm" ? { film } : { proof };
+    assert.equal(validate("application/json", result), null);
+    return result;
+  };
+  const checks = [], wechatSegments = [];
+  const storyModerator = createTextModerator({ msgSecCheck: async ({ content }) => {
+    wechatSegments.push(content);
+    return { result: { suggest: "pass" } };
+  } });
+  const moderate = async (text, ...args) => {
+    assert.ok(Buffer.byteLength(text) <= 240000);
+    checks.push(text);
+    return storyModerator(text, ...args);
+  };
+  assert.deepEqual(await runMailbox(request, context, { post, moderate }), { proof });
+  assert.equal(checks.length, 2);
+  assert.ok(wechatSegments.length > 24);
+  assert.ok(wechatSegments.every(text => Array.from(text).length <= 2500));
+  assert.equal(checks.join(""), storyboard.flatMap(({ title, text }) => [title, text]).join("\n"));
+  assert.equal(wechatSegments.join(""), checks.join(""));
+  let checked = 0;
+  await assert.rejects(runMailbox(request, context, { post, moderate: async () => ++checked === 1 }), /CONTENT_REJECTED/);
+  assert.equal(checked, 2);
+});
