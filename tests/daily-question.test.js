@@ -66,3 +66,19 @@ test('an unanswered consequence stays closed even when recategorized and older t
  assert.equal(leaveRepeatedQuestionUnasked('好，我们接着聊信。'+first.text,[],[first.text]),'好，我们接着聊信。');
  assert.equal(leaveRepeatedQuestionUnasked(first.text,[{role:'user',text:first.text}],[]),first.text);
 });
+
+
+test('long saved memories retain the final correction before question selection', async () => {
+ const text='【虚构】小禾把纸船留在岸边。'+'水面映着灯光。'.repeat(180)+'补充：她留下纸船是为了等朋友，并不是害怕下水。';
+ const result=await loadDailySources(database({'memories/family_owner_m1':{familyId:'family_owner',scope:'personal',text}}),identity,{memoryId:'m1'});
+ assert.match(result.sources[0].text,/为了等朋友，并不是害怕下水/);
+ assert.ok(result.sources[0].excerpts.join('').length<=800);
+});
+
+test('question selection can see the full bounded asked history, including skipped older topics', () => {
+ const previous=['纸船为什么留在岸边？',...Array.from({length:30},(_,i)=>`虚构线索${i}后来怎样？`)];
+ const topics=previous.map((_,i)=>({anchor:`虚构线索原文${i}`,focus:'impact',gap:'后来发生的变化'}));
+ const payload=JSON.parse(dailyMessages({title:'虚构纸船',sources:[]},previous,topics)[1].content);
+ assert.deepEqual(payload.recentQuestions,previous);
+ assert.deepEqual(payload.recentTopics,topics);
+});
