@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {loadDailySources, dailyMessages, validateDailyQuestion} = require('../cloudfunctions/chatInterview/dailyQuestion');
+const {loadDailySources, dailyMessages, validateDailyQuestion, leaveRepeatedQuestionUnasked} = require('../cloudfunctions/chatInterview/dailyQuestion');
 function database(records) { return {command:{in:ids=>ids},collection: name => ({doc: id => ({get: async () => ({data: records[name + '/' + id]})}),where:query=>({limit:()=>({get:async()=>({data:query._id.map(id=>records[name+'/'+id] && ({_id:id,...records[name+'/'+id]})).filter(Boolean)})})})})}; }
 const identity = {familyId:'family_owner'};
 test('daily question accepts owned editor block IDs but rejects restricted or malformed sources', async () => {
@@ -55,4 +55,30 @@ test('daily topic history blocks rewording the same anchored question but allows
  const messages=dailyMessages({title:'虚构配色试验',sources},[],prior);
  assert.match(messages[0].content,/选择和自述情绪/);
  assert.deepEqual(JSON.parse(messages[1].content).recentTopics,prior);
+});
+
+test('an unanswered consequence stays closed even when recategorized and older than the recent prompt window', () => {
+ const sources=[{id:'m1',memoryId:'m1',text:'我当时决定等到第二天再打开消息。'}];
+ const first={dimension:'event',text:'这次等待后来对你有什么影响？',sourceId:'m1',anchor:'等到第二天再打开消息',focus:'impact',gap:'延后阅读带来的变化'};
+ const topic=validateDailyQuestion(JSON.stringify(first),sources,[]);
+ const later=Array.from({length:25},(_,index)=>({anchor:`另一个已经问过的线索${index}`,focus:'choice',gap:'别处的决定'}));
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({...first,focus:'feeling',text:'等了一夜之后，你有什么变化？'}),sources,[],[topic,...later]),/REPEATED/);
+ assert.equal(leaveRepeatedQuestionUnasked('好，我们接着聊信。'+first.text,[],[first.text]),'好，我们接着聊信。');
+ assert.equal(leaveRepeatedQuestionUnasked(first.text,[{role:'user',text:first.text}],[]),first.text);
+});
+
+
+test('long saved memories retain the final correction before question selection', async () => {
+ const text='【虚构】小禾把纸船留在岸边。'+'水面映着灯光。'.repeat(180)+'补充：她留下纸船是为了等朋友，并不是害怕下水。';
+ const result=await loadDailySources(database({'memories/family_owner_m1':{familyId:'family_owner',scope:'personal',text}}),identity,{memoryId:'m1'});
+ assert.match(result.sources[0].text,/为了等朋友，并不是害怕下水/);
+ assert.ok(result.sources[0].excerpts.join('').length<=800);
+});
+
+test('question selection can see the full bounded asked history, including skipped older topics', () => {
+ const previous=['纸船为什么留在岸边？',...Array.from({length:30},(_,i)=>`虚构线索${i}后来怎样？`)];
+ const topics=previous.map((_,i)=>({anchor:`虚构线索原文${i}`,focus:'impact',gap:'后来发生的变化'}));
+ const payload=JSON.parse(dailyMessages({title:'虚构纸船',sources:[]},previous,topics)[1].content);
+ assert.deepEqual(payload.recentQuestions,previous);
+ assert.deepEqual(payload.recentTopics,topics);
 });

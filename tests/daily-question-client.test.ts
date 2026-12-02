@@ -42,3 +42,27 @@ test('daily topics survive reopening the cache and stay scoped to their story', 
   assert.deepEqual(history,[]); assert.deepEqual(topics,[]); return first;
  });
 });
+
+test('an interview question is available to daily generation before there is a cached daily card', async () => {
+ const stored = new Map<string,any>();
+ const storage={read:(scope:string)=>stored.get(scope),write:(scope:string,entry:any)=>{stored.set(scope,entry);}};
+ const cache=new DailyQuestionCache(storage);
+ cache.rememberAsked('owner:story','你刚说到那条消息。它后来怎样影响了你？');
+ const reopened=new DailyQuestionCache(storage);
+ const daily=await reopened.get('owner:story','v1','day',false,async history=>{
+  assert.deepEqual(history,['它后来怎样影响了你？']);
+  return question('你愿意从哪一幕开始写？');
+ });
+ assert.deepEqual(reopened.askedQuestions('owner:story'),['它后来怎样影响了你？',daily.text]);
+ assert.deepEqual(reopened.askedQuestions('other:story'),[]);
+});
+
+test('a daily request in flight also respects a question just asked in chat', async () => {
+ const cache = new DailyQuestionCache();
+ let finish!:(result:ReturnType<typeof question>)=>void;
+ const pending=cache.get('owner:story','v1','day',false,()=>new Promise(resolve=>{finish=resolve;}));
+ cache.rememberAsked('owner:story','那次等待后来影响了什么？');
+ finish(question('那次等待后来影响了什么?'));
+ await assert.rejects(pending,/DAILY_QUESTION_REPEATED/);
+ assert.deepEqual(cache.askedQuestions('owner:story'),['那次等待后来影响了什么？']);
+});
