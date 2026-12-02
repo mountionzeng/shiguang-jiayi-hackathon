@@ -6,32 +6,52 @@ import {CLOUD_AI_ENABLED} from '../config/runtime';
 import {hasAiConsent, requestAiConsent, currentConsentVersion} from './aiConsent';
 import {promptComputeBillingFailure} from './computeBillingPrompt';
 import {withComputeRequest} from './computeRequest';
-export interface DailyTopic {anchor:string; focus:'experience'|'choice'|'feeling'|'expression'; gap:string}
+export interface DailyTopic {anchor:string; focus:'experience'|'choice'|'feeling'|'impact'|'expression'; gap:string}
 export interface DailyQuestion {text:string; dimension:InterviewDimension; sourceId:string; anchor:string; generationMode:'cloud-ai'; focus?:DailyTopic['focus']; gap?:string}
-interface Entry {version:string; day:string; question:DailyQuestion; history:string[]; topics?:DailyTopic[]}
+interface Entry {version:string; day:string; question?:DailyQuestion; history:string[]; topics?:DailyTopic[]}
+const HISTORY_LIMIT = 128;
+const questionKey = (value:string) => value.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,'');
 function validTopics(value:unknown):DailyTopic[] {
-  return Array.isArray(value) ? value.filter((item):item is DailyTopic => Boolean(item && typeof item.anchor==='string' && item.anchor.length>=4 && item.anchor.length<=60 && ['experience','choice','feeling','expression'].includes(item.focus) && typeof item.gap==='string' && item.gap.length>=4 && item.gap.length<=80)).slice(-24) : [];
+  return Array.isArray(value) ? value.filter((item):item is DailyTopic => Boolean(item && typeof item.anchor==='string' && item.anchor.length>=4 && item.anchor.length<=60 && ['experience','choice','feeling','impact','expression'].includes(item.focus) && typeof item.gap==='string' && item.gap.length>=4 && item.gap.length<=80)).slice(-HISTORY_LIMIT) : [];
 }
 export class DailyQuestionCache {
   private entries = new Map<string, Entry>();
   private pending = new Map<string, Promise<DailyQuestion>>();
   private latest = new Map<string, string>();
   constructor(private storage?:{read:(scope:string)=>Entry | undefined; write:(scope:string,entry:Entry)=>void}) {}
+  private read(scope:string):Entry | undefined {
+    return this.entries.get(scope) ?? this.storage?.read(scope);
+  }
+  private write(scope:string, entry:Entry) {
+    this.entries.delete(scope);
+    this.entries.set(scope,entry);
+    this.storage?.write(scope,entry);
+    if(this.entries.size>24) this.entries.delete(this.entries.keys().next().value as string);
+  }
+  askedQuestions(scope:string):string[] {
+    return (this.read(scope)?.history ?? []).slice(-HISTORY_LIMIT);
+  }
+  rememberAsked(scope:string, reply:string) {
+    const question = /(?:^|[。.!！?？\n])\s*([^。.!！?？\n]+[?？])\s*$/u.exec(reply)?.[1]?.trim();
+    if (!question || question.length > 100 || /[「」『』“”"]/.test(question)) return;
+    const entry = this.read(scope) ?? {version:'',day:'',history:[]};
+    if (!entry.history.some(previous=>questionKey(previous)===questionKey(question))) {
+      this.write(scope,{...entry, history:[...entry.history, question].slice(-HISTORY_LIMIT)});
+    }
+  }
   async get(scope:string, version:string, day:string, force:boolean, generate:(history:string[],topics:DailyTopic[])=>Promise<DailyQuestion>):Promise<DailyQuestion> {
-    const entry=this.entries.get(scope) || this.storage?.read(scope);
+    const entry=this.read(scope);
     const key=JSON.stringify([scope,version,day]);
     this.latest.set(scope,key);
     const pending=this.pending.get(key);
     if(pending) return pending;
-    if(!force && entry?.version===version && entry.day===day) return entry.question;
-    const request=generate(entry?.history || [],validTopics(entry?.topics)).then(question=>{
+    if(!force && entry?.version===version && entry.day===day && entry.question) return entry.question;
+    const request=generate((entry?.history ?? []).slice(-HISTORY_LIMIT),validTopics(entry?.topics)).then(question=>{
       if (this.latest.get(scope)!==key) return question;
       const history=this.entries.get(scope)?.history || entry?.history || [];
+      if(history.some(previous=>questionKey(previous)===questionKey(question.text))) throw new Error('DAILY_QUESTION_REPEATED');
       const topics=validTopics(this.entries.get(scope)?.topics || entry?.topics);
-      this.entries.delete(scope);
-      this.entries.set(scope,{version,day,question,history:[...history,question.text].slice(-24),topics:[...topics,...validTopics([{anchor:question.anchor,focus:question.focus,gap:question.gap}])].slice(-24)});
-      this.storage?.write(scope,this.entries.get(scope)!);
-      if(this.entries.size>24) this.entries.delete(this.entries.keys().next().value as string);
+      this.write(scope,{version,day,question,history:[...history,question.text].slice(-HISTORY_LIMIT),topics:[...topics,...validTopics([{anchor:question.anchor,focus:question.focus,gap:question.gap}])].slice(-HISTORY_LIMIT)});
       return question;
     }).finally(()=>{this.pending.delete(key)});
     this.pending.set(key,request);
@@ -47,7 +67,8 @@ export const dailyQuestionCache=new DailyQuestionCache({
     try {
       const rows=wx.getStorageSync(CACHE_KEY);
       const row=Array.isArray(rows) ? rows.find(row=>row.scope===scope)?.entry : undefined;
-      return row && typeof row.version==='string' && typeof row.day==='string' && Array.isArray(row.history) && row.history.every((q:unknown)=>typeof q==='string') && row.question?.generationMode==='cloud-ai' && typeof row.question.text==='string' ? row : undefined;
+      return row && typeof row.version==='string' && typeof row.day==='string' && Array.isArray(row.history) && row.history.every((q:unknown)=>typeof q==='string') &&
+        (row.question === undefined || (row.question?.generationMode==='cloud-ai' && typeof row.question.text==='string')) ? row : undefined;
     } catch { return undefined; }
   },
   write(scope,entry) {

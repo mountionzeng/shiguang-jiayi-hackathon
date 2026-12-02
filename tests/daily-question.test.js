@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {loadDailySources, dailyMessages, validateDailyQuestion} = require('../cloudfunctions/chatInterview/dailyQuestion');
+const {loadDailySources, dailyMessages, validateDailyQuestion, leaveRepeatedQuestionUnasked} = require('../cloudfunctions/chatInterview/dailyQuestion');
 function database(records) { return {command:{in:ids=>ids},collection: name => ({doc: id => ({get: async () => ({data: records[name + '/' + id]})}),where:query=>({limit:()=>({get:async()=>({data:query._id.map(id=>records[name+'/'+id] && ({_id:id,...records[name+'/'+id]})).filter(Boolean)})})})})}; }
 const identity = {familyId:'family_owner'};
 test('daily question accepts owned editor block IDs but rejects restricted or malformed sources', async () => {
@@ -55,4 +55,14 @@ test('daily topic history blocks rewording the same anchored question but allows
  const messages=dailyMessages({title:'虚构配色试验',sources},[],prior);
  assert.match(messages[0].content,/选择和自述情绪/);
  assert.deepEqual(JSON.parse(messages[1].content).recentTopics,prior);
+});
+
+test('an unanswered consequence stays closed even when recategorized and older than the recent prompt window', () => {
+ const sources=[{id:'m1',memoryId:'m1',text:'我当时决定等到第二天再打开消息。'}];
+ const first={dimension:'event',text:'这次等待后来对你有什么影响？',sourceId:'m1',anchor:'等到第二天再打开消息',focus:'impact',gap:'延后阅读带来的变化'};
+ const topic=validateDailyQuestion(JSON.stringify(first),sources,[]);
+ const later=Array.from({length:25},(_,index)=>({anchor:`另一个已经问过的线索${index}`,focus:'choice',gap:'别处的决定'}));
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({...first,focus:'feeling',text:'等了一夜之后，你有什么变化？'}),sources,[],[topic,...later]),/REPEATED/);
+ assert.equal(leaveRepeatedQuestionUnasked('好，我们接着聊信。'+first.text,[],[first.text]),'好，我们接着聊信。');
+ assert.equal(leaveRepeatedQuestionUnasked(first.text,[{role:'user',text:first.text}],[]),first.text);
 });

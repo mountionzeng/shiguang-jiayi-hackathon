@@ -14,6 +14,8 @@ import { requestAiConsent } from "./aiConsent";
 import { withComputeRequest } from "./computeRequest";
 import { promptComputeBillingFailure } from "./computeBillingPrompt";
 import { measurePerformance } from "./performanceLog";
+import { currentFamilyId } from './cloudRoomStorage';
+import { dailyQuestionCache } from './dailyQuestion';
 
 interface CloudInterviewResult {
   dimension?: unknown;
@@ -91,6 +93,10 @@ export async function generateInterviewPrompt(
   if (!await requestAiConsent()) return localFallbackPrompt(input, "consent-declined");
 
   try {
+    const familyId = input.storyId && input.mode !== "family" && !input.sourceOnly
+      ? await currentFamilyId().catch(() => undefined)
+      : undefined;
+    const questionScope = familyId && input.storyId ? `${familyId}:${input.storyId}` : undefined;
     const data = {
       answer: input.answer,
       askedDimensions: input.askedDimensions,
@@ -104,6 +110,7 @@ export async function generateInterviewPrompt(
       ...(input.replyIntent ? { replyIntent: input.replyIntent } : {}),
       ...(input.sourceText !== undefined ? { sourceText: input.sourceText } : {}),
       ...(input.sourceOnly === true ? { sourceOnly: true } : {}),
+      ...(questionScope ? { questionHistoryFamilyId: familyId, previousQuestions: dailyQuestionCache.askedQuestions(questionScope) } : {}),
     };
     const response = await withComputeRequest(`interview:${JSON.stringify(data)}`, (computeRequestId) => measurePerformance("ai.interview", () => wx.cloud.callFunction({
       name: "chatInterview",
@@ -111,6 +118,7 @@ export async function generateInterviewPrompt(
     })));
 
     if (isCloudInterviewResult(response.result)) {
+      if (questionScope) dailyQuestionCache.rememberAsked(questionScope, response.result.text);
       return {
         dimension: response.result.dimension,
         text: response.result.text.trim(),
