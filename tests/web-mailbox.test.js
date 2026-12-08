@@ -257,3 +257,31 @@ test("oversize moderation requests preserve complete Unicode text through WeChat
   await assert.rejects(runMailbox(request, context, { post, moderate: async () => ++checked === 1 }), /CONTENT_REJECTED/);
   assert.equal(checked, 2);
 });
+
+test("film update actions forward only validated edits and job receipts", () => {
+  const { shape } = require("../cloudfunctions/drinkingTimeBridge/mailbox");
+  const edits = [{ shotId: "stable-1", field: "sound", value: "雨声" }];
+  assert.deepEqual(
+    mailboxBody({ action: "mailboxStartBookFilmUpdate", storyId: "story-paper", filmCreatedAt: 5,
+      expectedStoryRevision: 2, edits, subject: "forged", userId: 9 }, context),
+    { action: "startBookFilmUpdate", subject: subjectFor(context.APPID, context.OPENID),
+      storyId: "story-paper", filmCreatedAt: 5, expectedStoryRevision: 2, edits });
+  assert.throws(() => mailboxBody({ action: "mailboxStartBookFilmUpdate", storyId: "bad",
+    filmCreatedAt: 5, expectedStoryRevision: 2, edits }, context));
+  assert.throws(() => mailboxBody({ action: "mailboxStartBookFilmUpdate", storyId: "story-paper",
+    filmCreatedAt: 5, expectedStoryRevision: 2, edits: [{ shotId: "stable-1", field: "unknown", value: "x" }] }, context));
+  assert.deepEqual(mailboxBody({ action: "mailboxBookFilmUpdateStatus", storyId: "story-paper", jobId: id }, context),
+    { action: "bookFilmUpdateStatus", subject: subjectFor(context.APPID, context.OPENID),
+      storyId: "story-paper", jobId: id });
+  assert.throws(() => mailboxBody({ action: "mailboxRetryBookFilmUpdate", storyId: "story-paper", jobId: "bad" }, context));
+  const plan = { status: "ready", actions: [], changedShotIds: [], reusedShotIds: [],
+    generatedMedia: [], renderRequired: true, requiresQuote: true };
+  const job = { id, storyId: 1, baseFilmCreatedAt: 5, storyRevision: 3, fingerprint: "a".repeat(64),
+    status: "awaiting_confirmation", attempt: 1, createdAt: 1, updatedAt: 2, plan };
+  assert.equal(shape("startBookFilmUpdate")("application/json",
+    { status: "quote_required", storyRevision: 3, plan, job }), null);
+  assert.equal(shape("bookFilmUpdateStatus")("application/json", { job }), null);
+  assert.equal(shape("bookFilmUpdateStatus")("application/json", { job: null }), null);
+  assert.equal(shape("retryBookFilmUpdate")("application/json", { job }), null);
+  assert.equal(shape("bookFilmUpdateStatus")("application/json", { job: { ...job, plan: null } }), "bridge_unavailable");
+});

@@ -14,6 +14,9 @@ const actions = {
   mailboxAvatar: "avatar",
   mailboxBookFilm: "bookFilm",
   mailboxSaveBookFilmEdits: "saveBookFilmEdits",
+  mailboxStartBookFilmUpdate: "startBookFilmUpdate",
+  mailboxBookFilmUpdateStatus: "bookFilmUpdateStatus",
+  mailboxRetryBookFilmUpdate: "retryBookFilmUpdate",
   mailboxShareBookFilm: "shareBookFilm",
   mailboxShareFilm: "shareMailboxFilm",
   mailboxReadSharedFilm: "readSharedFilm",
@@ -70,25 +73,16 @@ function mailboxBody(event, context) {
       body.exportedAt = event.exportedAt;
     }
   }
-  if (action === "saveBookFilmEdits") {
-    if (!/^story-[a-z0-9-]{1,100}$/.test(event.storyId || "")) throw new Error("invalid_input");
-    if (!Number.isSafeInteger(event.filmCreatedAt) || event.filmCreatedAt < 1 ||
-        !Number.isSafeInteger(event.expectedStoryRevision) || event.expectedStoryRevision < 0)
-      throw new Error("invalid_input");
-    if (!Array.isArray(event.edits) || event.edits.length < 1 || event.edits.length > 200)
-      throw new Error("invalid_input");
-    body.storyId = event.storyId;
-    body.filmCreatedAt = event.filmCreatedAt;
-    body.expectedStoryRevision = event.expectedStoryRevision;
-    body.edits = event.edits.map(edit => {
-      if (!edit || typeof edit !== "object" ||
-          !/^[A-Za-z0-9:_-]{1,96}$/.test(edit.shotId || "") ||
-          !["scriptText", "videoPrompt", "promptDraft", "dialogue", "sound", "subtitle", "order", "durationMs"].includes(edit.field) ||
-          (typeof edit.value !== "string" && !Number.isSafeInteger(edit.value)) ||
-          (typeof edit.value === "string" && edit.value.length > 8000))
-        throw new Error("invalid_input");
-      return { shotId: edit.shotId, field: edit.field, value: edit.value };
-    });
+  if (action === "saveBookFilmEdits" || action === "startBookFilmUpdate") {
+    body.storyId = filmStoryId(event.storyId);
+    body.filmCreatedAt = filmCreatedAt(event.filmCreatedAt);
+    body.expectedStoryRevision = filmRevision(event.expectedStoryRevision);
+    body.edits = filmEdits(event.edits);
+  }
+  if (action === "bookFilmUpdateStatus" || action === "retryBookFilmUpdate") {
+    body.storyId = filmStoryId(event.storyId);
+    if (!uuid(event.jobId)) throw new Error("invalid_input");
+    body.jobId = event.jobId;
   }
   if (action === "avatar") {
     if (typeof event.base64 !== "string" || event.base64.length > 44000 ||
@@ -103,6 +97,30 @@ function mailboxBody(event, context) {
 }
 const filmProof = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{12,220}\.[a-f0-9]{64}$/.test(value);
 const uuid = (v) => typeof v === "string" && /^[a-f0-9-]{36}$/.test(v);
+const filmStoryId = (value) => {
+  if (typeof value !== "string" || !/^story-[a-z0-9-]{1,100}$/.test(value)) throw new Error("invalid_input");
+  return value;
+};
+const filmCreatedAt = (value) => {
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error("invalid_input");
+  return value;
+};
+const filmRevision = (value) => {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("invalid_input");
+  return value;
+};
+const filmEdits = (value) => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 200) throw new Error("invalid_input");
+  return value.map(edit => {
+    if (!edit || typeof edit !== "object" ||
+        !/^[A-Za-z0-9:_-]{1,96}$/.test(edit.shotId || "") ||
+        !["scriptText", "videoPrompt", "promptDraft", "dialogue", "sound", "subtitle", "order", "durationMs"].includes(edit.field) ||
+        (typeof edit.value !== "string" && !Number.isSafeInteger(edit.value)) ||
+        (typeof edit.value === "string" && edit.value.length > 8000))
+      throw new Error("invalid_input");
+    return { shotId: edit.shotId, field: edit.field, value: edit.value };
+  });
+};
 const revision = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const sourceVersion = (value) => value && revision(value.baseline) && revision(value.current);
 const httpsUrl = (v) => {
@@ -190,6 +208,27 @@ function validFilmPlan(value) {
     typeof value.renderRequired === "boolean" && typeof value.requiresQuote === "boolean" &&
     (value.clarification === undefined || typeof value.clarification === "string");
 }
+function validFilmUpdateJob(value) {
+  if (value === null) return true;
+  return value && uuid(value.id) && Number.isSafeInteger(value.storyId) && value.storyId > 0 &&
+    Number.isSafeInteger(value.baseFilmCreatedAt) && value.baseFilmCreatedAt > 0 &&
+    Number.isSafeInteger(value.storyRevision) && value.storyRevision >= 0 &&
+    /^[a-f0-9]{64}$/.test(value.fingerprint || "") &&
+    ["awaiting_confirmation", "queued", "running", "succeeded", "failed", "interrupted"].includes(value.status) &&
+    (value.stage === undefined || ["queued", "preparing", "picture", "media", "file"].includes(value.stage)) &&
+    (value.filmCreatedAt === undefined || (Number.isSafeInteger(value.filmCreatedAt) && value.filmCreatedAt > 0)) &&
+    (value.error === undefined || typeof value.error === "string") &&
+    Number.isSafeInteger(value.attempt) && value.attempt > 0 &&
+    Number.isSafeInteger(value.createdAt) && Number.isSafeInteger(value.updatedAt) &&
+    validFilmPlan(value.plan);
+}
+function validFilmUpdateStart(value) {
+  return value && ["saved", "queued", "quote_required", "empty", "clarify", "conflict", "not_found"].includes(value.status) &&
+    (value.storyRevision === undefined || (Number.isSafeInteger(value.storyRevision) && value.storyRevision >= 0)) &&
+    (value.error === undefined || typeof value.error === "string") &&
+    (value.plan === undefined || validFilmPlan(value.plan)) &&
+    (value.job === undefined || validFilmUpdateJob(value.job));
+}
 function shape(action) {
   return (contentType, data) => {
     if (
@@ -255,6 +294,9 @@ function shape(action) {
           validStoryboard(data.film?.storyboard))) &&
         validFilmVersions(data.versions) && validFilmDraft(data.draft) &&
         validFilmCapabilities(data.capabilities),
+      startBookFilmUpdate: () => validFilmUpdateStart(data),
+      bookFilmUpdateStatus: () => data.job === null || validFilmUpdateJob(data.job),
+      retryBookFilmUpdate: () => data.job === null || validFilmUpdateJob(data.job),
       saveBookFilmEdits: () => ["ok", "empty", "clarify", "conflict", "not_found"].includes(data.status) &&
         (data.storyRevision === undefined || (Number.isSafeInteger(data.storyRevision) && data.storyRevision >= 0)) &&
         (data.error === undefined || typeof data.error === "string") &&
