@@ -738,3 +738,11 @@ canonicalJson(正文)，单行，没有末尾换行：
 - 新 action `mailboxSaveBookFilmEdits` 对应网页 `saveBookFilmEdits`，入参 `{storyId, filmCreatedAt, expectedStoryRevision, edits[{shotId, field, value}]}`，`edits` 最多 200 条，单条文本最多 8,000 字符。`field` 仅允许 `scriptText | videoPrompt | promptDraft | dialogue | sound | subtitle | order | durationMs`。
 - 返回 `{status, storyRevision?, plan?, error?}`；`status` 为 `ok | empty | clarify | conflict | not_found`。`plan` 至少含 `actions[].kind/shotIds`、`changedShotIds`、`reusedShotIds`、`generatedMedia`、`renderRequired`、`requiresQuote`。目标镜头不明确时返回 `clarify` 并保持稿件不变；修订号或成片版本不一致返回 `conflict`，客户端刷新后用新回执重试。
 - 该 action 只允许通过已验证微信主体映射到的原生故事作者调用；接收副本、转发卡和仅有播放权限的好友不可更新。旧卡、旧客户端和 `readSharedFilm` 的字段与授权范围不变。
+
+### 更新任务与进度回执（2026-12-08）
+
+- `mailboxStartBookFilmUpdate` 在 `saveBookFilmEdits` 的入参上加同一批 `edits`。网页先按修订号保存字段，再返回 `{status, storyRevision?, plan?, job?, error?}`；`status` 为 `saved | queued | quote_required | empty | clarify | conflict | not_found`。`saved` 表示只需保存稿件、无需重渲；`queued` 表示已登记导出任务；`quote_required` 表示改动含付费生成，必须先走既有报价确认。
+- `job` 为 `{id, storyId, baseFilmCreatedAt, storyRevision, plan, status, stage?, filmCreatedAt?, error?, attempt, createdAt, updatedAt}`。`status` 为 `awaiting_confirmation | queued | running | succeeded | failed | interrupted`，`stage` 为 `queued | preparing | picture | media | file`。旧客户端不传新 action，行为不变。
+- 任务按「作品 + 基准成片 + 修订号 + 改动指纹」去重；同一次点击重复到达只返回同一 `job.id`，不重复渲染。任务回执与成片文件放在同一持久卷；服务重启后，残留的 `queued/running` 一律读成 `interrupted`，不会显示为仍在运行。
+- `mailboxBookFilmUpdateStatus {storyId, jobId}` 返回 `{job}` 或 `{job:null}`；仅作品作者可读。`mailboxRetryBookFilmUpdate {storyId, jobId}` 只重启 `failed/interrupted` 的同一计划，不重新保存字段、不扩大范围。
+- 成功后新成片由网页登记的导出版本产生，`bookFilm` 的最新版即新版；客户端只有仍停留在基准成片时才自动切换，否则提示从版本入口打开。失败、中断或较旧任务后到，都保留当前播放版本与稿件。

@@ -51,6 +51,28 @@ export type FilmEditResult = {
   plan?: FilmUpdatePlan;
   error?: string;
 };
+export type FilmUpdateJobStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "interrupted";
+export type FilmUpdateJob = {
+  id: string;
+  storyId: number;
+  baseFilmCreatedAt: number;
+  storyRevision: number;
+  plan: FilmUpdatePlan;
+  status: FilmUpdateJobStatus;
+  stage?: string;
+  filmCreatedAt?: number;
+  error?: string;
+  attempt: number;
+  createdAt: number;
+  updatedAt: number;
+};
+export type FilmUpdateStartResult = {
+  status: "saved" | "queued" | "quote_required" | "empty" | "clarify" | "conflict" | "not_found";
+  storyRevision?: number;
+  plan?: FilmUpdatePlan;
+  job?: FilmUpdateJob;
+  error?: string;
+};
 export type BookSourceVersion = { baseline: string; current: string };
 export type MailboxBook = {
   id: string;
@@ -214,33 +236,133 @@ export function readFilmDraft(value: unknown): FilmDraft | null {
   return { storyId, filmCreatedAt, storyRevision, shots };
 }
 
+export function readFilmPlan(value: unknown): FilmUpdatePlan | undefined {
+  if (!value || typeof value !== "object") return;
+  const plan = value as Record<string, unknown>;
+  return {
+    status: plan.status === "empty" || plan.status === "clarify" ? plan.status : "ready",
+    actions: Array.isArray(plan.actions) ? plan.actions.flatMap(action => {
+      if (!action || typeof action !== "object") return [];
+      const entry = action as Record<string, unknown>;
+      return [{ kind: safeText(entry.kind, 40), shotIds: Array.isArray(entry.shotIds) ? entry.shotIds.filter((id): id is string => typeof id === "string") : [] }];
+    }) : [],
+    changedShotIds: Array.isArray(plan.changedShotIds) ? plan.changedShotIds.filter((id): id is string => typeof id === "string") : [],
+    reusedShotIds: Array.isArray(plan.reusedShotIds) ? plan.reusedShotIds.filter((id): id is string => typeof id === "string") : [],
+    generatedMedia: Array.isArray(plan.generatedMedia) ? plan.generatedMedia.filter((id): id is string => typeof id === "string") : [],
+    renderRequired: plan.renderRequired === true,
+    requiresQuote: plan.requiresQuote === true,
+    ...(typeof plan.clarification === "string" ? { clarification: plan.clarification } : {}),
+  };
+}
+
+export function readFilmUpdateJob(value: unknown): FilmUpdateJob | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const id = typeof raw.id === "string" && /^[a-f0-9-]{36}$/.test(raw.id) ? raw.id : "";
+  const status = ["awaiting_confirmation", "queued", "running", "succeeded", "failed", "interrupted"].includes(String(raw.status))
+    ? raw.status as FilmUpdateJobStatus : null;
+  const plan = readFilmPlan(raw.plan);
+  const storyId = safeInt(raw.storyId, 1);
+  const baseFilmCreatedAt = safeInt(raw.baseFilmCreatedAt, 1);
+  const storyRevision = safeInt(raw.storyRevision);
+  const attempt = safeInt(raw.attempt, 1);
+  const createdAt = safeInt(raw.createdAt, 1);
+  const updatedAt = safeInt(raw.updatedAt, 1);
+  if (!id || !status || !plan || storyId === undefined || baseFilmCreatedAt === undefined ||
+      storyRevision === undefined || attempt === undefined || createdAt === undefined || updatedAt === undefined) return null;
+  return {
+    id, storyId, baseFilmCreatedAt, storyRevision, plan, status, attempt, createdAt, updatedAt,
+    ...(typeof raw.stage === "string" ? { stage: safeText(raw.stage, 40) } : {}),
+    ...(safeInt(raw.filmCreatedAt, 1) !== undefined ? { filmCreatedAt: safeInt(raw.filmCreatedAt, 1) } : {}),
+    ...(typeof raw.error === "string" ? { error: safeText(raw.error, 500) } : {}),
+  };
+}
+
+export function readFilmUpdateStart(value: unknown): FilmUpdateStartResult {
+  const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const status = ["saved", "queued", "quote_required", "empty", "clarify", "conflict", "not_found"].includes(String(raw.status))
+    ? raw.status as FilmUpdateStartResult["status"] : "conflict";
+  const job = readFilmUpdateJob(raw.job);
+  if (raw.job !== undefined && !job) return { status: "conflict", error: "任务回执无效，请刷新后重试。" };
+  return {
+    status,
+    ...(safeInt(raw.storyRevision) !== undefined ? { storyRevision: safeInt(raw.storyRevision) } : {}),
+    ...(readFilmPlan(raw.plan) ? { plan: readFilmPlan(raw.plan) } : {}),
+    ...(job ? { job } : {}),
+    ...(typeof raw.error === "string" ? { error: safeText(raw.error, 500) } : {}),
+  };
+}
+
 export function readFilmEditResult(value: unknown): FilmEditResult {
   const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const status = raw.status === "ok" || raw.status === "empty" || raw.status === "clarify" || raw.status === "conflict" || raw.status === "not_found"
     ? raw.status : "conflict";
   const storyRevision = safeInt(raw.storyRevision);
-  const plan = raw.plan && typeof raw.plan === "object" ? raw.plan as Record<string, unknown> : undefined;
+  const plan = readFilmPlan(raw.plan);
   return {
     status,
     ...(storyRevision !== undefined ? { storyRevision } : {}),
     ...(typeof raw.error === "string" ? { error: raw.error } : {}),
-    ...(plan ? {
-      plan: {
-        status: plan.status === "empty" || plan.status === "clarify" ? plan.status : "ready",
-        actions: Array.isArray(plan.actions) ? plan.actions.flatMap(action => {
-          if (!action || typeof action !== "object") return [];
-          const entry = action as Record<string, unknown>;
-          return [{ kind: safeText(entry.kind, 40), shotIds: Array.isArray(entry.shotIds) ? entry.shotIds.filter((id): id is string => typeof id === "string") : [] }];
-        }) : [],
-        changedShotIds: Array.isArray(plan.changedShotIds) ? plan.changedShotIds.filter((id): id is string => typeof id === "string") : [],
-        reusedShotIds: Array.isArray(plan.reusedShotIds) ? plan.reusedShotIds.filter((id): id is string => typeof id === "string") : [],
-        generatedMedia: Array.isArray(plan.generatedMedia) ? plan.generatedMedia.filter((id): id is string => typeof id === "string") : [],
-        renderRequired: plan.renderRequired === true,
-        requiresQuote: plan.requiresQuote === true,
-        ...(typeof plan.clarification === "string" ? { clarification: plan.clarification } : {}),
-      },
-    } : {}),
+    ...(plan ? { plan } : {}),
   };
+}
+
+export function readBookFilmUpdateStatus(value: unknown): FilmUpdateJob | null {
+  const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return readFilmUpdateJob(raw.job);
+}
+
+/**
+ * Start the checked update. The server saves the edits first, then either
+ * returns a saved plan or a durable render receipt; paid work stops at
+ * `quote_required` until the existing quote flow confirms it.
+ */
+export async function startBookFilmUpdate(input: {
+  storyId: string;
+  filmCreatedAt: number;
+  expectedStoryRevision: number;
+  edits: FilmEdit[];
+}): Promise<FilmUpdateStartResult> {
+  const result = await readBridge("startBookFilmUpdate", {
+    storyId: input.storyId,
+    filmCreatedAt: input.filmCreatedAt,
+    expectedStoryRevision: input.expectedStoryRevision,
+    edits: input.edits,
+  });
+  return readFilmUpdateStart(result);
+}
+
+export async function readBookFilmUpdateJob(storyId: string, jobId: string): Promise<FilmUpdateJob | null> {
+  const result = await readBridge("bookFilmUpdateStatus", { storyId, jobId });
+  return readBookFilmUpdateStatus(result);
+}
+
+export async function retryBookFilmUpdate(storyId: string, jobId: string): Promise<FilmUpdateJob | null> {
+  const result = await readBridge("retryBookFilmUpdate", { storyId, jobId });
+  return readBookFilmUpdateStatus(result);
+}
+
+/** One sentence for the checked update entry, before the job receipt exists. */
+export function filmUpdateStartNotice(result: FilmUpdateStartResult): string {
+  if (result.status === "conflict") return result.error || "分镜已在别处更新，请重新读取后再改。";
+  if (result.status === "clarify") return result.plan?.clarification || "这次修改还需要确认。";
+  if (result.status === "not_found") return "这本书暂时无法读取。";
+  if (result.status === "empty") return "没有需要保存的改动。";
+  if (result.status === "saved") return "已保存；这版成片不需要重新生成。";
+  if (result.status === "quote_required") return "已保存；需要确认费用后才会生成新版。";
+  return "已保存，正在更新成片…";
+}
+
+export function filmUpdateStageLabel(job: FilmUpdateJob): string {
+  if (job.status === "awaiting_confirmation") return "等待确认费用";
+  if (job.status === "succeeded") return "新版已生成";
+  if (job.status === "failed" || job.status === "interrupted") return "这次更新没有完成";
+  if (job.status === "queued" || job.stage === "queued") return "排队中";
+  if (job.stage === "preparing") return "正在准备素材";
+  if (job.stage === "picture") return "正在合成画面";
+  if (job.stage === "media") return "正在处理字幕与声音";
+  if (job.stage === "file") return "正在封装成片";
+  return "正在更新";
 }
 
 async function readBridge(action: string, input: Record<string, unknown>) {

@@ -311,6 +311,7 @@ page { height: 100%; overflow: hidden; }
 .film-edit-form { margin-top:16rpx; }
 .film-field { display:block; margin-top:14rpx; }
 .film-field-name { color:var(--ink-soft); font-size:25rpx; }
+.film-update-state { display:flex; align-items:center; flex-wrap:wrap; gap:12rpx; margin-top:14rpx; }
 .film-textarea { box-sizing:border-box; width:100%; min-height:92rpx; margin-top:8rpx; padding:14rpx; border:1rpx solid var(--line); border-radius:12rpx; background:var(--paper); color:var(--ink); font-size:28rpx; line-height:1.5; }
 .film-mailbox-stage {
   position: relative;

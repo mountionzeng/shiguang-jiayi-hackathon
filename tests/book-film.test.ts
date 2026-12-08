@@ -125,3 +125,43 @@ test("asks the bridge for one named version when a version is selected", async (
   assert.deepEqual(calls, [{ name: "drinkingTimeBridge", data: { action: "mailboxBookFilm", storyId: "story-demo", exportedAt: 125 } }]);
   assert.equal(state.film?.exportedAt, 125);
 });
+
+test("starts a checked update, parses its durable receipt and retries the same job", async () => {
+  const calls: unknown[] = [];
+  const plan = { status: "ready" as const, actions: [{ kind: "audio", shotIds: ["stable-1"] }],
+    changedShotIds: ["stable-1"], reusedShotIds: [], generatedMedia: [], renderRequired: true, requiresQuote: false };
+  const job = { id: "12345678-1234-4234-8234-123456789abc", storyId: 1, baseFilmCreatedAt: 200,
+    storyRevision: 5, plan, status: "queued", stage: "queued", attempt: 1, createdAt: 1, updatedAt: 2 };
+  Object.assign(globalThis, { wx: { cloud: { callFunction: async (call: unknown) => {
+    calls.push(call);
+    const data = (call as { data: Record<string, unknown> }).data;
+    if (data.action === "startBookFilmUpdate") return { result: { status: "queued", storyRevision: 5, plan, job } };
+    if (data.action === "bookFilmUpdateStatus") return { result: { job: { ...job, status: "succeeded", filmCreatedAt: 300, stage: undefined } } };
+    if (data.action === "retryBookFilmUpdate") return { result: { job: { ...job, status: "queued", attempt: 2 } } };
+    throw new Error("unexpected action");
+  } } } });
+  const { startBookFilmUpdate, readBookFilmUpdateJob, retryBookFilmUpdate, filmUpdateStartNotice, filmUpdateStageLabel } =
+    await import("../miniprogram/services/bookFilm");
+  const started = await startBookFilmUpdate({ storyId: "story-demo", filmCreatedAt: 200, expectedStoryRevision: 4,
+    edits: [{ shotId: "stable-1", field: "sound", value: "雨声" }] });
+  assert.equal(started.status, "queued");
+  assert.equal(started.job?.status, "queued");
+  assert.equal(filmUpdateStageLabel(started.job!), "排队中");
+  assert.deepEqual(calls[0], { name: "drinkingTimeBridge", data: { action: "startBookFilmUpdate", storyId: "story-demo",
+    filmCreatedAt: 200, expectedStoryRevision: 4, edits: [{ shotId: "stable-1", field: "sound", value: "雨声" }] } });
+  const polled = await readBookFilmUpdateJob("story-demo", job.id);
+  assert.equal(polled?.status, "succeeded");
+  assert.equal(polled?.filmCreatedAt, 300);
+  const retried = await retryBookFilmUpdate("story-demo", job.id);
+  assert.equal(retried?.attempt, 2);
+  assert.match(filmUpdateStartNotice({ status: "saved" }), /不需要重新生成/);
+  assert.match(filmUpdateStartNotice({ status: "quote_required", plan: { ...plan, requiresQuote: true } }), /确认费用/);
+  assert.match(filmUpdateStartNotice({ status: "queued", job: started.job }), /正在更新/);
+});
+
+test("rejects a malformed job receipt instead of polling it forever", async () => {
+  const { readFilmUpdateJob } = await import("../miniprogram/services/bookFilm");
+  assert.equal(readFilmUpdateJob({ id: "not-a-uuid", status: "running" }), null);
+  assert.equal(readFilmUpdateJob({ id: "12345678-1234-4234-8234-123456789abc", status: "running",
+    storyId: 1, baseFilmCreatedAt: 200, storyRevision: 4, attempt: 1, createdAt: 1, updatedAt: 2 }), null);
+});

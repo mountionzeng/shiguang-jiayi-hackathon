@@ -95,8 +95,10 @@ test("the film page exposes version switching and one-shot editing controls", ()
   assert.match(book, /bindtap="selectFilmShot"/);
   for (const field of ["scriptText", "dialogue", "videoPrompt", "promptDraft", "sound"])
     assert.match(book, new RegExp(`data-field="${field}"`));
-  assert.match(book, /bindtap="saveFilmEdits"/);
-  assert.match(book, /disabled="\{\{editBusy \|\| !editDirty\}\}"/);
+  assert.match(book, /bindtap="updateFilm"/);
+  assert.match(book, /disabled="\{\{editBusy \|\| !editDirty \|\| updateRunning\}\}"/);
+  assert.match(book, /bindtap="retryFilmUpdate"/);
+  assert.match(book, /updateStage/);
   assert.match(book, /versions: bookFilmVersions/);
   assert.match(book, /draft: bookFilmDraft/);
   assert.match(styles, /\.film-textarea\s*\{/);

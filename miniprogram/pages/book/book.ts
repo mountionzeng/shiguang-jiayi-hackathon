@@ -1,4 +1,4 @@
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, saveBookFilmEdits, sharedBookCoverUrl, type BookFilm, type BookFilmState, type FilmDraft, type FilmShot, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage } from "../../services/articleConversation";
@@ -111,6 +111,7 @@ Page({
     bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false,
     filmEditShotId: "", filmEditValues: {} as Record<string, string>,
     filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
+    filmUpdateJob: null as FilmUpdateJob | null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
     retainedDrafts: [] as ChapterDraft[],
     articleSessionId: "",
     articleChatPhotos: [] as Array<{id:string;path:string}>,
@@ -503,6 +504,7 @@ Page({
   },
 
   mailboxBookId: "", mailboxBookToken: "", bookFilmEpoch: 0, mailboxBookEpoch: 0, mailboxBookHidden: false, mailboxReceiveAttempted: false,
+  filmPollTimer: 0 as unknown as ReturnType<typeof setTimeout>,
   filmTouch: null as { x: number; y: number } | null,
   async loadMailboxBook() {
     const epoch = ++this.mailboxBookEpoch;
@@ -580,7 +582,9 @@ Page({
     const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
     this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, bookFilmShareBusy: false, bookFilmShareNotice: "", filmSaveSource: "",
       bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
+      filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
       ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
+    this.clearFilmPoll();
     try {
       if (this.data.forwardedFilm) {
         const film = await readForwardedBookFilm(this.data.bookFilmShareProof);
@@ -603,7 +607,7 @@ Page({
       if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmLoading: false });
     }
   },
-  async reloadBookFilm(exportedAt: number) {
+  async reloadBookFilm(exportedAt?: number) {
     if (this.data.filmEditDirty) {
       this.setData({ filmEditNotice: "先保存当前修改，再切换到其他版本。" });
       return;
@@ -659,13 +663,14 @@ Page({
     const dirty = FILM_EDIT_FIELDS.some(item => (values[item.key] ?? "") !== (typeof original[item.key] === "string" ? original[item.key] : ""));
     this.setData({ filmEditValues: values, filmEditDirty: dirty, filmEditNotice: "" });
   },
-  async saveFilmEdits() {
+  async updateFilm() {
     const draft = this.data.bookFilmDraft, film = this.data.bookFilm;
-    if (!draft || !film?.exportedAt || !this.data.filmEditShotId || !this.data.filmEditDirty || this.data.filmEditBusy) return;
+    if (!draft || !film?.exportedAt || !this.data.filmEditShotId || !this.data.filmEditDirty ||
+        this.data.filmEditBusy || this.data.filmUpdateRunning) return;
     const shot = draft.shots.find(item => item.shotId === this.data.filmEditShotId);
     if (!shot) return;
     const original = shot as unknown as Record<string, unknown>;
-    const edits = FILM_EDIT_FIELDS.flatMap(item => {
+    const edits: FilmEdit[] = FILM_EDIT_FIELDS.flatMap(item => {
       const value = this.data.filmEditValues[item.key] ?? "";
       return value !== (typeof original[item.key] === "string" ? original[item.key] : "")
         ? [{ shotId: shot.shotId, field: item.key, value }] : [];
@@ -676,26 +681,96 @@ Page({
     }
     this.setData({ filmEditBusy: true, filmEditNotice: "" });
     try {
-      const result = await saveBookFilmEdits({
+      const result = await startBookFilmUpdate({
         storyId: this.data.storyId, filmCreatedAt: film.exportedAt,
         expectedStoryRevision: draft.storyRevision, edits,
       });
       if (this.unloaded) return;
-      const notice = filmUpdateNotice(result);
-      if (result.status === "ok" || result.status === "empty") {
-        const values = this.data.filmEditValues;
-        const shots = draft.shots.map(item => item.shotId === shot.shotId
-          ? { ...item, ...Object.fromEntries(FILM_EDIT_FIELDS.map(field => [field.key, values[field.key] ?? ""])) }
-          : item);
+      const notice = filmUpdateStartNotice(result);
+      if (result.status === "saved" || result.status === "queued" || result.status === "quote_required" || result.status === "empty") {
+        this.mergeSavedFilmEdits(result.storyRevision);
+      }
+      this.setData({ filmEditNotice: notice, filmUpdateNotice: "" });
+      const job = result.job;
+      if (job) {
         this.setData({
-          bookFilmDraft: { ...draft, storyRevision: result.storyRevision ?? draft.storyRevision, shots },
-          filmEditDirty: false, filmEditNotice: notice,
+          filmUpdateJob: job, filmUpdateStage: filmUpdateStageLabel(job),
+          filmUpdateRunning: job.status === "queued" || job.status === "running",
         });
-      } else {
-        this.setData({ filmEditNotice: notice });
+        if (job.status === "queued" || job.status === "running") this.scheduleFilmPoll(job.id);
       }
     } catch {
-      if (!this.unloaded) this.setData({ filmEditNotice: "暂时无法保存修改，请重试。" });
+      if (!this.unloaded) this.setData({ filmEditNotice: "暂时无法更新，请重试。" });
+    } finally {
+      if (!this.unloaded) this.setData({ filmEditBusy: false });
+    }
+  },
+  mergeSavedFilmEdits(storyRevision?: number) {
+    const draft = this.data.bookFilmDraft, shotId = this.data.filmEditShotId;
+    if (!draft || !shotId) return;
+    const values = this.data.filmEditValues;
+    const shots = draft.shots.map(item => item.shotId === shotId
+      ? { ...item, ...Object.fromEntries(FILM_EDIT_FIELDS.map(field => [field.key, values[field.key] ?? ""])) }
+      : item);
+    this.setData({
+      bookFilmDraft: { ...draft, storyRevision: storyRevision ?? draft.storyRevision, shots },
+      filmEditDirty: false,
+    });
+  },
+  clearFilmPoll() {
+    if (this.filmPollTimer) {
+      clearTimeout(this.filmPollTimer);
+      this.filmPollTimer = 0 as unknown as ReturnType<typeof setTimeout>;
+    }
+  },
+  scheduleFilmPoll(jobId: string) {
+    this.clearFilmPoll();
+    this.filmPollTimer = setTimeout(() => { void this.pollFilmUpdate(jobId); }, 2000) as unknown as ReturnType<typeof setTimeout>;
+  },
+  async pollFilmUpdate(jobId: string) {
+    if (this.unloaded || !this.data.bookFilmOpen) return;
+    try {
+      const job = await readBookFilmUpdateJob(this.data.storyId, jobId);
+      if (this.unloaded || !job || job.id !== jobId) return;
+      this.setData({ filmUpdateJob: job, filmUpdateStage: filmUpdateStageLabel(job) });
+      if (job.status === "succeeded") {
+        const viewingBase = this.data.bookFilm?.exportedAt === job.baseFilmCreatedAt;
+        this.setData({ filmUpdateRunning: false });
+        if (viewingBase) {
+          await this.reloadBookFilm();
+          if (!this.unloaded) this.setData({ filmEditNotice: "新版已生成，正在播放新版；原片仍可从版本里回看。" });
+        } else {
+          this.setData({ filmEditNotice: "新版已生成，可在版本里打开。" });
+        }
+        return;
+      }
+      if (job.status === "failed" || job.status === "interrupted") {
+        this.setData({ filmUpdateRunning: false, filmEditNotice: job.error || "这次更新没有完成，可重试。" });
+        return;
+      }
+      this.scheduleFilmPoll(jobId);
+    } catch {
+      this.scheduleFilmPoll(jobId);
+    }
+  },
+  async retryFilmUpdate() {
+    const job = this.data.filmUpdateJob;
+    if (!job || this.data.filmEditBusy) return;
+    this.setData({ filmEditBusy: true, filmEditNotice: "" });
+    try {
+      const next = await retryBookFilmUpdate(this.data.storyId, job.id);
+      if (this.unloaded) return;
+      if (!next) {
+        this.setData({ filmEditNotice: "任务已失效，请重新选择镜头后再更新。" });
+        return;
+      }
+      this.setData({
+        filmUpdateJob: next, filmUpdateStage: filmUpdateStageLabel(next),
+        filmUpdateRunning: next.status === "queued" || next.status === "running",
+      });
+      if (next.status === "queued" || next.status === "running") this.scheduleFilmPoll(next.id);
+    } catch {
+      if (!this.unloaded) this.setData({ filmEditNotice: "暂时无法重试，请稍后再试。" });
     } finally {
       if (!this.unloaded) this.setData({ filmEditBusy: false });
     }
@@ -725,7 +800,9 @@ Page({
   closeBookFilm() {
     ++this.bookFilmEpoch;
     this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "",
-      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "" });
+      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
+      filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "" });
+    this.clearFilmPoll();
   },
   onBookFilmTime(event: { detail: { currentTime: number } }) {
     if (!this.data.bookFilmOpen || !this.data.bookFilm) return;
@@ -877,6 +954,7 @@ Page({
     });
   },
   onHide() {
+    this.clearFilmPoll();
     if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
     if (this.data.mailboxBookMode) {
       this.mailboxBookHidden = Boolean(this.mailboxBookId);
@@ -900,6 +978,7 @@ Page({
     }
   },
   onUnload() {
+    this.clearFilmPoll();
     ++this.bookFilmEpoch;
     ++this.mailboxBookEpoch;
     if (this.data.mailboxBookMode) { this.unloaded = true; return; }
@@ -918,6 +997,8 @@ Page({
     this.editorContext = undefined;
   },
   onShow() {
+    if (this.data.bookFilmOpen && this.data.filmUpdateRunning && this.data.filmUpdateJob)
+      this.scheduleFilmPoll(this.data.filmUpdateJob.id);
     if (this.data.mailboxBookMode) {
       if (this.mailboxBookHidden) {
         this.mailboxBookHidden = false;

@@ -60,10 +60,15 @@ module.exports = {status: status};
               <textarea class="film-textarea" value="{{editValues.sound}}" data-field="sound"
                 bindinput="onFilmFieldInput" maxlength="8000" auto-height show-confirm-bar="{{false}}" />
             </label>
-            <button class="film-button" bindtap="saveFilmEdits" loading="{{editBusy}}"
-              disabled="{{editBusy || !editDirty}}">保存修改</button>
-            <text wx:if="{{editNotice}}" class="film-gesture" aria-live="polite">{{editNotice}}</text>
+            <button class="film-button" bindtap="updateFilm" loading="{{editBusy}}"
+              disabled="{{editBusy || !editDirty || updateRunning}}">更新</button>
           </view>
+          <view wx:if="{{updateRunning || updateJob}}" class="film-update-state">
+            <text class="film-gesture" aria-live="polite">{{updateStage}}</text>
+            <button wx:if="{{updateJob && (updateJob.status === 'failed' || updateJob.status === 'interrupted')}}"
+              class="film-button" bindtap="retryFilmUpdate" loading="{{editBusy}}" disabled="{{editBusy}}">重试更新</button>
+          </view>
+          <text wx:if="{{editNotice}}" class="film-gesture" aria-live="polite">{{editNotice}}</text>
         </view>
         <view wx:elif="{{draft && !forwarded}}" class="film-shot">
           <view class="film-shot-name">分镜</view>
@@ -102,7 +107,7 @@ module.exports = {status: status};
     <button class="book-nav-back" bindtap="mailboxBookBack" aria-label="返回">‹</button>
     <view class="book-nav-title">{{bookFilmOpen ? '成片' : mailboxBook.title || '书籍目录'}}</view>
   </view>
-  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, canSave: forwardedFilm && filmSaveSource, forwarded: forwardedFilm, savingCopy: shelfSaving, saveError: shelfError, shared: !directVideo, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice}}" />
+  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, canSave: forwardedFilm && filmSaveSource, forwarded: forwardedFilm, savingCopy: shelfSaving, saveError: shelfError, shared: !directVideo, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice, updateJob: filmUpdateJob, updateStage: filmUpdateStage, updateRunning: filmUpdateRunning}}" />
   <scroll-view wx:else class="reading-panel contents-view" scroll-y scroll-into-view="{{mailboxScrollTarget}}">
     <view class="panel-content contents-content">
       <view wx:if="{{mailboxBookError}}" class="film-message">{{mailboxBookError}}<button class="film-button" bindtap="loadMailboxBook">重试</button></view>
@@ -143,7 +148,7 @@ module.exports = {status: status};
       <button bindtap="showMore" aria-label="更多操作">操作</button>
     </block>
   </view>
-  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice}}" />
+  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice, updateJob: filmUpdateJob, updateStage: filmUpdateStage, updateRunning: filmUpdateRunning}}" />
   <scroll-view wx:if="{{openingChapter}}" class="reading-panel" scroll-y>
     <view class="panel-content">
       <view class="contents-section serif">{{openingChapter.title || '还没起名字'}}</view>
