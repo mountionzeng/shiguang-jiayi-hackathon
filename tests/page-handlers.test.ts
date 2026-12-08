@@ -4867,7 +4867,7 @@ test("an editable film updates one shot, shows progress, then plays the new vers
 
   await callPage(page, "pollFilmUpdate", (page.data.filmUpdateJob as { id: string }).id);
   assert.equal(page.data.filmUpdateRunning, false);
-  assert.equal((page.data.bookFilm as { exportedAt: number }).exportedAt, 300);
+  assert.equal((page.data.bookFilm as unknown as { exportedAt: number }).exportedAt, 300);
   assert.match(String(page.data.filmEditNotice), /新版/);
 
   await callPage(page, "selectBookFilmVersion", { currentTarget: { dataset: { exportedAt: 100 } } });
@@ -4878,6 +4878,59 @@ test("an editable film updates one shot, shows progress, then plays the new vers
   await callPage(page, "selectBookFilmVersion", { currentTarget: { dataset: { exportedAt: 300 } } });
   assert.equal(calls.length, beforeBlocked);
   assert.match(String(page.data.filmEditNotice), /先保存/);
+  callPage(page, "clearFilmPoll");
+});
+
+test("a storyboard-only story generates its first film from the page", async () => {
+  installWxMock(createInitialRoomState());
+  const calls: Array<Record<string, unknown>> = [];
+  let generated = false;
+  const shots = [
+    { shotId: "stable-1", shotNo: 1, title: "一", scriptText: "说明一", videoPrompt: "运镜一",
+      promptDraft: "画面一", dialogue: "台词一", sound: "声音一" },
+    { shotId: "stable-2", shotNo: 2, title: "二", scriptText: "说明二", videoPrompt: "运镜二",
+      promptDraft: "画面二", dialogue: "台词二", sound: "声音二" },
+  ];
+  const plan = { status: "ready", actions: [{ kind: "timeline", shotIds: ["stable-1", "stable-2"] }],
+    changedShotIds: ["stable-1", "stable-2"], reusedShotIds: [], generatedMedia: [],
+    renderRequired: true, requiresQuote: false };
+  const job = { id: "12345678-1234-4234-8234-123456789abc", storyId: 1, baseFilmCreatedAt: 0,
+    storyRevision: 2, plan, status: "queued", stage: "queued", attempt: 1, createdAt: 1, updatedAt: 2 };
+  const state = () => generated
+    ? { film: { url: "https://example.test/new.mp4", exportedAt: 300, shotRanges: [
+        { shotNo: 1, shotId: "stable-1", startMs: 0, endMs: 1000 },
+        { shotNo: 2, shotId: "stable-2", startMs: 1000, endMs: 2000 }] },
+      versions: [{ createdAt: 300, durationSec: 2, shotCount: 2, editable: true }],
+      draft: { storyId: 1, filmCreatedAt: 300, storyRevision: 2, shots },
+      capabilities: { canPlay: true, canEdit: true, canGenerate: true, canShare: true } }
+    : { film: null, versions: [],
+      draft: { storyId: 1, filmCreatedAt: 0, storyRevision: 2, shots },
+      capabilities: { canPlay: false, canEdit: false, canGenerate: true, canShare: false } };
+  (globalThis as any).wx.cloud = { callFunction: async ({ data }: any) => {
+    calls.push(data);
+    if (data.action === "mailboxBookFilm") return { result: state() };
+    if (data.action === "startBookFilmExport") {
+      return { result: { status: "queued", storyRevision: 2, plan, job } };
+    }
+    if (data.action === "bookFilmUpdateStatus") {
+      generated = true;
+      return { result: { job: { ...job, status: "succeeded", stage: undefined, filmCreatedAt: 300, updatedAt: 3 } } };
+    }
+    throw new Error("unexpected bridge action");
+  } };
+  const page = instantiate(await pageDefinition("book"));
+  page.data.storyId = "story-demo";
+  await callPage(page, "openBookFilm");
+  assert.equal(page.data.bookFilm, null);
+  assert.equal(page.data.bookFilmCanGenerate, true);
+  assert.equal((page.data.bookFilmDraft as { filmCreatedAt: number }).filmCreatedAt, 0);
+  await callPage(page, "generateBookFilm");
+  assert.deepEqual(calls.find(call => call.action === "startBookFilmExport"),
+    { action: "startBookFilmExport", storyId: "story-demo", expectedStoryRevision: 2 });
+  assert.equal(page.data.filmUpdateRunning, true);
+  await callPage(page, "pollFilmUpdate", job.id);
+  assert.equal((page.data.bookFilm as unknown as { exportedAt: number }).exportedAt, 300);
+  assert.equal(page.data.filmUpdateRunning, false);
   callPage(page, "clearFilmPoll");
 });
 

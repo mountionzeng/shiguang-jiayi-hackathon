@@ -208,7 +208,7 @@ export function readFilmDraft(value: unknown): FilmDraft | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const storyId = safeInt(raw.storyId);
-  const filmCreatedAt = safeInt(raw.filmCreatedAt, 1);
+  const filmCreatedAt = safeInt(raw.filmCreatedAt, 0);
   const storyRevision = safeInt(raw.storyRevision);
   if (storyId === undefined || filmCreatedAt === undefined || storyRevision === undefined ||
       !Array.isArray(raw.shots) || raw.shots.length > 2000) return null;
@@ -263,7 +263,7 @@ export function readFilmUpdateJob(value: unknown): FilmUpdateJob | null {
     ? raw.status as FilmUpdateJobStatus : null;
   const plan = readFilmPlan(raw.plan);
   const storyId = safeInt(raw.storyId, 1);
-  const baseFilmCreatedAt = safeInt(raw.baseFilmCreatedAt, 1);
+  const baseFilmCreatedAt = safeInt(raw.baseFilmCreatedAt, 0);
   const storyRevision = safeInt(raw.storyRevision);
   const attempt = safeInt(raw.attempt, 1);
   const createdAt = safeInt(raw.createdAt, 1);
@@ -329,6 +329,11 @@ export async function startBookFilmUpdate(input: {
     expectedStoryRevision: input.expectedStoryRevision,
     edits: input.edits,
   });
+  return readFilmUpdateStart(result);
+}
+
+export async function startBookFilmExport(storyId: string, expectedStoryRevision: number): Promise<FilmUpdateStartResult> {
+  const result = await readBridge("startBookFilmExport", { storyId, expectedStoryRevision });
   return readFilmUpdateStart(result);
 }
 

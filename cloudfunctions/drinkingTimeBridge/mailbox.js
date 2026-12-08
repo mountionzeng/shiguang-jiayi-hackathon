@@ -15,6 +15,7 @@ const actions = {
   mailboxBookFilm: "bookFilm",
   mailboxSaveBookFilmEdits: "saveBookFilmEdits",
   mailboxStartBookFilmUpdate: "startBookFilmUpdate",
+  mailboxStartBookFilmExport: "startBookFilmExport",
   mailboxBookFilmUpdateStatus: "bookFilmUpdateStatus",
   mailboxRetryBookFilmUpdate: "retryBookFilmUpdate",
   mailboxShareBookFilm: "shareBookFilm",
@@ -78,6 +79,10 @@ function mailboxBody(event, context) {
     body.filmCreatedAt = filmCreatedAt(event.filmCreatedAt);
     body.expectedStoryRevision = filmRevision(event.expectedStoryRevision);
     body.edits = filmEdits(event.edits);
+  }
+  if (action === "startBookFilmExport") {
+    body.storyId = filmStoryId(event.storyId);
+    body.expectedStoryRevision = filmRevision(event.expectedStoryRevision);
   }
   if (action === "bookFilmUpdateStatus" || action === "retryBookFilmUpdate") {
     body.storyId = filmStoryId(event.storyId);
@@ -187,7 +192,7 @@ const draftShotFields = ["title", "scriptText", "videoPrompt", "promptDraft", "d
 function validFilmDraft(value) {
   if (value === undefined || value === null) return true;
   return value && Number.isSafeInteger(value.storyId) && value.storyId > 0 &&
-    Number.isSafeInteger(value.filmCreatedAt) && value.filmCreatedAt > 0 &&
+    Number.isSafeInteger(value.filmCreatedAt) && value.filmCreatedAt >= 0 &&
     Number.isSafeInteger(value.storyRevision) && value.storyRevision >= 0 &&
     Array.isArray(value.shots) && value.shots.length <= 2000 &&
     value.shots.every(shot => shot && /^[A-Za-z0-9:_-]{1,96}$/.test(shot.shotId || "") &&
@@ -211,7 +216,7 @@ function validFilmPlan(value) {
 function validFilmUpdateJob(value) {
   if (value === null) return true;
   return value && uuid(value.id) && Number.isSafeInteger(value.storyId) && value.storyId > 0 &&
-    Number.isSafeInteger(value.baseFilmCreatedAt) && value.baseFilmCreatedAt > 0 &&
+    Number.isSafeInteger(value.baseFilmCreatedAt) && value.baseFilmCreatedAt >= 0 &&
     Number.isSafeInteger(value.storyRevision) && value.storyRevision >= 0 &&
     /^[a-f0-9]{64}$/.test(value.fingerprint || "") &&
     ["awaiting_confirmation", "queued", "running", "succeeded", "failed", "interrupted"].includes(value.status) &&
@@ -295,6 +300,7 @@ function shape(action) {
         validFilmVersions(data.versions) && validFilmDraft(data.draft) &&
         validFilmCapabilities(data.capabilities),
       startBookFilmUpdate: () => validFilmUpdateStart(data),
+      startBookFilmExport: () => validFilmUpdateStart(data),
       bookFilmUpdateStatus: () => data.job === null || validFilmUpdateJob(data.job),
       retryBookFilmUpdate: () => data.job === null || validFilmUpdateJob(data.job),
       saveBookFilmEdits: () => ["ok", "empty", "clarify", "conflict", "not_found"].includes(data.status) &&

@@ -98,6 +98,8 @@ test("the film page exposes version switching and one-shot editing controls", ()
   assert.match(book, /bindtap="updateFilm"/);
   assert.match(book, /disabled="\{\{editBusy \|\| !editDirty \|\| updateRunning\}\}"/);
   assert.match(book, /bindtap="retryFilmUpdate"/);
+  assert.match(book, /bindtap="generateBookFilm"/);
+  assert.match(book, /canGenerate: bookFilmCanGenerate/);
   assert.match(book, /updateStage/);
   assert.match(book, /versions: bookFilmVersions/);
   assert.match(book, /draft: bookFilmDraft/);

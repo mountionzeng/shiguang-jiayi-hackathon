@@ -1,4 +1,4 @@
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage } from "../../services/articleConversation";
@@ -108,7 +108,7 @@ Page({
     filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false,
     bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
     bookFilmVersions: [] as Array<{ createdAt: number; label: string; latest: boolean; current: boolean }>,
-    bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false,
+    bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false, bookFilmCanGenerate: false,
     filmEditShotId: "", filmEditValues: {} as Record<string, string>,
     filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
     filmUpdateJob: null as FilmUpdateJob | null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
@@ -574,6 +574,7 @@ Page({
       bookFilm: film, bookFilmShot: filmShotAt(film?.shotRanges ?? [], 0),
       bookFilmVersions: versions, bookFilmDraft: state?.draft ?? null,
       bookFilmCanEdit: Boolean(state?.capabilities.canEdit && state.draft),
+      bookFilmCanGenerate: Boolean(state?.capabilities.canGenerate && state.draft),
       filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
     });
   },
@@ -581,7 +582,7 @@ Page({
     if (this.data.editing || this.data.saving || this.data.generating || this.data.bookFilmLoading) return;
     const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
     this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, bookFilmShareBusy: false, bookFilmShareNotice: "", filmSaveSource: "",
-      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
+      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
       ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
     this.clearFilmPoll();
@@ -734,7 +735,7 @@ Page({
       if (this.unloaded || !job || job.id !== jobId) return;
       this.setData({ filmUpdateJob: job, filmUpdateStage: filmUpdateStageLabel(job) });
       if (job.status === "succeeded") {
-        const viewingBase = this.data.bookFilm?.exportedAt === job.baseFilmCreatedAt;
+        const viewingBase = !this.data.bookFilm || this.data.bookFilm.exportedAt === job.baseFilmCreatedAt;
         this.setData({ filmUpdateRunning: false });
         if (viewingBase) {
           await this.reloadBookFilm();
@@ -751,6 +752,29 @@ Page({
       this.scheduleFilmPoll(jobId);
     } catch {
       this.scheduleFilmPoll(jobId);
+    }
+  },
+  async generateBookFilm() {
+    const draft = this.data.bookFilmDraft;
+    if (!draft || !this.data.bookFilmCanGenerate || this.data.filmUpdateRunning || this.data.filmEditBusy) return;
+    this.setData({ filmEditBusy: true, filmEditNotice: "" });
+    try {
+      const result = await startBookFilmExport(this.data.storyId, draft.storyRevision);
+      if (this.unloaded) return;
+      const notice = result.status === "conflict" || result.status === "empty"
+        ? (result.error || filmUpdateStartNotice(result)) : filmUpdateStartNotice(result);
+      this.setData({ filmEditNotice: notice, filmUpdateNotice: "" });
+      if (result.job) {
+        this.setData({
+          filmUpdateJob: result.job, filmUpdateStage: filmUpdateStageLabel(result.job),
+          filmUpdateRunning: result.job.status === "queued" || result.job.status === "running",
+        });
+        if (result.job.status === "queued" || result.job.status === "running") this.scheduleFilmPoll(result.job.id);
+      }
+    } catch {
+      if (!this.unloaded) this.setData({ filmEditNotice: "暂时无法生成成片，请重试。" });
+    } finally {
+      if (!this.unloaded) this.setData({ filmEditBusy: false });
     }
   },
   async retryFilmUpdate() {
@@ -800,7 +824,7 @@ Page({
   closeBookFilm() {
     ++this.bookFilmEpoch;
     this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "",
-      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
+      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "" });
     this.clearFilmPoll();
   },
