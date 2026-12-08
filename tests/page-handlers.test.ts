@@ -4805,6 +4805,70 @@ test("the book cover opens a film without consuming chapter swipes and playback 
   assert.equal(page.data.bookFilmError, "");
 });
 
+test("an editable film lists its versions, edits one shot and saves against the shown revision", async () => {
+  installWxMock(createInitialRoomState());
+  const calls: Array<Record<string, unknown>> = [];
+  let saved: Record<string, unknown> | undefined;
+  const stateFor = (at: number) => ({
+    film: { url: "https://example.test/film.mp4", exportedAt: at, shotRanges: [
+      { shotNo: 1, shotId: "stable-1", startMs: 0, endMs: 1000 },
+      { shotNo: 2, shotId: "stable-2", startMs: 1000, endMs: 2000 },
+    ] },
+    versions: [{ createdAt: 200, durationSec: 2, shotCount: 2, editable: true },
+      { createdAt: 100, durationSec: 2, shotCount: 2, editable: true }],
+    draft: { storyId: 1, filmCreatedAt: at, storyRevision: 4, shots: [
+      { shotId: "stable-1", shotNo: 1, title: "一", scriptText: "说明一", videoPrompt: "运镜一",
+        promptDraft: "画面一", dialogue: "台词一", sound: "声音一", startMs: 0, endMs: 1000 },
+      { shotId: "stable-2", shotNo: 2, title: "二", scriptText: "说明二", videoPrompt: "运镜二",
+        promptDraft: "画面二", dialogue: "台词二", sound: "声音二", startMs: 1000, endMs: 2000 },
+    ] },
+    capabilities: { canPlay: true, canEdit: true, canGenerate: true, canShare: true },
+  });
+  (globalThis as any).wx.cloud = { callFunction: async ({ data }: any) => {
+    calls.push(data);
+    if (data.action === "mailboxBookFilm") return { result: stateFor(data.exportedAt ?? 200) };
+    if (data.action === "saveBookFilmEdits") {
+      saved = data;
+      return { result: { status: "ok", storyRevision: 5, plan: {
+        status: "ready", actions: [{ kind: "picture", shotIds: ["stable-2"] }],
+        changedShotIds: ["stable-2"], reusedShotIds: ["stable-1"],
+        generatedMedia: ["video"], renderRequired: true, requiresQuote: true } } };
+    }
+    throw new Error("unexpected bridge action");
+  } };
+  const page = instantiate(await pageDefinition("book"));
+  page.data.storyId = "story-demo";
+  await callPage(page, "openBookFilm");
+  assert.equal(page.data.bookFilmCanEdit, true);
+  assert.equal((page.data.bookFilmVersions as unknown[]).length, 2);
+  assert.equal((page.data.bookFilmVersions as Array<{ latest: boolean }>)[0].latest, true);
+  assert.equal((page.data.bookFilmDraft as { storyRevision: number }).storyRevision, 4);
+
+  callPage(page, "selectFilmShot", { currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.filmEditShotId, "stable-2");
+  assert.equal((page.data.filmEditValues as Record<string, string>).videoPrompt, "运镜二");
+  callPage(page, "onFilmFieldInput", { currentTarget: { dataset: { field: "videoPrompt" } }, detail: { value: "新的运镜" } });
+  assert.equal(page.data.filmEditDirty, true);
+  await callPage(page, "saveFilmEdits");
+  assert.deepEqual(saved, { action: "saveBookFilmEdits", storyId: "story-demo", filmCreatedAt: 200,
+    expectedStoryRevision: 4, edits: [{ shotId: "stable-2", field: "videoPrompt", value: "新的运镜" }] });
+  assert.equal(page.data.filmEditDirty, false);
+  assert.match(String(page.data.filmEditNotice), /确认费用/);
+  assert.equal((page.data.bookFilmDraft as { storyRevision: number }).storyRevision, 5);
+  assert.equal(((page.data.bookFilmDraft as { shots: Array<{ videoPrompt: string }> }).shots)[1].videoPrompt, "新的运镜");
+
+  await callPage(page, "selectBookFilmVersion", { currentTarget: { dataset: { exportedAt: 100 } } });
+  assert.equal(calls[calls.length - 1]!.exportedAt, 100);
+  assert.equal((page.data.bookFilm as { exportedAt: number }).exportedAt, 100);
+
+  callPage(page, "selectFilmShot", { currentTarget: { dataset: { index: 0 } } });
+  callPage(page, "onFilmFieldInput", { currentTarget: { dataset: { field: "dialogue" } }, detail: { value: "没保存" } });
+  const beforeBlocked = calls.length;
+  await callPage(page, "selectBookFilmVersion", { currentTarget: { dataset: { exportedAt: 200 } } });
+  assert.equal(calls.length, beforeBlocked);
+  assert.match(String(page.data.filmEditNotice), /先保存/);
+});
+
 test("a video-only share card opens directly in the book player and can be forwarded again", async () => {
   installWxMock(createInitialRoomState());
   const proof = "a".repeat(30) + "." + "b".repeat(64);

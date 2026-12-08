@@ -86,3 +86,19 @@ test("custom book covers use a generated book image while keeping the printed te
     /<image class="cover"[^>]*mode="\{\{coverUrl \? 'aspectFill' : 'aspectFit'\}\}"/,
   );
 });
+
+test("the film page exposes version switching and one-shot editing controls", () => {
+  const book = readFileSync("miniprogram/pages/book/book.wxml", "utf8");
+  const styles = readFileSync("miniprogram/pages/book/book.wxss", "utf8");
+  assert.match(book, /bindtap="selectBookFilmVersion"/);
+  assert.match(book, /data-exported-at="\{\{item\.createdAt\}\}"/);
+  assert.match(book, /bindtap="selectFilmShot"/);
+  for (const field of ["scriptText", "dialogue", "videoPrompt", "promptDraft", "sound"])
+    assert.match(book, new RegExp(`data-field="${field}"`));
+  assert.match(book, /bindtap="saveFilmEdits"/);
+  assert.match(book, /disabled="\{\{editBusy \|\| !editDirty\}\}"/);
+  assert.match(book, /versions: bookFilmVersions/);
+  assert.match(book, /draft: bookFilmDraft/);
+  assert.match(styles, /\.film-textarea\s*\{/);
+  assert.match(styles, /\.film-version-current\s*\{/);
+});

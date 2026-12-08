@@ -65,6 +65,38 @@ export type MailboxBook = {
   sourceVersion?: BookSourceVersion;
 };
 
+export const FILM_EDIT_FIELDS = [
+  { key: "scriptText", label: "说明", hint: "这一镜讲什么" },
+  { key: "dialogue", label: "台词", hint: "这一镜的台词或旁白" },
+  { key: "videoPrompt", label: "运镜", hint: "镜头怎么运动" },
+  { key: "promptDraft", label: "画面", hint: "画面描述与主图" },
+  { key: "sound", label: "声音", hint: "音效、配乐或静音" },
+] as const;
+
+export type FilmEditFieldKey = (typeof FILM_EDIT_FIELDS)[number]["key"];
+
+/** Compact local timestamp for a version switcher; WeChat has no reliable Intl data. */
+export function filmVersionLabel(createdAt: number): string {
+  const date = new Date(createdAt);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** One sentence the film page can show after a checked save. */
+export function filmUpdateNotice(result: FilmEditResult): string {
+  if (result.status === "conflict") return result.error || "分镜已在别处更新，请重新读取后再改。";
+  if (result.status === "clarify") return result.plan?.clarification || "这次修改还需要确认。";
+  if (result.status === "not_found") return "这本书暂时无法读取。";
+  if (result.status === "empty") return "没有需要保存的改动。";
+  const plan = result.plan;
+  if (!plan?.renderRequired) return "已保存；这版成片不需要重新生成。";
+  const count = plan.changedShotIds.length;
+  return plan.requiresQuote
+    ? `已保存；${count} 个镜头需要重新生成，确认费用后才会开始。`
+    : `已保存；${count} 个镜头需要重新生成。`;
+}
+
 export const bookStoryId = (value?: string): value is string => typeof value === "string" && /^story-[a-z0-9-]{1,100}$/.test(value);
 export const mailboxReceiptId = (value?: string): value is string => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
 export const mailboxShareToken = (value?: string): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -255,10 +287,13 @@ export function markBookUpdateRead(storyId: string, version: BookSourceVersion) 
 }
 
 /** Owner read: film, older versions, editable draft and server-computed capabilities. */
-export async function readBookFilmState(storyId: string): Promise<BookFilmState> {
+export async function readBookFilmState(storyId: string, exportedAt?: number): Promise<BookFilmState> {
   const empty: BookFilmState = { film: null, versions: [], draft: null, capabilities: READ_ONLY };
   if (!bookStoryId(storyId)) return empty;
-  const result = await readBridge("mailboxBookFilm", { storyId });
+  const result = await readBridge("mailboxBookFilm", {
+    storyId,
+    ...(Number.isSafeInteger(exportedAt) && (exportedAt as number) > 0 ? { exportedAt } : {}),
+  });
   return {
     film: readFilm(result.film),
     versions: readFilmVersions(result.versions),

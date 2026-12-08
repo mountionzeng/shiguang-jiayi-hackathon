@@ -95,3 +95,33 @@ test("never trusts a malformed draft or a non-https film source", async () => {
   assert.equal(state.draft, null);
   assert.deepEqual(state.capabilities, { canPlay: true, canEdit: false, canGenerate: false, canShare: false });
 });
+
+test("labels versions locally and turns a checked plan into one readable sentence", async () => {
+  const { filmVersionLabel, filmUpdateNotice } = await import("../miniprogram/services/bookFilm");
+  assert.match(filmVersionLabel(Date.UTC(2026, 11, 8, 3, 5)), /^\d{2}-\d{2} \d{2}:\d{2}$/);
+  const base = { status: "ok" as const, storyRevision: 5 };
+  assert.equal(filmUpdateNotice({ ...base, plan: {
+    status: "ready", actions: [], changedShotIds: [], reusedShotIds: [], generatedMedia: [],
+    renderRequired: false, requiresQuote: false } }), "已保存；这版成片不需要重新生成。");
+  assert.match(filmUpdateNotice({ ...base, plan: {
+    status: "ready", actions: [], changedShotIds: ["a", "b"], reusedShotIds: [], generatedMedia: ["video"],
+    renderRequired: true, requiresQuote: true } }), /2 个镜头需要重新生成，确认费用后才会开始/);
+  assert.equal(filmUpdateNotice({ status: "conflict", error: "分镜已在别处更新" }), "分镜已在别处更新");
+  assert.equal(filmUpdateNotice({ status: "clarify", plan: {
+    status: "clarify", actions: [], changedShotIds: [], reusedShotIds: [], generatedMedia: [],
+    renderRequired: false, requiresQuote: false, clarification: "请先选择镜头" } }), "请先选择镜头");
+});
+
+test("asks the bridge for one named version when a version is selected", async () => {
+  const calls: unknown[] = [];
+  Object.assign(globalThis, { wx: { cloud: { callFunction: async (call: unknown) => {
+    calls.push(call);
+    return { result: { film: { url: "https://film.example.com/old.mp4", exportedAt: 125 },
+      versions: [{ createdAt: 125, durationSec: 2, shotCount: 2, editable: true }],
+      capabilities: { canPlay: true, canEdit: true, canGenerate: true, canShare: true } } };
+  } } } });
+  const { readBookFilmState } = await import("../miniprogram/services/bookFilm");
+  const state = await readBookFilmState("story-demo", 125);
+  assert.deepEqual(calls, [{ name: "drinkingTimeBridge", data: { action: "mailboxBookFilm", storyId: "story-demo", exportedAt: 125 } }]);
+  assert.equal(state.film?.exportedAt, 125);
+});
