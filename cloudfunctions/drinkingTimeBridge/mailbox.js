@@ -13,6 +13,7 @@ const actions = {
   mailboxVideoClip: "videoClip",
   mailboxAvatar: "avatar",
   mailboxBookFilm: "bookFilm",
+  mailboxSaveBookFilmEdits: "saveBookFilmEdits",
   mailboxShareBookFilm: "shareBookFilm",
   mailboxShareFilm: "shareMailboxFilm",
   mailboxReadSharedFilm: "readSharedFilm",
@@ -64,10 +65,30 @@ function mailboxBody(event, context) {
         body.view = event.view;
       }
     }
-    if (action === "shareBookFilm") {
+    if (event.exportedAt !== undefined || action === "shareBookFilm") {
       if (!Number.isSafeInteger(event.exportedAt) || event.exportedAt < 1) throw new Error("invalid_input");
       body.exportedAt = event.exportedAt;
     }
+  }
+  if (action === "saveBookFilmEdits") {
+    if (!/^story-[a-z0-9-]{1,100}$/.test(event.storyId || "")) throw new Error("invalid_input");
+    if (!Number.isSafeInteger(event.filmCreatedAt) || event.filmCreatedAt < 1 ||
+        !Number.isSafeInteger(event.expectedStoryRevision) || event.expectedStoryRevision < 0)
+      throw new Error("invalid_input");
+    if (!Array.isArray(event.edits) || event.edits.length < 1 || event.edits.length > 200)
+      throw new Error("invalid_input");
+    body.storyId = event.storyId;
+    body.filmCreatedAt = event.filmCreatedAt;
+    body.expectedStoryRevision = event.expectedStoryRevision;
+    body.edits = event.edits.map(edit => {
+      if (!edit || typeof edit !== "object" ||
+          !/^[A-Za-z0-9:_-]{1,96}$/.test(edit.shotId || "") ||
+          !["scriptText", "videoPrompt", "promptDraft", "dialogue", "sound", "subtitle", "order", "durationMs"].includes(edit.field) ||
+          (typeof edit.value !== "string" && !Number.isSafeInteger(edit.value)) ||
+          (typeof edit.value === "string" && edit.value.length > 8000))
+        throw new Error("invalid_input");
+      return { shotId: edit.shotId, field: edit.field, value: edit.value };
+    });
   }
   if (action === "avatar") {
     if (typeof event.base64 !== "string" || event.base64.length > 44000 ||
@@ -101,7 +122,8 @@ function validShotRanges(ranges) {
     if (!range || !Number.isSafeInteger(range.shotNo) || range.shotNo < 1 ||
         !Number.isFinite(range.startMs) || range.startMs < end ||
         !Number.isFinite(range.endMs) || range.endMs <= range.startMs ||
-        (range.description !== undefined && (typeof range.description !== "string" || range.description.length > 180))) return false;
+        (range.description !== undefined && (typeof range.description !== "string" || range.description.length > 180)) ||
+        (range.shotId !== undefined && !/^[A-Za-z0-9:_-]{1,96}$/.test(range.shotId))) return false;
     end = range.endMs;
     return true;
   });
@@ -127,9 +149,47 @@ async function approveStoryboard(chapters, context, moderate) {
     await approve(codePoints.slice(offset, offset + batchSize).join(""));
 }
 const publicChapters = (chapters) => chapters.map(({ title, text }) => ({ title, text }));
-const publicShotRanges = (ranges) => ranges.map(({ shotNo, startMs, endMs, description }) => ({
-  shotNo, startMs, endMs, ...(description !== undefined ? { description } : {}),
+const publicShotRanges = (ranges) => ranges.map(({ shotNo, shotId, startMs, endMs, description }) => ({
+  shotNo, ...(shotId !== undefined ? { shotId } : {}), startMs, endMs,
+  ...(description !== undefined ? { description } : {}),
 }));
+function validFilmCapabilities(value) {
+  return value === undefined || (value && typeof value === "object" &&
+    typeof value.canPlay === "boolean" && typeof value.canEdit === "boolean" &&
+    typeof value.canGenerate === "boolean" && typeof value.canShare === "boolean");
+}
+function validFilmVersions(value) {
+  return value === undefined || (Array.isArray(value) && value.length <= 200 &&
+    value.every(version => version && Number.isSafeInteger(version.createdAt) && version.createdAt > 0 &&
+      Number.isFinite(version.durationSec) && version.durationSec >= 0 &&
+      Number.isSafeInteger(version.shotCount) && version.shotCount >= 0 &&
+      typeof version.editable === "boolean"));
+}
+const draftShotFields = ["title", "scriptText", "videoPrompt", "promptDraft", "dialogue", "sound"];
+function validFilmDraft(value) {
+  if (value === undefined || value === null) return true;
+  return value && Number.isSafeInteger(value.storyId) && value.storyId > 0 &&
+    Number.isSafeInteger(value.filmCreatedAt) && value.filmCreatedAt > 0 &&
+    Number.isSafeInteger(value.storyRevision) && value.storyRevision >= 0 &&
+    Array.isArray(value.shots) && value.shots.length <= 2000 &&
+    value.shots.every(shot => shot && /^[A-Za-z0-9:_-]{1,96}$/.test(shot.shotId || "") &&
+      Number.isSafeInteger(shot.shotNo) && shot.shotNo > 0 &&
+      draftShotFields.every(field => shot[field] === undefined ||
+        (typeof shot[field] === "string" && shot[field].length <= 8000)) &&
+      (shot.subtitle === undefined || (typeof shot.subtitle === "string" && shot.subtitle.length <= 8000)) &&
+      (shot.startMs === undefined || (Number.isFinite(shot.startMs) && shot.startMs >= 0)) &&
+      (shot.endMs === undefined || (Number.isFinite(shot.endMs) && shot.endMs >= 0)));
+}
+function validFilmPlan(value) {
+  const shotIds = ids => Array.isArray(ids) && ids.length <= 2000 && ids.every(id => typeof id === "string");
+  return value && ["empty", "ready", "clarify"].includes(value.status) &&
+    Array.isArray(value.actions) && value.actions.length <= 16 &&
+    value.actions.every(action => action && typeof action.kind === "string" && shotIds(action.shotIds)) &&
+    shotIds(value.changedShotIds) && shotIds(value.reusedShotIds) &&
+    Array.isArray(value.generatedMedia) && value.generatedMedia.every(item => ["image", "video"].includes(item)) &&
+    typeof value.renderRequired === "boolean" && typeof value.requiresQuote === "boolean" &&
+    (value.clarification === undefined || typeof value.clarification === "string");
+}
 function shape(action) {
   return (contentType, data) => {
     if (
@@ -190,7 +250,15 @@ function shape(action) {
       shareMailboxFilm: () => filmProof(data.proof),
       readSharedFilm: () => httpsUrl(data.film?.url) && validShotRanges(data.film?.shotRanges) &&
         validStoryboard(data.film?.storyboard) && (data.saveSource === undefined || uuid(data.saveSource)),
-      bookFilm: () => data.film === null || (httpsUrl(data.film?.url) && validShotRanges(data.film?.shotRanges)),
+      bookFilm: () => (data.film === null ||
+        (httpsUrl(data.film?.url) && validShotRanges(data.film?.shotRanges) &&
+          validStoryboard(data.film?.storyboard))) &&
+        validFilmVersions(data.versions) && validFilmDraft(data.draft) &&
+        validFilmCapabilities(data.capabilities),
+      saveBookFilmEdits: () => ["ok", "empty", "clarify", "conflict", "not_found"].includes(data.status) &&
+        (data.storyRevision === undefined || (Number.isSafeInteger(data.storyRevision) && data.storyRevision >= 0)) &&
+        (data.error === undefined || typeof data.error === "string") &&
+        (data.plan === undefined || validFilmPlan(data.plan)),
       share: () =>
         typeof data.token === "string" &&
         /^[A-Za-z0-9_-]{43}$/.test(data.token),
@@ -266,6 +334,20 @@ async function runMailbox(event, context, { post, moderate }) {
     const { film } = await post(PATH, { subject: body.subject, action: "readSharedFilm", proof: result.proof }, shape("readSharedFilm"));
     if (film.storyboard?.length) await approveStoryboard(film.storyboard, context, moderate);
     return { proof: result.proof };
+  }
+  if (body.action === "bookFilm") {
+    const { film, versions, draft, capabilities } = result;
+    return {
+      film: film
+        ? { url: film.url,
+            ...(Number.isSafeInteger(film.exportedAt) && film.exportedAt > 0 ? { exportedAt: film.exportedAt } : {}),
+            ...(film.shotRanges ? { shotRanges: publicShotRanges(film.shotRanges) } : {}),
+            ...(film.storyboard?.length ? { storyboard: publicChapters(film.storyboard) } : {}) }
+        : null,
+      ...(versions ? { versions } : {}),
+      ...(draft ? { draft } : {}),
+      ...(capabilities ? { capabilities } : {}),
+    };
   }
   if (body.action === "readSharedFilm") {
     const { url, exportedAt, shotRanges, storyboard } = result.film;

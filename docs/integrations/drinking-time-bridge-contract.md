@@ -728,3 +728,13 @@ canonicalJson(正文)，单行，没有末尾换行：
 
 - 新小程序在签名的 `shareBookFilm` 和 `shareMailboxFilm` 请求中加 `withStoryboard:true`。网页端将明确选中的关联分镜绑定到该次成片凭证，旧凭证维持原来的观看范围。普通网页来稿仍使用 `document.chapters` 中标题带「分镜」的条目。
 - `readSharedFilm` 可以返回 `film.storyboard: [{title,text}]`，最多 2,000 节，整份桥接 HTTP 响应仍限 1 MiB。原生桥在交付新卡片凭证前回读该凭证对应的分镜，审核标题与正文。长文本分批送给 `checkOutgoingText`，每批最多 240,000 UTF-8 字节，继续由故事云函数按现有微信审核分段处理。收件页在视频下显示白名单里的标题和正文，共享凭证仍由网页端核验。原有书稿保存授权单独由 `saveSource` 决定。
+
+### 成片可编辑状态与增量更新（2026-12-08）
+
+- `mailboxBookFilm` 增加可选入参 `exportedAt`（正整数），用于打开指定导出版本；缺省仍取最新一版。响应扩为 `{film, versions, draft, capabilities}`，旧小程序忽略新增字段仍可播放。
+- `film.shotRanges[]` 新增可选 `shotId`，为该镜头在本版成片中的稳定身份（`[A-Za-z0-9:_-]{1,96}`）。`shotNo` 只是本版交付顺序，不能用它定位更新目标；没有 `shotId` 的旧成片保持可播放但 `capabilities.canEdit=false`，需作者重新导出或明确建立绑定后才能更新。
+- `versions[]` 为 `{createdAt, durationSec, shotCount, editable}`，按 `createdAt` 倒序，最多 200 项。`capabilities` 为 `{canPlay, canEdit, canGenerate, canShare}`，由服务端按已验证的故事归属和当前授权计算，客户端不得自行推断。
+- `draft` 仅对可编辑的作者本人返回：`{storyId, filmCreatedAt, storyRevision, shots[{shotId, shotNo, title, scriptText, videoPrompt, promptDraft, dialogue, sound, subtitle?, startMs?, endMs?}]}`。`storyRevision` 是保存回执的乐观并发依据；每次保存成功必须使用新回执。
+- 新 action `mailboxSaveBookFilmEdits` 对应网页 `saveBookFilmEdits`，入参 `{storyId, filmCreatedAt, expectedStoryRevision, edits[{shotId, field, value}]}`，`edits` 最多 200 条，单条文本最多 8,000 字符。`field` 仅允许 `scriptText | videoPrompt | promptDraft | dialogue | sound | subtitle | order | durationMs`。
+- 返回 `{status, storyRevision?, plan?, error?}`；`status` 为 `ok | empty | clarify | conflict | not_found`。`plan` 至少含 `actions[].kind/shotIds`、`changedShotIds`、`reusedShotIds`、`generatedMedia`、`renderRequired`、`requiresQuote`。目标镜头不明确时返回 `clarify` 并保持稿件不变；修订号或成片版本不一致返回 `conflict`，客户端刷新后用新回执重试。
+- 该 action 只允许通过已验证微信主体映射到的原生故事作者调用；接收副本、转发卡和仅有播放权限的好友不可更新。旧卡、旧客户端和 `readSharedFilm` 的字段与授权范围不变。

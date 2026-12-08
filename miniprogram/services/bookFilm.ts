@@ -1,7 +1,55 @@
-export type FilmShot = { shotNo: number; startMs: number; endMs: number; description?: string };
+export type FilmShot = {
+  shotNo: number;
+  startMs: number;
+  endMs: number;
+  description?: string;
+  /** Stable story shot identity frozen with this export. */
+  shotId?: string;
+};
+export type FilmCapabilities = { canPlay: boolean; canEdit: boolean; canGenerate: boolean; canShare: boolean };
+export type FilmVersion = { createdAt: number; durationSec: number; shotCount: number; editable: boolean };
+export type FilmDraftShot = {
+  shotId: string;
+  shotNo: number;
+  title: string;
+  scriptText: string;
+  videoPrompt: string;
+  promptDraft: string;
+  dialogue: string;
+  sound: string;
+  subtitle?: string;
+  startMs?: number;
+  endMs?: number;
+};
+export type FilmDraft = { storyId: number; filmCreatedAt: number; storyRevision: number; shots: FilmDraftShot[] };
 export type BookFilm = {
-  url: string; exportedAt?: number; shotRanges?: FilmShot[];
+  url: string;
+  exportedAt?: number;
+  shotRanges?: FilmShot[];
   storyboard?: Array<{ title: string; text: string }>;
+};
+export type BookFilmState = {
+  film: BookFilm | null;
+  versions: FilmVersion[];
+  draft: FilmDraft | null;
+  capabilities: FilmCapabilities;
+};
+export type FilmEdit = { shotId: string; field: string; value: string | number };
+export type FilmUpdatePlan = {
+  status: "empty" | "ready" | "clarify";
+  actions: Array<{ kind: string; shotIds: string[] }>;
+  changedShotIds: string[];
+  reusedShotIds: string[];
+  generatedMedia: string[];
+  renderRequired: boolean;
+  requiresQuote: boolean;
+  clarification?: string;
+};
+export type FilmEditResult = {
+  status: "ok" | "empty" | "clarify" | "conflict" | "not_found";
+  storyRevision?: number;
+  plan?: FilmUpdatePlan;
+  error?: string;
 };
 export type BookSourceVersion = { baseline: string; current: string };
 export type MailboxBook = {
@@ -30,9 +78,145 @@ export const mailboxBookPath = (id: string, token = "") =>
 export const sharedBookCoverUrl = (value: unknown): string =>
   typeof value === "string" && value.length <= 2048 && /^https:\/\/[a-z0-9.-]+(?::\d+)?\/[^\s\\]*$/i.test(value) ? value : "";
 
-async function readBridge(action: string, input: Record<string, string | number | boolean>) {
+const READ_ONLY: FilmCapabilities = { canPlay: false, canEdit: false, canGenerate: false, canShare: false };
+const shotIdPattern = /^[A-Za-z0-9:_-]{1,96}$/;
+const safeText = (value: unknown, limit = 8000) => typeof value === "string" ? value.slice(0, limit) : "";
+const safeInt = (value: unknown, minimum = 0) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= minimum ? value : undefined;
+
+export function readFilmCapabilities(value: unknown): FilmCapabilities {
+  const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    canPlay: raw.canPlay === true,
+    canEdit: raw.canEdit === true,
+    canGenerate: raw.canGenerate === true,
+    canShare: raw.canShare === true,
+  };
+}
+
+function readFilmShotRanges(value: unknown): FilmShot[] {
+  if (!Array.isArray(value) || value.length > 2000) return [];
+  const ranges: FilmShot[] = [];
+  let previousEnd = 0;
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") return [];
+    const range = raw as Record<string, unknown>;
+    const shotNo = safeInt(range.shotNo, 1);
+    if (shotNo === undefined || typeof range.startMs !== "number" || typeof range.endMs !== "number" ||
+        !Number.isFinite(range.startMs) || !Number.isFinite(range.endMs) ||
+        range.startMs < previousEnd || range.endMs <= range.startMs) return [];
+    const shotId = typeof range.shotId === "string" && shotIdPattern.test(range.shotId) ? range.shotId : undefined;
+    const description = safeText(range.description, 180).trim();
+    ranges.push({ shotNo, startMs: range.startMs, endMs: range.endMs,
+      ...(description ? { description } : {}), ...(shotId ? { shotId } : {}) });
+    previousEnd = range.endMs;
+  }
+  return ranges;
+}
+
+function readFilmStoryboard(value: unknown): BookFilm["storyboard"] {
+  if (!Array.isArray(value)) return undefined;
+  const pages = value.slice(0, 2000).flatMap(page => {
+    if (!page || typeof page !== "object") return [];
+    const raw = page as Record<string, unknown>;
+    const title = safeText(raw.title, 200), text = safeText(raw.text);
+    return text.trim() ? [{ title, text }] : [];
+  });
+  return pages.length ? pages : undefined;
+}
+
+export function readFilm(value: unknown): BookFilm | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const url = sharedBookCoverUrl(raw.url);
+  if (!url) return null;
+  const exportedAt = safeInt(raw.exportedAt, 1);
+  const shotRanges = readFilmShotRanges(raw.shotRanges);
+  const storyboard = readFilmStoryboard(raw.storyboard);
+  return { url, ...(exportedAt !== undefined ? { exportedAt } : {}),
+    ...(shotRanges.length ? { shotRanges } : {}), ...(storyboard ? { storyboard } : {}) };
+}
+
+export function readFilmVersions(value: unknown): FilmVersion[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 200).flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const raw = item as Record<string, unknown>;
+    const createdAt = safeInt(raw.createdAt, 1);
+    const durationSec = typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) && raw.durationSec >= 0 ? raw.durationSec : undefined;
+    const shotCount = safeInt(raw.shotCount);
+    if (createdAt === undefined || durationSec === undefined || shotCount === undefined) return [];
+    return [{ createdAt, durationSec, shotCount, editable: raw.editable === true }];
+  });
+}
+
+export function readFilmDraft(value: unknown): FilmDraft | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const storyId = safeInt(raw.storyId);
+  const filmCreatedAt = safeInt(raw.filmCreatedAt, 1);
+  const storyRevision = safeInt(raw.storyRevision);
+  if (storyId === undefined || filmCreatedAt === undefined || storyRevision === undefined ||
+      !Array.isArray(raw.shots) || raw.shots.length > 2000) return null;
+  const shots: FilmDraftShot[] = [];
+  for (const item of raw.shots) {
+    if (!item || typeof item !== "object") return null;
+    const shot = item as Record<string, unknown>;
+    if (typeof shot.shotId !== "string" || !shotIdPattern.test(shot.shotId)) return null;
+    const shotNo = safeInt(shot.shotNo, 1);
+    if (shotNo === undefined) return null;
+    shots.push({
+      shotId: shot.shotId,
+      shotNo,
+      title: safeText(shot.title, 200),
+      scriptText: safeText(shot.scriptText),
+      videoPrompt: safeText(shot.videoPrompt),
+      promptDraft: safeText(shot.promptDraft),
+      dialogue: safeText(shot.dialogue),
+      sound: safeText(shot.sound),
+      ...(typeof shot.subtitle === "string" ? { subtitle: safeText(shot.subtitle) } : {}),
+      ...(safeInt(shot.startMs) !== undefined ? { startMs: safeInt(shot.startMs) } : {}),
+      ...(safeInt(shot.endMs) !== undefined ? { endMs: safeInt(shot.endMs) } : {}),
+    });
+  }
+  return { storyId, filmCreatedAt, storyRevision, shots };
+}
+
+export function readFilmEditResult(value: unknown): FilmEditResult {
+  const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const status = raw.status === "ok" || raw.status === "empty" || raw.status === "clarify" || raw.status === "conflict" || raw.status === "not_found"
+    ? raw.status : "conflict";
+  const storyRevision = safeInt(raw.storyRevision);
+  const plan = raw.plan && typeof raw.plan === "object" ? raw.plan as Record<string, unknown> : undefined;
+  return {
+    status,
+    ...(storyRevision !== undefined ? { storyRevision } : {}),
+    ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+    ...(plan ? {
+      plan: {
+        status: plan.status === "empty" || plan.status === "clarify" ? plan.status : "ready",
+        actions: Array.isArray(plan.actions) ? plan.actions.flatMap(action => {
+          if (!action || typeof action !== "object") return [];
+          const entry = action as Record<string, unknown>;
+          return [{ kind: safeText(entry.kind, 40), shotIds: Array.isArray(entry.shotIds) ? entry.shotIds.filter((id): id is string => typeof id === "string") : [] }];
+        }) : [],
+        changedShotIds: Array.isArray(plan.changedShotIds) ? plan.changedShotIds.filter((id): id is string => typeof id === "string") : [],
+        reusedShotIds: Array.isArray(plan.reusedShotIds) ? plan.reusedShotIds.filter((id): id is string => typeof id === "string") : [],
+        generatedMedia: Array.isArray(plan.generatedMedia) ? plan.generatedMedia.filter((id): id is string => typeof id === "string") : [],
+        renderRequired: plan.renderRequired === true,
+        requiresQuote: plan.requiresQuote === true,
+        ...(typeof plan.clarification === "string" ? { clarification: plan.clarification } : {}),
+      },
+    } : {}),
+  };
+}
+
+async function readBridge(action: string, input: Record<string, unknown>) {
   const response = await wx.cloud.callFunction({ name: "drinkingTimeBridge", data: { action, ...input } });
-  const result = response.result as { error?: unknown; document?: MailboxBook; film?: BookFilm | null; proof?: string; saveSource?: string } | undefined;
+  const result = response.result as {
+    error?: unknown; document?: MailboxBook; film?: unknown; proof?: string; saveSource?: string;
+    versions?: unknown; draft?: unknown; capabilities?: unknown;
+  } | undefined;
   if (!result || result.error) throw new Error("暂时无法读取视频，请重试。");
   return result;
 }
@@ -70,10 +254,38 @@ export function markBookUpdateRead(storyId: string, version: BookSourceVersion) 
   try { wx.setStorageSync(sourceVersionKey(storyId), version.current); } catch {}
 }
 
+/** Owner read: film, older versions, editable draft and server-computed capabilities. */
+export async function readBookFilmState(storyId: string): Promise<BookFilmState> {
+  const empty: BookFilmState = { film: null, versions: [], draft: null, capabilities: READ_ONLY };
+  if (!bookStoryId(storyId)) return empty;
+  const result = await readBridge("mailboxBookFilm", { storyId });
+  return {
+    film: readFilm(result.film),
+    versions: readFilmVersions(result.versions),
+    draft: readFilmDraft(result.draft),
+    capabilities: readFilmCapabilities(result.capabilities),
+  };
+}
+
 export async function readBookFilm(storyId: string) {
   if (!bookStoryId(storyId)) return null;
-  const { film } = await readBridge("mailboxBookFilm", { storyId });
-  return film ?? null;
+  return (await readBookFilmState(storyId)).film;
+}
+
+/** Save field edits against the exact film the author was looking at. */
+export async function saveBookFilmEdits(input: {
+  storyId: string;
+  filmCreatedAt: number;
+  expectedStoryRevision: number;
+  edits: FilmEdit[];
+}): Promise<FilmEditResult> {
+  const result = await readBridge("saveBookFilmEdits", {
+    storyId: input.storyId,
+    filmCreatedAt: input.filmCreatedAt,
+    expectedStoryRevision: input.expectedStoryRevision,
+    edits: input.edits,
+  });
+  return readFilmEditResult(result);
 }
 
 export const bookFilmProof = (value?: string) => Boolean(value && /^[A-Za-z0-9_-]{12,220}\.[a-f0-9]{64}$/.test(value));
@@ -89,8 +301,9 @@ export async function prepareBookFilmShare(scope: { storyId: string; exportedAt:
 export async function readForwardedBookFilm(proof: string) {
   if (!bookFilmProof(proof)) throw new Error("视频链接无效。");
   const { film, saveSource } = await readBridge("mailboxReadSharedFilm", { proof });
-  if (!film) throw new Error("视频链接已失效。");
-  return { ...film, saveSource };
+  const read = readFilm(film);
+  if (!read) throw new Error("视频链接已失效。");
+  return { ...read, saveSource };
 }
 
 export function filmShotAt(shots: readonly FilmShot[], seconds: number): FilmShot | null {
