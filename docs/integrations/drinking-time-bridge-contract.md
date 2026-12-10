@@ -728,3 +728,27 @@ canonicalJson(正文)，单行，没有末尾换行：
 
 - 新小程序在签名的 `shareBookFilm` 和 `shareMailboxFilm` 请求中加 `withStoryboard:true`。网页端将明确选中的关联分镜绑定到该次成片凭证，旧凭证维持原来的观看范围。普通网页来稿仍使用 `document.chapters` 中标题带「分镜」的条目。
 - `readSharedFilm` 可以返回 `film.storyboard: [{title,text}]`，最多 2,000 节，整份桥接 HTTP 响应仍限 1 MiB。原生桥在交付新卡片凭证前回读该凭证对应的分镜，审核标题与正文。长文本分批送给 `checkOutgoingText`，每批最多 240,000 UTF-8 字节，继续由故事云函数按现有微信审核分段处理。收件页在视频下显示白名单里的标题和正文，共享凭证仍由网页端核验。原有书稿保存授权单独由 `saveSource` 决定。
+
+### 成片可编辑状态与增量更新（2026-12-08）
+
+- `mailboxBookFilm` 增加可选入参 `exportedAt`（正整数），用于打开指定导出版本；缺省仍取最新一版。响应扩为 `{film, versions, draft, capabilities}`，旧小程序忽略新增字段仍可播放。
+- `film.shotRanges[]` 新增可选 `shotId`，为该镜头在本版成片中的稳定身份（`[A-Za-z0-9:_-]{1,96}`）。`shotNo` 只是本版交付顺序，不能用它定位更新目标；没有 `shotId` 的旧成片保持可播放但 `capabilities.canEdit=false`，需作者重新导出或明确建立绑定后才能更新。
+- `versions[]` 为 `{createdAt, durationSec, shotCount, editable}`，按 `createdAt` 倒序，最多 200 项。`capabilities` 为 `{canPlay, canEdit, canGenerate, canShare}`，由服务端按已验证的故事归属和当前授权计算，客户端不得自行推断。
+- `draft` 仅对可编辑的作者本人返回：`{storyId, filmCreatedAt, storyRevision, shots[{shotId, shotNo, title, scriptText, videoPrompt, promptDraft, dialogue, sound, subtitle?, startMs?, endMs?}]}`。`storyRevision` 是保存回执的乐观并发依据；每次保存成功必须使用新回执。
+- 新 action `mailboxSaveBookFilmEdits` 对应网页 `saveBookFilmEdits`，入参 `{storyId, filmCreatedAt, expectedStoryRevision, edits[{shotId, field, value}]}`，`edits` 最多 200 条，单条文本最多 8,000 字符。`field` 仅允许 `scriptText | videoPrompt | promptDraft | dialogue | sound | subtitle | order | durationMs`。
+- 返回 `{status, storyRevision?, plan?, error?}`；`status` 为 `ok | empty | clarify | conflict | not_found`。`plan` 至少含 `actions[].kind/shotIds`、`changedShotIds`、`reusedShotIds`、`generatedMedia`、`renderRequired`、`requiresQuote`。目标镜头不明确时返回 `clarify` 并保持稿件不变；修订号或成片版本不一致返回 `conflict`，客户端刷新后用新回执重试。
+- 该 action 只允许通过已验证微信主体映射到的原生故事作者调用；接收副本、转发卡和仅有播放权限的好友不可更新。旧卡、旧客户端和 `readSharedFilm` 的字段与授权范围不变。
+
+### 更新任务与进度回执（2026-12-08）
+
+- `mailboxStartBookFilmUpdate` 在 `saveBookFilmEdits` 的入参上加同一批 `edits`。网页先按修订号保存字段，再返回 `{status, storyRevision?, plan?, job?, error?}`；`status` 为 `saved | queued | quote_required | empty | clarify | conflict | not_found`。`saved` 表示只需保存稿件、无需重渲；`queued` 表示已登记导出任务；`quote_required` 表示改动含付费生成，必须先走既有报价确认。
+- `job` 为 `{id, storyId, baseFilmCreatedAt, storyRevision, plan, status, stage?, filmCreatedAt?, error?, attempt, createdAt, updatedAt}`。`status` 为 `awaiting_confirmation | queued | running | succeeded | failed | interrupted`，`stage` 为 `queued | preparing | picture | media | file`。旧客户端不传新 action，行为不变。
+- 任务按「作品 + 基准成片 + 修订号 + 改动指纹」去重；同一次点击重复到达只返回同一 `job.id`，不重复渲染。任务回执与成片文件放在同一持久卷；服务重启后，残留的 `queued/running` 一律读成 `interrupted`，不会显示为仍在运行。
+- `mailboxBookFilmUpdateStatus {storyId, jobId}` 返回 `{job}` 或 `{job:null}`；仅作品作者可读。`mailboxRetryBookFilmUpdate {storyId, jobId}` 只重启 `failed/interrupted` 的同一计划，不重新保存字段、不扩大范围。
+- 成功后新成片由网页登记的导出版本产生，`bookFilm` 的最新版即新版；客户端只有仍停留在基准成片时才自动切换，否则提示从版本入口打开。失败、中断或较旧任务后到，都保留当前播放版本与稿件。
+
+### 首次生成成片（2026-12-08）
+
+- 尚无成片但已有已确认分镜与时间轴时，`mailboxBookFilm` 对作者返回 `film:null`、`draft:{filmCreatedAt:0,...}`、`capabilities.canGenerate:true`；其他身份仍只得到空状态。`canEdit` 在首次生成前为 `false`，避免把“可生成”误当成“可更新旧片”。
+- 新 action `mailboxStartBookFilmExport {storyId, expectedStoryRevision}` 只对已验证作者开放。服务端确认没有现存成片、分镜非空、时间轴存在且修订号一致后，创建 `baseFilmCreatedAt:0` 的导出回执；否则返回 `conflict` 或 `empty` 并带原因。
+- 首次生成沿用同一任务回执、去重、进度与重启恢复；成功后新成片进入 `versions`，客户端仍停留在“无成片”状态时自动切到新版。缺少必需素材时由现有导出器返回具体失败原因，不用假成片替代。

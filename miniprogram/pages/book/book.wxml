@@ -15,10 +15,69 @@ module.exports = {status: status};
       <view wx:elif="{{error}}" class="film-message" aria-live="polite">
         {{error}}<button class="film-button" bindtap="openBookFilm">重试</button>
       </view>
-      <view wx:elif="{{!film}}" class="film-message">{{shared ? '这份分享没有可播放的成片。' : '这本书还没有可播放的成片。'}}</view>
-      <block wx:else>
+      <view wx:elif="{{!film && !(canGenerate && draft)}}" class="film-message">{{shared ? '这份分享没有可播放的成片。' : '这本书还没有可播放的成片。'}}</view>
+      <block wx:elif="{{film}}">
         <video id="book-film-player" class="film-player" src="{{film.url}}" controls
           object-fit="contain" bindtimeupdate="onBookFilmTime" binderror="onBookFilmError" />
+        <view wx:if="{{versions.length}}" class="film-versions" aria-label="成片版本">
+          <text class="film-versions-title">版本</text>
+          <button wx:for="{{versions}}" wx:key="createdAt" class="film-version {{item.current ? 'film-version-current' : ''}}"
+            data-exported-at="{{item.createdAt}}" bindtap="selectBookFilmVersion" disabled="{{editBusy}}">
+            {{item.label}}{{item.latest ? ' · 最新' : ''}}{{item.current ? ' · 正在看' : ''}}
+          </button>
+        </view>
+        <view wx:if="{{canEdit && draft}}" class="film-shot film-edit">
+          <view class="film-shot-name">分镜 · 点一镜修改</view>
+          <view wx:for="{{draft.shots}}" wx:key="shotId"
+            class="film-edit-row {{editShotId === item.shotId ? 'film-edit-row-active' : ''}}"
+            data-index="{{index}}" bindtap="selectFilmShot">
+            <text class="film-edit-number">第 {{item.shotNo}} 镜</text>
+            <text class="film-edit-preview">{{item.scriptText || item.title || '（还没有说明）'}}</text>
+          </view>
+          <view wx:if="{{editShotId}}" class="film-edit-form">
+            <label class="film-field">
+              <text class="film-field-name">说明</text>
+              <textarea class="film-textarea" value="{{editValues.scriptText}}" data-field="scriptText"
+                bindinput="onFilmFieldInput" maxlength="8000" auto-height show-confirm-bar="{{false}}" />
+            </label>
+            <label class="film-field">
+              <text class="film-field-name">台词</text>
+              <textarea class="film-textarea" value="{{editValues.dialogue}}" data-field="dialogue"
+                bindinput="onFilmFieldInput" maxlength="8000" auto-height show-confirm-bar="{{false}}" />
+            </label>
+            <label class="film-field">
+              <text class="film-field-name">运镜</text>
+              <textarea class="film-textarea" value="{{editValues.videoPrompt}}" data-field="videoPrompt"
+                bindinput="onFilmFieldInput" maxlength="8000" auto-height show-confirm-bar="{{false}}" />
+            </label>
+            <label class="film-field">
+              <text class="film-field-name">画面</text>
+              <textarea class="film-textarea" value="{{editValues.promptDraft}}" data-field="promptDraft"
+                bindinput="onFilmFieldInput" maxlength="8000" auto-height show-confirm-bar="{{false}}" />
+            </label>
+            <label class="film-field">
+              <text class="film-field-name">声音</text>
+              <textarea class="film-textarea" value="{{editValues.sound}}" data-field="sound"
+                bindinput="onFilmFieldInput" maxlength="8000" auto-height show-confirm-bar="{{false}}" />
+            </label>
+            <button class="film-button" bindtap="updateFilm" loading="{{editBusy}}"
+              disabled="{{editBusy || !editDirty || updateRunning}}">更新</button>
+          </view>
+          <view wx:if="{{updateRunning || updateJob}}" class="film-update-state">
+            <text class="film-gesture" aria-live="polite">{{updateStage}}</text>
+            <button wx:if="{{updateJob && (updateJob.status === 'failed' || updateJob.status === 'interrupted')}}"
+              class="film-button" bindtap="retryFilmUpdate" loading="{{editBusy}}" disabled="{{editBusy}}">重试更新</button>
+          </view>
+          <text wx:if="{{editNotice}}" class="film-gesture" aria-live="polite">{{editNotice}}</text>
+        </view>
+        <view wx:elif="{{draft && !forwarded}}" class="film-shot">
+          <view class="film-shot-name">分镜</view>
+          <view wx:for="{{draft.shots}}" wx:key="shotId" class="film-storyboard-section">
+            <view class="film-shot-name">第 {{item.shotNo}} 镜{{item.title ? ' · ' + item.title : ''}}</view>
+            <text user-select="true" class="film-shot-detail">{{item.scriptText}}</text>
+            <text wx:if="{{item.dialogue}}" user-select="true" class="film-shot-detail">台词：{{item.dialogue}}</text>
+          </view>
+        </view>
         <view wx:if="{{forwarded && film.storyboard.length}}" class="film-shot">
           <view class="film-shot-name">分镜</view>
           <view wx:for="{{film.storyboard}}" wx:key="index" class="film-storyboard-section">
@@ -40,6 +99,24 @@ module.exports = {status: status};
         <text wx:elif="{{forwarded}}" class="film-gesture">想编辑这个故事，可以请好友发「邀请一起完成」卡片。</text>
         <text wx:if="{{saveError}}" class="film-message" aria-live="polite">{{saveError}}</text>
       </block>
+      <block wx:else>
+        <view class="film-shot">
+          <view class="film-shot-name">这本书还没有成片</view>
+          <text class="film-gesture">从已确认的分镜生成第一版成片，会使用现有素材。</text>
+          <view wx:for="{{draft.shots}}" wx:key="shotId" class="film-storyboard-section">
+            <view class="film-shot-name">第 {{item.shotNo}} 镜{{item.title ? ' · ' + item.title : ''}}</view>
+            <text class="film-shot-detail">{{item.scriptText}}</text>
+          </view>
+          <button class="film-button" bindtap="generateBookFilm" loading="{{editBusy}}"
+            disabled="{{editBusy || updateRunning}}">生成成片</button>
+          <view wx:if="{{updateRunning || updateJob}}" class="film-update-state">
+            <text class="film-gesture" aria-live="polite">{{updateStage}}</text>
+            <button wx:if="{{updateJob && (updateJob.status === 'failed' || updateJob.status === 'interrupted')}}"
+              class="film-button" bindtap="retryFilmUpdate" loading="{{editBusy}}" disabled="{{editBusy}}">重试生成</button>
+          </view>
+          <text wx:if="{{editNotice}}" class="film-gesture" aria-live="polite">{{editNotice}}</text>
+        </view>
+      </block>
     </view>
   </scroll-view>
 </template>
@@ -48,7 +125,7 @@ module.exports = {status: status};
     <button class="book-nav-back" bindtap="mailboxBookBack" aria-label="返回">‹</button>
     <view class="book-nav-title">{{bookFilmOpen ? '成片' : mailboxBook.title || '书籍目录'}}</view>
   </view>
-  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, canSave: forwardedFilm && filmSaveSource, forwarded: forwardedFilm, savingCopy: shelfSaving, saveError: shelfError, shared: !directVideo}}" />
+  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, canSave: forwardedFilm && filmSaveSource, forwarded: forwardedFilm, savingCopy: shelfSaving, saveError: shelfError, shared: !directVideo, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice, canGenerate: bookFilmCanGenerate, updateJob: filmUpdateJob, updateStage: filmUpdateStage, updateRunning: filmUpdateRunning}}" />
   <scroll-view wx:else class="reading-panel contents-view" scroll-y scroll-into-view="{{mailboxScrollTarget}}">
     <view class="panel-content contents-content">
       <view wx:if="{{mailboxBookError}}" class="film-message">{{mailboxBookError}}<button class="film-button" bindtap="loadMailboxBook">重试</button></view>
@@ -89,7 +166,7 @@ module.exports = {status: status};
       <button bindtap="showMore" aria-label="更多操作">操作</button>
     </block>
   </view>
-  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice}}" />
+  <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice, canGenerate: bookFilmCanGenerate, updateJob: filmUpdateJob, updateStage: filmUpdateStage, updateRunning: filmUpdateRunning}}" />
   <scroll-view wx:if="{{openingChapter}}" class="reading-panel" scroll-y>
     <view class="panel-content">
       <view class="contents-section serif">{{openingChapter.title || '还没起名字'}}</view>

@@ -257,3 +257,52 @@ test("oversize moderation requests preserve complete Unicode text through WeChat
   await assert.rejects(runMailbox(request, context, { post, moderate: async () => ++checked === 1 }), /CONTENT_REJECTED/);
   assert.equal(checked, 2);
 });
+
+test("film update actions forward only validated edits and job receipts", () => {
+  const { shape } = require("../cloudfunctions/drinkingTimeBridge/mailbox");
+  const edits = [{ shotId: "stable-1", field: "sound", value: "雨声" }];
+  assert.deepEqual(
+    mailboxBody({ action: "mailboxStartBookFilmUpdate", storyId: "story-paper", filmCreatedAt: 5,
+      expectedStoryRevision: 2, edits, subject: "forged", userId: 9 }, context),
+    { action: "startBookFilmUpdate", subject: subjectFor(context.APPID, context.OPENID),
+      storyId: "story-paper", filmCreatedAt: 5, expectedStoryRevision: 2, edits });
+  assert.throws(() => mailboxBody({ action: "mailboxStartBookFilmUpdate", storyId: "bad",
+    filmCreatedAt: 5, expectedStoryRevision: 2, edits }, context));
+  assert.throws(() => mailboxBody({ action: "mailboxStartBookFilmUpdate", storyId: "story-paper",
+    filmCreatedAt: 5, expectedStoryRevision: 2, edits: [{ shotId: "stable-1", field: "unknown", value: "x" }] }, context));
+  assert.deepEqual(mailboxBody({ action: "mailboxBookFilmUpdateStatus", storyId: "story-paper", jobId: id }, context),
+    { action: "bookFilmUpdateStatus", subject: subjectFor(context.APPID, context.OPENID),
+      storyId: "story-paper", jobId: id });
+  assert.throws(() => mailboxBody({ action: "mailboxRetryBookFilmUpdate", storyId: "story-paper", jobId: "bad" }, context));
+  const plan = { status: "ready", actions: [], changedShotIds: [], reusedShotIds: [],
+    generatedMedia: [], renderRequired: true, requiresQuote: true };
+  const job = { id, storyId: 1, baseFilmCreatedAt: 5, storyRevision: 3, fingerprint: "a".repeat(64),
+    status: "awaiting_confirmation", attempt: 1, createdAt: 1, updatedAt: 2, plan };
+  assert.equal(shape("startBookFilmUpdate")("application/json",
+    { status: "quote_required", storyRevision: 3, plan, job }), null);
+  assert.equal(shape("bookFilmUpdateStatus")("application/json", { job }), null);
+  assert.equal(shape("bookFilmUpdateStatus")("application/json", { job: null }), null);
+  assert.equal(shape("retryBookFilmUpdate")("application/json", { job }), null);
+  assert.equal(shape("bookFilmUpdateStatus")("application/json", { job: { ...job, plan: null } }), "bridge_unavailable");
+});
+
+test("first-render state and actions accept a zero base film and stay author-scoped", () => {
+  const { shape } = require("../cloudfunctions/drinkingTimeBridge/mailbox");
+  assert.deepEqual(mailboxBody({ action: "mailboxStartBookFilmExport", storyId: "story-paper",
+    expectedStoryRevision: 2, subject: "forged" }, context),
+    { action: "startBookFilmExport", subject: subjectFor(context.APPID, context.OPENID),
+      storyId: "story-paper", expectedStoryRevision: 2 });
+  assert.throws(() => mailboxBody({ action: "mailboxStartBookFilmExport", storyId: "story-paper",
+    expectedStoryRevision: -1 }, context));
+  const plan = { status: "ready", actions: [{ kind: "timeline", shotIds: ["stable-1"] }],
+    changedShotIds: ["stable-1"], reusedShotIds: [], generatedMedia: [],
+    renderRequired: true, requiresQuote: false };
+  const job = { id, storyId: 1, baseFilmCreatedAt: 0, storyRevision: 2, fingerprint: "a".repeat(64),
+    status: "queued", stage: "queued", attempt: 1, createdAt: 1, updatedAt: 2, plan };
+  assert.equal(shape("startBookFilmExport")("application/json",
+    { status: "queued", storyRevision: 2, plan, job }), null);
+  const draft = { storyId: 1, filmCreatedAt: 0, storyRevision: 2,
+    shots: [{ shotId: "stable-1", shotNo: 1, scriptText: "说明" }] };
+  assert.equal(shape("bookFilm")("application/json", { film: null, versions: [], draft,
+    capabilities: { canPlay: false, canEdit: false, canGenerate: true, canShare: false } }), null);
+});
