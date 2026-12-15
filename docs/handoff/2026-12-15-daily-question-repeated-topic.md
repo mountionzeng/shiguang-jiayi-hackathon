@@ -73,3 +73,37 @@
 **集成注意（更新）**：线上 `chatInterview` 已与本地 `main` 不一致；正式出码前必须把
 `fix/daily-question-repeated` 合入 main（PR + CI）并重新下载比对生成证据。本轮交付为
 `preview-qr-fixed-20261215.png`（开发版预览码，源提交 `f5ff5c1` + 线上修复版云函数）。
+
+## 后续迭代 2（用户反馈「新的二维码用手机扫了很多遍，还是无法生成新问题」）
+复现方式：模拟器不清理缓存连续换题，抓 `cloud.callFunction:fail` 的 `errMsg`。
+旧版 10 轮 5 次失败，原因码为 `DAILY_QUESTION_REPEATED` ×4、`DAILY_TOPIC_INVALID` ×1：
+**校验层在模型已付费回答之后直接丢弃整条结果**，客户端只能显示「没能生成新问题」。
+手机反复扫码时本地历史不断变长，模型越难找到未用过的 anchor，命中率持续下降。
+
+同时发现第二个瓶颈：`chatInterview` 函数上限 60s、每日一问主动 35s 截断，而提示词里的
+`recentQuestions`/`recentTopics` 随换题次数无限增长，慢供应商常跑到 40s 以上，
+表现为 `AbortError: The operation was aborted`（也与「扫很多遍」正相关）。
+
+| 提交 | 内容 | 电脑验证（不清缓存连续换题） |
+|---|---|---|
+| `60cf6ed` | 一次调用返回 3 个候选、逐个挑首个合法；非法 focus/gap 降级不丢弃 | 15 轮 9 失败，全部 `AbortError`（输出变长撞 35s） |
+| `5c297bd` | 每日一问模型预算 35s→40s | 15 轮 9 失败 |
+| `fdd06ef` | 候选 3→2 | 15 轮 8 失败（仍以 `AbortError` 为主） |
+| `4f2a531` | 送进模型的历史有界化为最近 24 条（校验仍用全量历史） | 15 轮 11 失败，`DAILY_NO_VALID_CANDIDATE` 增多 |
+| `8bcf2c4` | 线索耗尽时兜底返回最不坏且通过全部硬校验的问题；预算 48s | 10 轮 2 失败（纯超时），零 `DAILY_*` |
+| `bcfc694` | 客户端对超时在同一 `computeRequestId` 下自动重试一次 | **12 轮 12 成功 / 12 条不同问题 / 零错误** |
+
+要点：`validateDailyQuestion` 兼容数组/单对象两种输出契约；单对象（旧契约）保持严格行为不变，
+因此既有防重复断言全部保留。`transientDailyFailure` 只对 `AbortError` 一类超时重试，
+不对 `DAILY_*` 校验失败重试，避免重复付费；`withComputeRequest` 复用同一算力请求 ID 供账本去重。
+
+**最终状态**：`npm run check` 1983 pass / 0 fail，`test:regressions` 527 全绿，`git diff --check` 通过。
+线上 `chatInterview` = `8bcf2c4`（客户端改动不部署），下载快照
+`cloud-snapshot-multicand-20261215/chatInterview` 与本地逐字节一致。
+出码项目切换到本工作树后，模拟器真链路累计 25 次点击无「没能生成新问题」。
+新码 `preview-qr-fixed2-20261215.png`（main 包 2077864 B，比旧码 2077321 B 多 543 B，
+说明客户端重试代码确实进了预览包；旧「新码」与开发版码包大小完全相同，只换了云函数）。
+
+**集成注意（再次更新）**：线上 `chatInterview` 与本地 main 仍不一致；`fix/daily-question-repeated`
+现有 7 个修复提交未合入 main。正式「更新版本」前须 PR + CI 合入、重新下载 7 函数比对生成
+`cloud-evidence`，并补齐 8 项真机 flows / cleanedUp / visualChecked / completedAt。
