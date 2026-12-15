@@ -10,7 +10,12 @@ export interface DailyTopic {anchor:string; focus:'experience'|'choice'|'feeling
 export interface DailyQuestion {text:string; dimension:InterviewDimension; sourceId:string; anchor:string; generationMode:'cloud-ai'; focus?:DailyTopic['focus']; gap?:string}
 interface Entry {version:string; day:string; question?:DailyQuestion; history:string[]; topics?:DailyTopic[]}
 const HISTORY_LIMIT = 128;
-const questionKey = (value:string) => value.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,'');
+// The devtools compiler rewrites regex literals into runtime RegExp(...) calls.
+// Unicode property escapes are not understood by every phone JS
+// engine, so the old key threw "SyntaxError: Invalid regular expression" right
+// when the cache compared a freshly generated question with its history. Keep
+// only letters, digits and CJK ideographs with an ES5-safe character class.
+export const questionKey = (value:string) => value.normalize('NFKC').toLowerCase().replace(/[^0-9a-z\u3400-\u9fff]+/g,'');
 function validTopics(value:unknown):DailyTopic[] {
   return Array.isArray(value) ? value.filter((item):item is DailyTopic => Boolean(item && typeof item.anchor==='string' && item.anchor.length>=4 && item.anchor.length<=60 && ['experience','choice','feeling','impact','expression'].includes(item.focus) && typeof item.gap==='string' && item.gap.length>=4 && item.gap.length<=80)).slice(-HISTORY_LIMIT) : [];
 }

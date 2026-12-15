@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DailyQuestionCache,transientDailyFailure,dailyFailureReason,dailyFailureText,recordDailyConsent} from '../miniprogram/services/dailyQuestion';
+import {readFileSync} from 'node:fs';
+import {DailyQuestionCache,questionKey,transientDailyFailure,dailyFailureReason,dailyFailureText,recordDailyConsent} from '../miniprogram/services/dailyQuestion';
 const question = (text:string) => ({text,dimension:'feeling' as const,sourceId:'m1',anchor:'蓝色旧书',generationMode:'cloud-ai' as const});
 test('daily cache deduplicates requests, refreshes on day or article changes, and sends history',async()=>{
  const cache=new DailyQuestionCache(); let calls=0; let history:string[]=[];
@@ -134,4 +135,17 @@ test('a phone-side SyntaxError is located from the gateway stack without leaking
  assert.equal(dailyFailureReason(new Error('SyntaxError: Unexpected end of JSON input')),'SYNTAX_UNEXPECTED_END_OF_JSON_INPUT');
  // A bare SyntaxError with no message stays bounded and leaks no user text.
  assert.equal(dailyFailureReason({name:'SyntaxError'}),'SYNTAX');
+});
+
+test('the client history key uses no regex feature a phone engine cannot compile',()=>{
+ const source=readFileSync('miniprogram/services/dailyQuestion.ts','utf8');
+ // The devtools compiler turns literals into runtime RegExp(...) calls, so an
+ // unsupported escape throws "SyntaxError: Invalid regular expression" only on
+ // the phone, right when the daily question cache compares its history.
+ for(const forbidden of ['\\p{','\\P{','(?<=','(?<!','new RegExp(']) {
+  assert.ok(!source.includes(forbidden),'client must not use '+forbidden);
+ }
+ assert.equal(questionKey(' 你，好吗？'),questionKey('你好吗'));
+ assert.equal(questionKey('ＡＢＣ１２３'),questionKey('abc123'));
+ assert.notEqual(questionKey('你最近怎么样？'),questionKey('那年发生了什么？'));
 });
