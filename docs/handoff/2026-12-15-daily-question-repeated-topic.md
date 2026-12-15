@@ -40,3 +40,36 @@
    `cloud-evidence`（`verifiedAt` 24h 窗口重新起算），不可沿用 17:15 的旧证据出码。
 2. 本分支不含本轮 AI 改动；若部署 `feat/daily-question-tendency` 则会一并上线其 5 个提交，属「更新版本」范围，需另行授权。
 3. 正式体验版码门禁仍缺 5 项真机 flows、cleanedUp/visualChecked/completedAt；本轮只出开发版预览码。
+
+## 后续迭代（用户要求「改好以后直接在电脑上试一下，OK 了再给我」）
+按用户授权，用清单内 `--only chatInterview` 部署并按红线做部署前/后源码下载对照，在模拟器真链路反复验证。
+部署路径需用小写 `New project`（`inspectDeploymentSource` 的 `fs.realpathSync` 与 git toplevel 大小写不一致，
+大写 `New Project` 会报 "Deploy from the project worktree root."）。
+
+| 提交 | 内容 | 电脑验证 |
+|---|---|---|
+| `e4fa3bc` | 收紧重复主题判定 | 8 轮 1 次失败（`DAILY_QUESTION_INVALID`，模型输出不合规） |
+| `013fe9f` | 加超长文本规范化 + 提示句 | 10 轮 6 次失败、干净缓存 6 轮 4 次失败 |
+| `85c94ed` | **回滚提示句**（A/B 证明它让模型输出变差） | — |
+| `e122090` | 拆安全原因码诊断 | 定位到 `DAILY_QUESTION_INVALID_DIMENSION` 与真·高置信重复 |
+| `c943abc` | 非法 dimension 回退安全默认值，保留超长文本规范化 | **干净缓存 10 轮 9 成功 / 1 次真重复去重** |
+
+诊断码只含枚举/长度/布尔等安全摘要，不记模型输出或素材原文。最终线上为 `c943abc`，`cli cloud functions info` 验证 Active。
+
+**最终改动**（相对基线）：`sameExcerpt` 高置信重叠判定、`boundedQuestionText` 保留最后一个短问句、
+非法 dimension 回退 `event`/`feeling`、拆分的 `DAILY_QUESTION_INVALID_*` 原因码；提示词已恢复基线原文。
+`npm run check` **1979 pass / 0 fail**，typecheck 通过；`test:regressions` 523 全绿；`git diff --check` 通过。
+
+**证据与快照**（会话工作区 `/Users/yuandai/WorkBuddy/2026-12-15-16-47-05/`）：
+`cloud-snapshot-predailyfix-20261215/chatInterview`（部署前线上源码，与本地 main 一致）、
+`cloud-snapshot-postdailyfix-20261215/chatInterview`、`cloud-snapshot-final-20261215/`（部署后 7 函数）、
+`cloud-evidence-fix-20261215.json`（`verifiedAt=2026-12-15T12:57:45.347Z`，chatInterview digest
+`86b8021a…`，其余 6 个与 17:15 证据一致）。旧 `cloud-evidence-20261215.json` 已失真，不可沿用。
+
+**剩余边界（如实记录）**：10 轮里 1 次 `DAILY_QUESTION_REPEATED` 是模型确实生成了高置信重复主题，
+属产品有意的防重复，但客户端仍统一显示「这次没能生成新问题，点换一个问题重试」。要完全消除该文案
+需改客户端兜底或加一次受限模型重试（**会产生额外调用与费用**），已超出本轮授权，留待「更新版本」时决定。
+
+**集成注意（更新）**：线上 `chatInterview` 已与本地 `main` 不一致；正式出码前必须把
+`fix/daily-question-repeated` 合入 main（PR + CI）并重新下载比对生成证据。本轮交付为
+`preview-qr-fixed-20261215.png`（开发版预览码，源提交 `f5ff5c1` + 线上修复版云函数）。
