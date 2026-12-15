@@ -19,6 +19,7 @@ const { previewBookExport, exportBookImages } = require('./bookExports');
 const { memoryExportSource } = require('./memoryExports');
 const { encodeStateResponse } = require('./stateTransport');
 const { readHistory } = require('./history');
+const { readMemoryDocument, writeStoryBrief } = require('./memoryDocument');
 const { prepareInvitation } = require('./prepareInvitation');
 const { listFriendLetters, publishFriendLetters } = require('./friendLetters');
 
@@ -274,6 +275,8 @@ function createStoryService(repo, options = {}) {
     let result;
     if (action === 'state') result = await measure('state.load',()=>handlers.state(ctx,{view:event.view}));
     else if (action === 'history' || action === 'revision') result = await readHistory(guardedRepo,ctx,event);
+    else if (action === 'memoryDocument') result = await readMemoryDocument(guardedRepo,ctx,event);
+    else if (action === 'storyBrief') result = await writeStoryBrief(guardedRepo,ctx,event);
     else if (action === 'migrate') result = await handlers.migrate(ctx);
     else if (action === 'context') result = await handlers.aiContext(ctx, event);
     else if (action === 'memberAdd') result = await handlers.memberAdd(ctx, event);

@@ -1,6 +1,6 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {PATH,WRITE_PATH,MEDIA_PATH,CARD_PATH,sign,readAuthoritativeStory,writeAuthoritativeStory,readAuthoritativeMedia,authoritativeShareCard}=require('../cloudfunctions/storyDesktopAccess/core');
+const {PATH,WRITE_PATH,MEDIA_PATH,CARD_PATH,sign,readAuthoritativeStory,writeAuthoritativeStory,readAuthoritativeMedia,authoritativeShareCard}=require('../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/core');
 const storyCore=require('../cloudfunctions/storyBooks/core');
 
 function fixture(mode='legacy'){

@@ -1,8 +1,9 @@
 const {MAX_SAMPLE_BYTES,validateInspectedSample}=require('./sampleAccess');
 const {isTrainingTextValid,trainingTextExpiresAt}=require('./voicePolicy');
 const CREATE_UNKNOWN_ERROR={code:'VOICE_CREATE_UNKNOWN',message:'腾讯云是否受理尚不明确，不会自动重复提交'};
+const TRAINING_PRICE_MISSING={code:'VOICE_TRAINING_PRICE_NOT_CONFIGURED',message:'声音复刻训练尚未核验算力报价，暂不接受新训练'};
 
-function createVoiceJobProcessor({repo,provider,storage,inspectWav,now=()=>new Date().toISOString()}) {
+function createVoiceJobProcessor({repo,provider,storage,inspectWav,authorizeTraining=()=>false,now=()=>new Date().toISOString()}) {
   if(!repo||!provider||!storage||typeof inspectWav!=='function')throw new Error('VOICE_JOB_CONFIG_REQUIRED');
   const transition=async(profile,expectedStatus,patch)=>{
     const updated={...patch,updatedAt:now()};
@@ -12,6 +13,9 @@ function createVoiceJobProcessor({repo,provider,storage,inspectWav,now=()=>new D
   async function process(job) {
     const profile=await repo.getVoiceProfile(job.familyId,job.profileId);
     if(!profile||profile.generation!==job.generation||profile.status==='disabled'||profile.status==='deleting')return {status:'stale'};
+    if(['preparing_text','sample_registered','detected'].includes(profile.status) && !await authorizeTraining(profile)){
+      return transition(profile,profile.status,{status:'failed',error:TRAINING_PRICE_MISSING});
+    }
     if(profile.status==='preparing_text') {
       const fetching=await transition(profile,'preparing_text',{status:'fetching_text'});
       if(fetching.status==='stale')return fetching;
@@ -77,4 +81,4 @@ function createVoiceJobProcessor({repo,provider,storage,inspectWav,now=()=>new D
   return {process,cleanup};
 }
 
-module.exports={createVoiceJobProcessor};
+module.exports={createVoiceJobProcessor,TRAINING_PRICE_MISSING};

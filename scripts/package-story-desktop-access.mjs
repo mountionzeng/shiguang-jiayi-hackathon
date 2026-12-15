@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,10 +14,19 @@ export function packageStoryDesktopAccess(cloudRoot = defaultRoot) {
   const packageJson = readFileSync(path.join(root, 'storyDesktopAccess/package.json'), 'utf8');
   const configJson = readFileSync(path.join(root, 'storyDesktopAccess/config.json'), 'utf8');
   const dependencies = JSON.parse(packageJson).dependencies || {};
+  // Two supported source layouts:
+  // - modular (deployed): entry is storyDesktopAccess/modules/storyDesktopAccess/index.js and
+  //   sibling modules live under storyDesktopAccess/modules/. Scan base is that modules dir so
+  //   artifact keys are "storyDesktopAccess/index.js", "storyBooks/exports.js", etc.
+  // - legacy split: entry is storyDesktopAccess/index.js, scan base is the cloudfunctions root.
+  const modularEntry = path.join(root, 'storyDesktopAccess/modules/storyDesktopAccess/index.js');
+  const modular = existsSync(modularEntry);
+  const scanRoot = modular ? path.join(root, 'storyDesktopAccess/modules') : root;
+  const entry = modular ? modularEntry : path.join(root, 'storyDesktopAccess/index.js');
   const files = new Map();
   function visit(candidate) {
     const absolute = realpathSync(candidate);
-    const relative = path.relative(root, absolute);
+    const relative = path.relative(scanRoot, absolute);
     if (relative.startsWith('..') || path.isAbsolute(relative) || !/\.(js|json)$/.test(relative)) {
       throw new Error('Dependency is outside the cloud source boundary or has an unsupported extension');
     }
@@ -48,7 +57,7 @@ export function packageStoryDesktopAccess(cloudRoot = defaultRoot) {
     walk(tree);
   }
   // Resolve everything before producing any artifact; missing siblings fail locally.
-  visit(path.join(root, 'storyDesktopAccess/index.js'));
+  visit(entry);
   const output = path.join(mkdtempSync(path.join(tmpdir(), 'shiguang-desktop-package-')), 'storyDesktopAccess');
   mkdirSync(output);
   for (const [relative, source] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
