@@ -108,3 +108,19 @@ test('only the exact same excerpt with the same angle stays a repeated topic', (
  assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'choice',gap:'你选择先讲哪一段'}),sources,[],used).focus,'choice');
  assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'experience',gap:'别的未知内容'}),sources,[]).focus,'experience');
 });
+
+test('a paid answer with extra setup is trimmed to its final short question instead of rejected', () => {
+ const sources=[{id:'m1',memoryId:'m1',text:'旧书是毕业时老师送给我的。'}];
+ const anchor='旧书是毕业时老师送给我的';
+ const setup='这和那本旧书有关，也和你后来一直留着它的习惯有关。'.repeat(3);
+ const question='你想留下哪次一起读书的场景？';
+ const result=validateDailyQuestion(JSON.stringify({dimension:'event',text:setup+question,sourceId:'m1',anchor}),sources,[]);
+ assert.equal(result.text,question);
+ assert.ok(result.text.length<=80 && /[？?]/.test(result.text));
+ const short='这和那本旧书有关，你想留下哪次一起读书的场景？';
+ assert.equal(validateDailyQuestion(JSON.stringify({dimension:'event',text:short,sourceId:'m1',anchor}),sources,[]).text,short);
+ const messages=dailyMessages({title:'虚构旧书',sources},[],[]);
+ assert.match(messages[0].content,/text只放一个以问号结尾/);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({dimension:'event',text:'很长'.repeat(50),sourceId:'m1',anchor}),sources,[]),/DAILY_QUESTION_INVALID/);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor}),sources,[]),/DAILY_QUESTION_INVALID/);
+});
