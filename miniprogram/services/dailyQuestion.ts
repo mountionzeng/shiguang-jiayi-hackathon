@@ -118,6 +118,15 @@ const CLOUD_MESSAGE_CODES:ReadonlyArray<[RegExp,string]> = [
 const REASON_CODE = /\b(DAILY_[A-Z0-9_]+(?::[A-Z0-9_,]+)?|AI_[A-Z0-9_]+|IDENTITY_[A-Z0-9_]+|CONSENT_[A-Z0-9_]+|NO_DAILY_SOURCES|STORY_[A-Z0-9_]+|INVALID_STORY_ID|LOGIN_REQUIRED|EMPTY_MODEL_OUTPUT|INVALID_(?:JSON|MODEL)_OUTPUT|MODEL_REQUEST_FAILED_[0-9]+|MATERIAL_CONTEXT_TOO_LONG|COMPUTE_[A-Z0-9_]+|INSUFFICIENT_COMPUTE|PRICE_NOT_CONFIGURED|IDEMPOTENCY_KEY_REQUIRED|AUTH_REQUIRED|APP_ID_MISMATCH|INVALID_COMPUTE_[A-Z0-9_]+|INVALID_OPENID|AbortError|SyntaxError|ETIMEDOUT|ECONNRESET)\b/;
 /** wx.cloud strips the code but leaves the gateway's SyntaxError stack in errMsg.
  *  Encode only the frame, JSON position and errCode - never the message itself. */
+const KNOWN_SYNTAX:ReadonlyArray<[string,string]> = [
+  ['Unexpected end of JSON input','UNEXPECTED_END_OF_JSON_INPUT'],
+  ['Unexpected non-whitespace character','UNEXPECTED_NON_WHITESPACE'],
+  ['Unexpected token','UNEXPECTED_TOKEN'],
+  ['Invalid or unexpected token','INVALID_TOKEN'],
+  ['Invalid regular expression','INVALID_REGEXP'],
+  ['Unterminated string','UNTERMINATED_STRING'],
+  ['Bad escaped character','BAD_ESCAPE'],
+];
 function syntaxDiagnostic(detail:string):string {
   const parts=['SYNTAX'];
   const frame=/([A-Za-z0-9_-]+)\.js:(\d+):\d+/.exec(detail);
@@ -126,6 +135,11 @@ function syntaxDiagnostic(detail:string):string {
   if(frame) parts.push(frame[1].replace(/[^A-Za-z0-9]/g,'').toUpperCase().slice(0,16)+'L'+frame[2].slice(0,6));
   if(position) parts.push('P'+position[1].slice(0,8));
   if(errCode) parts.push('E'+errCode[1]);
+  // Strip every non-ASCII byte before looking at the message, then match only
+  // fixed engine phrases. No model output or user text can reach the status bar.
+  const ascii=detail.replace(/[^\x20-\x7e]/g,' ').toLowerCase();
+  const known=KNOWN_SYNTAX.find(([phrase])=>ascii.includes(phrase.toLowerCase()));
+  if(known) parts.push(known[1]);
   return parts.join('_').slice(0,64);
 }
 export function syntaxFailure(error:unknown):boolean {

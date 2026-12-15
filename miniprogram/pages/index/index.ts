@@ -813,11 +813,13 @@ Page({
         dailyStatus:"已结合保存的故事更新"});
     } catch (error) {
       if (requestId !== this.dailyRequestId) return;
-      this.setData({dailyStatus:dailyFailureText(error)});
+      const status=dailyFailureText(error);
+      this.setData({dailyStatus:status});
       logLoadError("daily-question", error);
-      // A manual tap must still change the question when the cloud cannot
-      // answer. The status above keeps the real reason visible for diagnosis.
-      if (manual) this.rotateLocalQuestion();
+      // Any status that promises a replacement must actually replace the
+      // question, whether the failed call was a manual tap or an auto refresh.
+      // The status keeps the real reason visible for diagnosis.
+      if (manual || /已为你换一个问题/.test(status)) this.rotateLocalQuestion();
     } finally {
       if (requestId === this.dailyRequestId) this.setData({dailyLoading:false});
     }

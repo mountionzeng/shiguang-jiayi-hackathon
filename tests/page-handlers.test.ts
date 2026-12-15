@@ -5251,3 +5251,23 @@ test('a manual tap whose AI call fails still rotates the local question and show
  assert.equal(home.data.dailyAi,false);
  assert.equal(home.data.dailyLoading,false);
 });
+
+test('an auto refresh promising a replacement actually rotates on a phone-side SyntaxError',async context=>{
+ const initial=createInitialRoomState();const storage=installWxMock(initial);context.after(storage.restore);
+ const priorApp=Object.getOwnPropertyDescriptor(globalThis,'getApp');
+ Object.defineProperty(globalThis,'getApp',{configurable:true,value:()=>({globalData:{cloudReady:true,aiReady:true}})});
+ context.after(()=>{if(priorApp)Object.defineProperty(globalThis,'getApp',priorApp);else delete (globalThis as any).getApp});
+ const wxMock=(globalThis as any).wx;const get=wxMock.getStorageSync;
+ wxMock.getStorageSync=(key:string)=>key==='aiConsentDecision'?{granted:true,version:1}:get(key);
+ wxMock.cloud={callFunction:async()=>{throw {name:'SyntaxError'};}};
+ const home=instantiate(await pageDefinition('index'));home.roomSnapshot=initial;
+ // A fresh scope keeps the shared cache singleton from short-circuiting generate.
+ home.setData({hasProfile:true,recommendedSourceId:'daily-auto-syntax-'+Date.now(),currentStoryTitle:'测试',recommendedQuestion:'原来的问题'});
+ const offsetBefore=(home as any).recommendationOffset;
+ await callPage(home,'updateDailyQuestion');
+ assert.match(String(home.data.dailyStatus),/已为你换一个问题/);
+ assert.match(String(home.data.dailyStatus),/SYNTAX/);
+ assert.notEqual((home as any).recommendationOffset,offsetBefore,'the promise in the status must be kept');
+ assert.notEqual(home.data.recommendedQuestion,'原来的问题');
+ assert.equal(home.data.dailyLoading,false);
+});

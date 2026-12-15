@@ -125,10 +125,13 @@ test('cloud failures outside the old whitelist become readable, data-free reason
 test('a phone-side SyntaxError is located from the gateway stack without leaking user text',()=>{
  const gateway='cloud.callFunction:fail Error: errCode: -504002 functions execute fail | errMsg: SyntaxError: Unexpected token 我 in JSON at position 12\n    at parseDailyCandidates (/var/user/dailyQuestion.js:163:20)\n    at generateDailyQuestion (/var/user/index.js:448:19)';
  const reason=dailyFailureReason({errMsg:gateway});
- assert.equal(reason,'SYNTAX_DAILYQUESTIONL163_P12_E-504002');
+ assert.equal(reason,'SYNTAX_DAILYQUESTIONL163_P12_E-504002_UNEXPECTED_TOKEN');
  assert.doesNotMatch(reason,/岱|一切进展|Unexpected/);
  assert.match(dailyFailureText({errMsg:gateway}),/已为你换一个问题/);
  assert.doesNotMatch(dailyFailureText({errMsg:gateway}),/点换一个问题重试/);
- // An SDK-side parse failure has no cloud frame but still gets a bounded code.
- assert.equal(dailyFailureReason(new Error('SyntaxError: Unexpected token o in JSON at position 1')),'SYNTAX_P1');
+ // A phone-side SDK failure has no cloud frame but still gets a bounded code.
+ assert.equal(dailyFailureReason(new Error('SyntaxError: Unexpected token o in JSON at position 1')),'SYNTAX_P1_UNEXPECTED_TOKEN');
+ assert.equal(dailyFailureReason(new Error('SyntaxError: Unexpected end of JSON input')),'SYNTAX_UNEXPECTED_END_OF_JSON_INPUT');
+ // A bare SyntaxError with no message stays bounded and leaks no user text.
+ assert.equal(dailyFailureReason({name:'SyntaxError'}),'SYNTAX');
 });
