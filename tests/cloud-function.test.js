@@ -1169,9 +1169,10 @@ test('article composition receives the entire explicit context and rejects overs
  const old={...process.env},fetch=global.fetch;process.env.ORGANIZE_AI_API_KEY='test';process.env.ORGANIZE_AI_MODEL='test';
  context.after(()=>{global.fetch=fetch;for(const k of ['ORGANIZE_AI_API_KEY','ORGANIZE_AI_MODEL']){if(old[k]===undefined)delete process.env[k];else process.env[k]=old[k];}});
  let payload;global.fetch=async(_url,options)=>{payload=JSON.parse(options.body);return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({title:'纸船',body:'虚构纸船顺流而去。',summary:'纸船',emotions:[],people:[],places:[]})}}]})};};
- const basis='开头不可丢'+ '甲'.repeat(1000)+'结尾不可丢';
+ // 线上新版：basisText 上限固定 500（不再按 articleContext 放宽到 40000）。
+ const basis='开头不可丢'+ '甲'.repeat(400)+'结尾不可丢';
  const event={inlineAnswer:true,articleContext:true,transcript:['请写下一段'],writingMode:'compose',basisText:basis};
  await organizeMemoryMain(event);assert.ok(JSON.stringify(payload.messages).includes(basis));
- await assert.rejects(organizeMemoryMain({...event,basisText:'甲'.repeat(40001)}),/WRITING_BASIS_TOO_LONG/);
- await assert.rejects(organizeMemoryMain({...event,articleContext:false}),/WRITING_BASIS_TOO_LONG/);
+ await assert.rejects(organizeMemoryMain({...event,basisText:'甲'.repeat(501)}),/WRITING_BASIS_TOO_LONG/);
+ await assert.rejects(organizeMemoryMain({...event,articleContext:false,basisText:'甲'.repeat(501)}),/WRITING_BASIS_TOO_LONG/);
 });

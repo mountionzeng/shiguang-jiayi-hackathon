@@ -1,5 +1,4 @@
 const {StoryAudioError,assertUnrestrictedStory,sourceSnapshot}=require('./core');
-const OPERATIONS='audio_operations';
 const STORIES='stories';
 const REVISIONS='biography_drafts';
 const VOICES='voice_profiles';
@@ -13,7 +12,13 @@ async function getDocument(target,collection,id) {
   catch(error){if(isMissing(error))return undefined;throw error;}
 }
 
-function createStoryAudioRepository(db,{signFile}={}) {
+// Selected at server construction time. Never derive a collection from an event.
+function audioOperationCollection(canaryNarration) {
+  return canaryNarration===true?'shared_wallet_narration_operations':'audio_operations';
+}
+
+function createStoryAudioRepository(db,{signFile,canaryNarration,assertCanaryCreate}={}) {
+  const operations=audioOperationCollection(canaryNarration);
   return {
     async getStory(familyId,storyId) {
       const story=await getDocument(db,STORIES,documentId(familyId,storyId));
@@ -45,10 +50,11 @@ function createStoryAudioRepository(db,{signFile}={}) {
         return true;
       });
     },
-    getOperation(operationId){return getDocument(db,OPERATIONS,operationId);},
+    getOperation(operationId){return getDocument(db,operations,operationId);},
     async createOperation(operationId,operation) {
       return db.runTransaction(async transaction=>{
-        if(await getDocument(transaction,OPERATIONS,operationId))return false;
+        if(await getDocument(transaction,operations,operationId))return false;
+        if(assertCanaryCreate)await assertCanaryCreate(transaction,operation);
         if(operation.storyId&&operation.revisionId) {
           const story=await getDocument(transaction,STORIES,documentId(operation.familyId,operation.storyId));
           const revision=await getDocument(transaction,REVISIONS,documentId(operation.familyId,operation.revisionId));
@@ -57,7 +63,7 @@ function createStoryAudioRepository(db,{signFile}={}) {
           if(operation.blockId)sourceSnapshot({...operation,story,revision:revision.revision});
           else assertUnrestrictedStory(story,revision.revision.draft);
         }
-        await transaction.collection(OPERATIONS).doc(operationId).set({data:withoutId(operation)});
+        await transaction.collection(operations).doc(operationId).set({data:withoutId(operation)});
         return true;
       });
     },
@@ -71,4 +77,4 @@ function createStoryAudioRepository(db,{signFile}={}) {
   };
 }
 
-module.exports={createStoryAudioRepository,documentId};
+module.exports={audioOperationCollection,createStoryAudioRepository,documentId};

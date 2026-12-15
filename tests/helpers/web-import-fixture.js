@@ -1,7 +1,7 @@
 const crypto=require('node:crypto');
 const {subjectFor}=require('../../cloudfunctions/drinkingTimeBridge/core');
-const {sign}=require('../../cloudfunctions/storyDesktopAccess/core');
-const {webImport,PATH}=require('../../cloudfunctions/storyDesktopAccess/webImport');
+const {sign}=require('../../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/core');
+const {webImport,PATH}=require('../../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webImport');
 const {prepareWebImportIdentity}=require('../../cloudfunctions/drinkingTimeBridge/egress');
 const core=require('../../cloudfunctions/storyBooks/core');
 function fixture(){

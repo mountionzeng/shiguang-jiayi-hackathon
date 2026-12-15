@@ -132,6 +132,28 @@
         "sweepAudioOperations: every 2 minutes"
       ]
     },
+    "storyAudioCanary": {
+      "deploymentClass": "configured",
+      "defaultDeploy": false,
+      "activationRequirements": [
+        "Confirm this canary audio rollout is an in-use production function before enabling",
+        "Configure TTS credentials and canary discovery/recovery flags",
+        "Confirm product entitlement, quota, and billing mode",
+        "Run one controlled canary request with a stable request ID"
+      ],
+      "timeoutSeconds": 180,
+      "environmentVariables": [
+        "SHIGUANG_AUDIO_CANARY_DISCOVERY_ENABLED",
+        "SHIGUANG_AUDIO_CANARY_LEGACY_RECOVERY_ENABLED",
+        "STORY_AUDIO_TENCENT_SECRET_ID",
+        "STORY_AUDIO_TENCENT_SECRET_KEY",
+        "TENCENTCLOUD_SECRET_ID",
+        "TENCENTCLOUD_SECRET_KEY",
+        "TENCENTCLOUD_SESSION_TOKEN",
+        "TENCENTCLOUD_REGION"
+      ],
+      "notes": "Canary rollout function for storyAudio; deployed separately from the base functions. Default off."
+    },
     "photoAccess": {
       "deploymentClass": "configured",
       "defaultDeploy": false,

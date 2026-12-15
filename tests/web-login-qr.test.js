@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
-const {webLoginQr,PATH,PAGE}=require('../cloudfunctions/storyDesktopAccess/webLoginQr');
-const {sign,verifyRequest}=require('../cloudfunctions/storyDesktopAccess/core');
+const {webLoginQr,PATH,PAGE}=require('../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webLoginQr');
+const {sign,verifyRequest}=require('../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/core');
 const {webLoginBody}=require('../cloudfunctions/drinkingTimeBridge/core');
 const secret='s'.repeat(32),now=1793600000000,code='A'.repeat(28);
 function setup(){

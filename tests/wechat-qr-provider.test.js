@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {createQrGenerator}=require('../cloudfunctions/storyDesktopAccess/wechatQrProvider');
+const {createQrGenerator}=require('../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/wechatQrProvider');
 const appid='wx86ae3e9d507ce52d',secret='test-secret';
 const input={scene:'wl_'+'A'.repeat(28),page:'packages/web-login/pages/confirm/index',checkPath:false,envVersion:'develop',width:360};
 const image=Buffer.from([137,80,78,71,13,10,26,10,1]);

@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {fixture}=require('./helpers/web-import-fixture');
-const {webImport}=require('../cloudfunctions/storyDesktopAccess/webImport');
+const {webImport}=require('../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webImport');
 const {prepareWebImportIdentity}=require('../cloudfunctions/drinkingTimeBridge/egress');
 test('login identity preparation contains no manuscript; catalog returns only this family metadata',async()=>{
   const f=fixture();await f.ready();

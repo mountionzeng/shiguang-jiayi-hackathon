@@ -446,7 +446,21 @@ async function readMemoryImage(ctx, event) {
   return {url:urls[before.fileID] || ''};
 }
 
-async function main(event = {}) {
+async function main(event = {}, dependencies = {}) {
+  if (!dependencies.__billingScope) {
+    const billing = require("./computeBilling");
+    const context = cloud.getWXContext();
+    const box = billing.createScope({
+      operationType: "storyImages",
+      requestId: event && (event.computeRequestId || event.requestId),
+      context: { APPID: context.APPID, OPENID: context.OPENID },
+      post: dependencies.computePost,
+      holdStore: dependencies.holdStore,
+      env: process.env,
+      db: dependencies.db,
+    });
+    return billing.runScope(box, () => main(event, { ...dependencies, __billingScope: box }));
+  }
   const context = cloud.getWXContext();
   if (event.Type === "Timer" || context.SOURCE === "wx_trigger") {
     await ensureCollections();
@@ -458,12 +472,56 @@ async function main(event = {}) {
     return handlers.moderationResult(event);
   }
 
+async function importWebImage(ctx, event) {
+  const { requireOwner, StoryImageError } = require("./core");
+  requireOwner(ctx.openid, event.familyId);
+  const familyId = String(event.familyId || "").trim();
+  const storyId = String(event.storyId || "").trim();
+  if (!/^story-[a-z0-9-]{1,100}$/.test(storyId)) throw new StoryImageError("INVALID_INPUT", "故事编号无效");
+  const chapterId = String(event.chapterId || "").trim();
+  const requestId = String(event.requestId || "").trim();
+  if (!/^req-[0-9a-z-]{8,60}$/.test(requestId)) throw new StoryImageError("INVALID_INPUT", "图片编号无效");
+  const contentType = ["image/png", "image/jpeg", "image/webp"].includes(event.contentType) ? event.contentType : "image/png";
+  const extension = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
+  const imageId = `${familyId}_img_${requestId}`;
+  const existing = await getDoc(IMAGES, imageId);
+  if (existing && existing.fileID && existing.familyId === familyId) {
+    return { ok: true, imageId, photoId: `photo-ai-${requestId}`, existing: true };
+  }
+  const story = await getDoc(STORIES, `${familyId}_${storyId}`);
+  if (!story || story.familyId !== familyId || story.deletedAt) throw new StoryImageError("STORY_NOT_FOUND", "这本故事书已不可用");
+  const base64 = String(event.base64 || "");
+  if (!base64 || base64.length > 6 * 1024 * 1024) throw new StoryImageError("INVALID_INPUT", "图片数据无效或过大");
+  const buffer = Buffer.from(base64, "base64");
+  if (!buffer.length || buffer.length > 8 * 1024 * 1024) throw new StoryImageError("INVALID_INPUT", "图片数据无效");
+  const cloudPath = `story-images/${familyId}/${storyId}/${requestId}.${extension}`;
+  const fileID = await storage.upload(cloudPath, buffer);
+  await repo.createImage(imageId, {
+    familyId,
+    storyId,
+    chapterId,
+    requestId,
+    purpose: "illustration",
+    fileID,
+    bytes: buffer.length,
+    contentType,
+    moderation: "pass",
+    quality: "unchecked",
+    qualityIssues: [],
+    aiGenerated: event.aiGenerated !== false,
+    sourceKind: "chapter",
+    createdAtMs: Date.now(),
+  });
+  return { ok: true, imageId, photoId: `photo-ai-${requestId}`, fileID };
+}
+
   await ensureCollections();
   const ctx = { openid: String(context.OPENID || "").trim() };
   try {
     switch (event.action) {
       case "capabilities": return { apiVersion: 6, memoryImages: true, referenceIllustration: referenceAnalyzer.configured, referencePhotos: referenceAnalyzer.configured, guidedGeneration: true, selectedTextImages: true, bookCover: true };
       case "coverSources": return await coverServices.sources(ctx, event);
+      case "importWebImage": return await importWebImage(ctx, event);
       case "prepareImageRole": return await require("./imageRoles").prepareImageRole(repo, storage, ctx, event);
       case "listLibrary": {
         require("./core").requireOwner(ctx.openid, event.familyId);

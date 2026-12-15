@@ -1,3 +1,5 @@
+const billing=require('./computeBilling');
+const {rolloutSubject,assertLegacyAudioDispatch}=require('./audioRollout');
 const {capabilityConfigFromEnv}=require('./capabilities');
 const {createNarrationJobProcessor}=require('./narrationJobs');
 const {createNarrationPublisher}=require('./narrationPublisher');
@@ -5,7 +7,7 @@ const {createNarrationWorkerRepository}=require('./narrationRepository');
 const {createTencentTtsAdapter}=require('./tencentTts');
 const {inspectWav}=require('./wav');
 const {createTencentVoiceAdapter}=require('./tencentVoice');
-const {createVoiceJobProcessor}=require('./voiceJobs');
+const {createVoiceJobProcessor,TRAINING_PRICE_MISSING}=require('./voiceJobs');
 const {createVoiceWorkerRepository}=require('./voiceRepository');
 const {inspectWav:inspectVoiceWav}=require('./inspectWav');
 
@@ -33,8 +35,9 @@ function runtimeCapabilityConfig(env=process.env) {
     STORY_AUDIO_TTS_ENABLED:'true',STORY_AUDIO_TIMESTAMPS_ENABLED:'true',STORY_AUDIO_SUBMISSION_ENABLED:'true',
     STORY_AUDIO_OFFICIAL_VOICES:JSON.stringify(DEFAULT_VOICES),STORY_AUDIO_OFFICIAL_VOICE_IDS:DEFAULT_VOICES.map(item=>item.id).join(','),
   }:{};
-  const config=capabilityConfigFromEnv({...defaults,...env});
-  if(!credentialReady)return {...config,ttsEnabled:false,timestampsEnabled:false,submissionEnabled:false,officialVoices:[],officialVoiceIds:[],pricingVersion:null};
+  const requested=capabilityConfigFromEnv({...defaults,...env});
+  const config={...requested,voiceEnrollmentEnabled:false,voiceCloneEnabled:false,voiceTrainingError:TRAINING_PRICE_MISSING};
+  if(!credentialReady)return {...config,voiceWorkerEnabled:false,ttsEnabled:false,timestampsEnabled:false,submissionEnabled:false,officialVoices:[],officialVoiceIds:[],pricingVersion:null};
   if(!config.ttsEnabled)return {...config,timestampsEnabled:false,submissionEnabled:false};
   return config;
 }
@@ -47,7 +50,10 @@ function createTencentClient(env=process.env) {
   const call=name=>async input=>{
     try{return await client[name](input);}
     catch(error){
-      if(name==='TextToVoice'&&(error?.requestId||/^(AuthFailure|UnauthorizedOperation|FailedOperation|InvalidParameter|UnsupportedOperation|LimitExceeded|RequestLimitExceeded)/.test(String(error?.code||''))))error.definitelyNotSubmitted=true;
+      if(name==='TextToVoice' && /^(AuthFailure|UnauthorizedOperation|InvalidParameter)(?:\.|$)/.test(String(error?.code||''))){
+        error.definitelyNotSubmitted=true;
+        error.billingDefinitelyNotCharged=true;
+      }
       throw error;
     }
   };
@@ -69,6 +75,11 @@ function createCloudStorage(cloud) {
     const item={buffer,fileID};invocationCache.set(fileID,item);return item;
   };
   return {
+    fileReference(reference, path){
+      const bucket=/^(cloud:\/\/[^/]+)\//.exec(reference)?.[1];
+      if(!bucket)throw new Error('TTS_STORAGE_REFERENCE_INVALID');
+      return `${bucket}/${path}`;
+    },
     async write(path,value,{contentType}={}){
       const buffer=Buffer.from(value),result=await cloud.uploadFile({cloudPath:path,fileContent:buffer});
       invocationCache.set(path,{buffer,fileID:result.fileID});
@@ -81,22 +92,33 @@ function createCloudStorage(cloud) {
   };
 }
 
-function createCloudAudioRuntime({cloud,db,env=process.env,client}={}) {
+function createCloudAudioRuntime({cloud,db,env=process.env,client,canary}={}) {
   const capabilityConfig=runtimeCapabilityConfig(env),storage=createCloudStorage(cloud);
-  const runtimeClient=(capabilityConfig.ttsEnabled||capabilityConfig.voiceEnrollmentEnabled)?(client||createTencentClient(env)):undefined;
-  const narrationRepo=capabilityConfig.ttsEnabled?createNarrationWorkerRepository({db,command:db.command}):undefined;
+  if(canary)capabilityConfig.voiceWorkerEnabled=false;
+  const runtimeClient=(capabilityConfig.ttsEnabled||capabilityConfig.voiceWorkerEnabled)?(client||createTencentClient(env)):undefined;
+  const narrationRepo=capabilityConfig.ttsEnabled?createNarrationWorkerRepository({db,command:db.command,canaryNarration:Boolean(canary)}):undefined;
   const narrationProcessor=narrationRepo?createNarrationJobProcessor({
-    repo:narrationRepo,provider:createTencentTtsAdapter({client:runtimeClient}),storage,
+    repo:narrationRepo,provider:createTencentTtsAdapter({client:runtimeClient,
+      assertDispatch:canary?.assertDispatch||(()=>assertLegacyAudioDispatch(billing.currentScope()?.context,env)),
+      requireVerifiedReceipt:()=>Boolean(canary)||rolloutSubject(billing.currentScope()?.context,env),
+    }),storage,
     publisher:createNarrationPublisher({storage}),inspectWav,
   }):undefined;
-  const voiceRepo=capabilityConfig.voiceEnrollmentEnabled?createVoiceWorkerRepository({db,command:db.command}):undefined;
+  const voiceRepo=capabilityConfig.voiceWorkerEnabled?createVoiceWorkerRepository({db,command:db.command}):undefined;
   const voiceProcessor=voiceRepo?createVoiceJobProcessor({
     repo:voiceRepo,provider:createTencentVoiceAdapter({client:runtimeClient}),storage,inspectWav:inspectVoiceWav,
   }):undefined;
   async function processOperation(operation){
-    if(!narrationProcessor||!operation||!['queued','processing'].includes(operation.status))return operation;
-    await narrationProcessor.process({operationId:operation.id,generation:operation.generation});
-    return narrationRepo.getOperation(operation.id);
+    if(!narrationProcessor||!operation||!['queued','processing','storing','unknown'].includes(operation.status))return operation;
+    if(!canary&&rolloutSubject(operation.billingIdentity||{
+      APPID:env.SHIGUANG_AUDIO_CANARY_APP_ID,OPENID:operation.requesterOpenid,
+    },env)&&env.SHIGUANG_AUDIO_CANARY_LEGACY_RECOVERY_ENABLED!=='true'){
+      return operation;
+    }
+    const result=await narrationProcessor.process({operationId:operation.id,generation:operation.generation});
+    const current=await narrationRepo.getOperation(operation.id);
+    return result?.error?.code==='LEGACY_AUDIO_UPGRADE_REQUIRED'&&current
+      ? {...current,error:result.error}:current;
   }
   async function processVoiceProfile(profile){
     if(!voiceProcessor||!profile)return profile;
