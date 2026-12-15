@@ -416,7 +416,10 @@ async function generateDailyQuestion(event, options) {
   }
   const meter = createTextMeter({db, identity, kind:"chatInterview", model, baseUrl, fetcher:defaultFetch});
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 35_000);
+  // The single call now returns several candidate leads, so its output is longer
+  // than a normal interview reply. Match the main interview budget rather than
+  // aborting a paid, almost-finished answer at 35s.
+  const timeoutId = setTimeout(() => controller.abort(), 40_000);
   try {
     const content = await requestChatCompletion({baseUrl, apiKey, model, messages, temperature:0.7, signal:controller.signal, fetcher:meter.fetch});
     const result = validateDailyQuestion(content, context.sources, event.previousQuestions, event.previousTopics);
