@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DailyQuestionCache} from '../miniprogram/services/dailyQuestion';
+import {DailyQuestionCache,transientDailyFailure} from '../miniprogram/services/dailyQuestion';
 const question = (text:string) => ({text,dimension:'feeling' as const,sourceId:'m1',anchor:'蓝色旧书',generationMode:'cloud-ai' as const});
 test('daily cache deduplicates requests, refreshes on day or article changes, and sends history',async()=>{
  const cache=new DailyQuestionCache(); let calls=0; let history:string[]=[];
@@ -65,4 +65,10 @@ test('a daily request in flight also respects a question just asked in chat', as
  finish(question('那次等待后来影响了什么?'));
  await assert.rejects(pending,/DAILY_QUESTION_REPEATED/);
  assert.deepEqual(cache.askedQuestions('owner:story'),['那次等待后来影响了什么？']);
+});
+
+test('only a timed-out daily call is worth retrying; validation failures are not',()=>{
+ assert.equal(transientDailyFailure({errMsg:'cloud.callFunction:fail Error: errCode: -504002 functions execute fail | errMsg: AbortError: The operation was aborted'}),true);
+ assert.equal(transientDailyFailure({errMsg:'cloud.callFunction:fail Error: errCode: -504002 functions execute fail | errMsg: Error: DAILY_QUESTION_REPEATED'}),false);
+ assert.equal(transientDailyFailure(new Error('DAILY_INVALID_RESULT')),false);
 });

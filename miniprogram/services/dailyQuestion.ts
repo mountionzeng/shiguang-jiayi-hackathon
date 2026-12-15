@@ -83,6 +83,12 @@ export function dailyQuestionAvailable():boolean {
   const app=getApp<ShiguangAppOptions>();
   return Boolean(app.globalData.cloudReady && app.globalData.aiReady && wx.cloud);
 }
+/** A cloud timeout produces no answer; retrying it is still one user action. */
+export function transientDailyFailure(error:unknown):boolean {
+  const record=error as {message?:unknown;errMsg?:unknown;name?:unknown} | null;
+  const detail=[record?.name,record?.message,record?.errMsg].join(' ');
+  return /AbortError|The operation was aborted|ERR_TIMED_OUT|ETIMEDOUT|request:fail|ECONNRESET/i.test(detail);
+}
 export async function generateDailyQuestion(input:{storyId?:string;memoryId?:string}, previousQuestions:string[], manual:boolean, previousTopics:DailyTopic[]=[]):Promise<DailyQuestion> {
   if(!dailyQuestionAvailable()) throw new Error('DAILY_UNAVAILABLE');
   if(!hasAiConsent()) {
@@ -92,15 +98,27 @@ export async function generateDailyQuestion(input:{storyId?:string;memoryId?:str
   }
   const finish=startPerformanceMeasure('ai.daily-question');
   let outcome:'ok'|'error'='error';
+  // The same compute request id is reused across attempts, so the billing
+  // ledger can dedupe an aborted call rather than charging twice for one tap.
+  const attempts=manual ? 2 : 1;
   try {
-  const response=await withComputeRequest(`dailyQuestion:${JSON.stringify({input,previousQuestions,previousTopics})}`, (computeRequestId)=>wx.cloud.callFunction({name:'chatInterview',data:{action:'dailyQuestion',...input,previousQuestions,previousTopics:validTopics(previousTopics),computeRequestId}}));
-  const result=response.result as Partial<DailyQuestion> | undefined;
-  if(result?.generationMode!=='cloud-ai' || typeof result.text!=='string' || !result.text.trim() || result.text.length>80 || typeof result.anchor!=='string' || typeof result.sourceId!=='string' || !['person','time','place','event','feeling'].includes(result.dimension || '')) throw new Error('DAILY_INVALID_RESULT');
-  outcome='ok';
-  return result as DailyQuestion;
-  } catch (error) {
-    promptComputeBillingFailure(error);
-    logServiceFailure('chatInterview', 'ai', error);
-    throw error;
+  for(let attempt=0;attempt<attempts;attempt++) {
+    try {
+      const response=await withComputeRequest(`dailyQuestion:${JSON.stringify({input,previousQuestions,previousTopics})}`, (computeRequestId)=>wx.cloud.callFunction({name:'chatInterview',data:{action:'dailyQuestion',...input,previousQuestions,previousTopics:validTopics(previousTopics),computeRequestId}}));
+      const result=response.result as Partial<DailyQuestion> | undefined;
+      if(result?.generationMode!=='cloud-ai' || typeof result.text!=='string' || !result.text.trim() || result.text.length>80 || typeof result.anchor!=='string' || typeof result.sourceId!=='string' || !['person','time','place','event','feeling'].includes(result.dimension || '')) throw new Error('DAILY_INVALID_RESULT');
+      outcome='ok';
+      return result as DailyQuestion;
+    } catch (error) {
+      if(attempt+1<attempts && transientDailyFailure(error)) {
+        await new Promise(resolve=>setTimeout(resolve,400));
+        continue;
+      }
+      promptComputeBillingFailure(error);
+      logServiceFailure('chatInterview', 'ai', error);
+      throw error;
+    }
+  }
+  throw new Error('DAILY_UNAVAILABLE');
   } finally { finish(outcome); }
 }
