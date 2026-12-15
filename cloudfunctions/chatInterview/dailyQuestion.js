@@ -123,7 +123,10 @@ function validateDailyQuestion(content, sources, previous, topics) {
   const anchor = String(parsed.anchor || '').trim();
   const source = sources.find(source => source.id === parsed.sourceId);
   if (!source || anchor.length < 4 || anchor.length > 60 || !(source.excerpts || [source.text]).some(excerpt => excerpt.includes(anchor))) throw new Error('DAILY_EVIDENCE_INVALID');
-  if (!['event','feeling','person','time','place'].includes(parsed.dimension) || !text || text.length > 80 || !/[？?]/.test(text)) throw new Error('DAILY_QUESTION_INVALID');
+  if (!['event','feeling','person','time','place'].includes(parsed.dimension)) throw new Error('DAILY_QUESTION_INVALID_DIMENSION');
+  if (!text) throw new Error('DAILY_QUESTION_INVALID_EMPTY');
+  if (text.length > 80) throw new Error('DAILY_QUESTION_INVALID_LENGTH');
+  if (!/[？?]/.test(text)) throw new Error('DAILY_QUESTION_INVALID_MARK');
   if (previousQuestions(previous).some(previous => questionKey(previous) === questionKey(text))) throw new Error('DAILY_QUESTION_REPEATED');
   const gap = typeof parsed.gap === 'string' ? parsed.gap.trim() : '';
   // Old outputs remain readable; all newly requested outputs include the pair.
