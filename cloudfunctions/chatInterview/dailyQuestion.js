@@ -66,13 +66,22 @@ function previousTopics(value) {
   return Array.isArray(value) ? value.filter(item => item && typeof item.anchor === 'string' && item.anchor.trim().length >= 4 && FOCUS.includes(item.focus))
     .slice(-128).map(item => ({anchor:item.anchor.trim().slice(0,60),focus:item.focus,gap:String(item.gap || '').slice(0,80)})) : [];
 }
+function sameExcerpt(a, b) {
+  if (a === b) return true;
+  const short = a.length <= b.length ? a : b;
+  const long = a.length <= b.length ? b : a;
+  // A short phrase inside a much longer passage is a different clue, not the
+  // same topic. Validation happens after the model has answered, so a loose
+  // substring match rejects a legitimate new angle and wastes a paid call.
+  return short.length >= 6 && long.includes(short) && short.length / long.length >= 0.75;
+}
 function repeatedTopic(anchor, focus, gap, previous) {
   const key = questionKey(anchor);
   const gapKey = questionKey(gap);
   return previousTopics(previous).some(topic => {
     const past = questionKey(topic.anchor);
-    return key && past && (past.includes(key) || key.includes(past)) &&
-      (topic.focus === focus || (gapKey && gapKey === questionKey(topic.gap)));
+    if (!key || !past || !sameExcerpt(key, past)) return false;
+    return topic.focus === focus || (gapKey && gapKey === questionKey(topic.gap));
   });
 }
 function dailyMessages(context, previous, topics) {

@@ -82,3 +82,29 @@ test('question selection can see the full bounded asked history, including skipp
  assert.deepEqual(payload.recentQuestions,previous);
  assert.deepEqual(payload.recentTopics,topics);
 });
+
+test('a nearby excerpt is not mistaken for an already used topic after the model answered', () => {
+ const text='9月18日满城解放，部队从北城、西城攻入。南门爆破时，一名勇士牺牲、三人负伤。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const used=[{anchor:'9月18日满城解放，部队从北城、西城攻入',focus:'experience',gap:'攻入后的城中经过'}];
+ const next={dimension:'event',text:'南门爆破这一瞬间，你愿意用一句话写下吗？',sourceId:'m1',
+  anchor:'南门爆破时，一名勇士牺牲',focus:'expression',gap:'这一瞬间的表达'};
+ const result=validateDailyQuestion(JSON.stringify(next),sources,[],used);
+ assert.equal(result.focus,'expression');
+ // A shorter excerpt of a previously used passage used to be rejected as a
+ // repeated topic purely because one anchor was a substring of the other.
+ const overlapping=[{anchor:'南门爆破时，一名勇士牺牲、三人负伤',focus:'expression',gap:'这一瞬间的表达'}];
+ assert.equal(validateDailyQuestion(JSON.stringify(next),sources,[],overlapping).anchor,next.anchor);
+});
+
+test('only the exact same excerpt with the same angle stays a repeated topic', () => {
+ const text='部队从北城、西城攻入后，到9月18日满城解放，这中间的城中经过没有展开。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const anchor='部队从北城、西城攻入后';
+ const question={dimension:'event',text:'这中间的城中经过，你最想补上哪个时刻？',sourceId:'m1',anchor};
+ const used=[{anchor,focus:'experience',gap:'攻入后的城中经过'}];
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({...question,focus:'experience',gap:'别的未知内容'}),sources,[],used),/DAILY_QUESTION_REPEATED/);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({...question,focus:'feeling',gap:'攻入后的城中经过'}),sources,[],used),/DAILY_QUESTION_REPEATED/);
+ assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'choice',gap:'你选择先讲哪一段'}),sources,[],used).focus,'choice');
+ assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'experience',gap:'别的未知内容'}),sources,[]).focus,'experience');
+});
