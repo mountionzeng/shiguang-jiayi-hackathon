@@ -299,6 +299,21 @@ function buildOutputMessages({
   ];
 }
 
+const NATIVE_FAILURE_KIND = {
+  SyntaxError: 'SYNTAX', TypeError: 'TYPE', ReferenceError: 'REF',
+  RangeError: 'RANGE', URIError: 'URI', EvalError: 'EVAL',
+};
+// Diagnostics stay data-free: only the exception class and the first source
+// frame (short file name + line) are encoded, never messages or stack contents.
+function boundedDailyFailure(error) {
+  const kind = NATIVE_FAILURE_KIND[String(error?.name || '')] || 'NATIVE';
+  const frame = /([A-Za-z0-9_-]+\.js):(\d+):\d+/.exec(String(error?.stack || ''));
+  const where = frame
+    ? '_' + frame[1].replace(/\.js$/i, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) + 'L' + frame[2].slice(0, 5)
+    : '';
+  return new Error('DAILY_INTERNAL_' + kind + where);
+}
+
 async function requestChatCompletion({ baseUrl, apiKey, model, messages, temperature, signal, fetcher, noRetry = false }) {
   for (let attempt = 0; attempt < (noRetry ? 1 : 2); attempt += 1) {
     const response = await fetcher(`${baseUrl}/chat/completions`, {
@@ -564,7 +579,16 @@ async function main(event, dependencies = {}) {
   }
 
   if (event?.action === "dailyQuestion") {
-    return generateDailyQuestion(event, {cloud, db, identity, apiKey, model, baseUrl, dependencies});
+    try {
+      return await generateDailyQuestion(event, {cloud, db, identity, apiKey, model, baseUrl, dependencies});
+    } catch (error) {
+      // Controlled business errors (uppercase codes or fixed Chinese notices)
+      // keep their meaning. A native parser/runtime exception must not leak its
+      // bare name to the phone: encode the failing frame into a bounded code so
+      // one scan can tell a cloud-side failure from a client SDK failure.
+      if (!/^(SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError)$/.test(String(error?.name || ''))) throw error;
+      throw boundedDailyFailure(error);
+    }
   }
 
   if (event?.action === "inviteCopy") {
@@ -667,6 +691,7 @@ module.exports = {
   main,
   _test: {
     requestChatCompletion,
+    boundedDailyFailure,
     parseInterviewPrompt,
     buildOutputMessages,
     conversationHistory,

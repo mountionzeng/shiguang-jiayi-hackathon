@@ -119,4 +119,5 @@ test('cloud failures outside the old whitelist become readable, data-free reason
  assert.match(dailyFailureText(new Error('NO_DAILY_SOURCES')),/已为你换一个问题/);
  assert.doesNotMatch(dailyFailureText(new Error('NO_DAILY_SOURCES')),/点换一个问题重试/);
  assert.match(dailyFailureText(new Error('INSUFFICIENT_COMPUTE')),/INSUFFICIENT_COMPUTE/);
+ assert.equal(dailyFailureReason(new Error('DAILY_INTERNAL_SYNTAX_DAILYQUEL155')),'DAILY_INTERNAL_SYNTAX_DAILYQUEL155');
 });

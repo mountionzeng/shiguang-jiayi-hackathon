@@ -215,3 +215,15 @@ test('a non-JSON 200 from the provider becomes a bounded code instead of a raw S
  assert.equal(await _test.requestChatCompletion({...options,fetcher:flaky}),'一个真问题？');
  assert.equal(recovered,2);
 });
+
+test('a native cloud exception becomes a bounded, data-free code carrying its frame',()=>{
+ const {_test}=require('../cloudfunctions/chatInterview');
+ const error=new SyntaxError('Unexpected token 用户自己写的原文');
+ error.stack='SyntaxError: Unexpected token 用户自己写的原文\n    at validateDailyQuestion (/app/dailyQuestion.js:155:19)\n    at main (/app/index.js:408:12)';
+ const code=_test.boundedDailyFailure(error).message;
+ assert.match(code,/^DAILY_INTERNAL_SYNTAX_/);
+ assert.match(code,/L155$/);
+ assert.doesNotMatch(code,/用户|Unexpected|token|\/app/);
+ const bare=new TypeError('x'); bare.stack='';
+ assert.equal(_test.boundedDailyFailure(bare).message,'DAILY_INTERNAL_TYPE');
+});
