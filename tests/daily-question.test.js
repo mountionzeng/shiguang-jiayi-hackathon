@@ -120,5 +120,6 @@ test('a paid answer with extra setup is trimmed to its final short question inst
  const short='这和那本旧书有关，你想留下哪次一起读书的场景？';
  assert.equal(validateDailyQuestion(JSON.stringify({dimension:'event',text:short,sourceId:'m1',anchor}),sources,[]).text,short);
  assert.throws(()=>validateDailyQuestion(JSON.stringify({dimension:'event',text:'很长'.repeat(50),sourceId:'m1',anchor}),sources,[]),/DAILY_QUESTION_INVALID/);
- assert.throws(()=>validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor}),sources,[]),/DAILY_QUESTION_INVALID/);
+ assert.equal(validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor,focus:'feeling',gap:'尚未展开的感受'}),sources,[]).dimension,'feeling');
+ assert.equal(validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor}),sources,[]).dimension,'event');
 });

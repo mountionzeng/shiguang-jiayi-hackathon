@@ -123,7 +123,10 @@ function validateDailyQuestion(content, sources, previous, topics) {
   const anchor = String(parsed.anchor || '').trim();
   const source = sources.find(source => source.id === parsed.sourceId);
   if (!source || anchor.length < 4 || anchor.length > 60 || !(source.excerpts || [source.text]).some(excerpt => excerpt.includes(anchor))) throw new Error('DAILY_EVIDENCE_INVALID');
-  if (!['event','feeling','person','time','place'].includes(parsed.dimension)) throw new Error('DAILY_QUESTION_INVALID_DIMENSION');
+  // dimension only selects the follow-up interview dimension; a malformed
+  // model label must not discard an otherwise valid, already paid question.
+  const dimension = ['event','feeling','person','time','place'].includes(parsed.dimension)
+    ? parsed.dimension : (parsed.focus === 'feeling' ? 'feeling' : 'event');
   if (!text) throw new Error('DAILY_QUESTION_INVALID_EMPTY');
   if (text.length > 80) throw new Error('DAILY_QUESTION_INVALID_LENGTH');
   if (!/[？?]/.test(text)) throw new Error('DAILY_QUESTION_INVALID_MARK');
@@ -133,7 +136,7 @@ function validateDailyQuestion(content, sources, previous, topics) {
   const hasTopic = parsed.focus !== undefined || parsed.gap !== undefined;
   if (hasTopic && (!FOCUS.includes(parsed.focus) || gap.length < 4 || gap.length > 80)) throw new Error('DAILY_TOPIC_INVALID');
   if (hasTopic && repeatedTopic(anchor, parsed.focus, gap, topics)) throw new Error('DAILY_QUESTION_REPEATED');
-  return {dimension:parsed.dimension,text,sourceId:source.memoryId,anchor,generationMode:'cloud-ai',
+  return {dimension,text,sourceId:source.memoryId,anchor,generationMode:'cloud-ai',
     ...(hasTopic ? {focus:parsed.focus,gap} : {})};
 }
 module.exports = {loadDailySources, dailyMessages, validateDailyQuestion, ownedTextBlock, previousQuestions, leaveRepeatedQuestionUnasked};
