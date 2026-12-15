@@ -107,3 +107,40 @@
 **集成注意（再次更新）**：线上 `chatInterview` 与本地 main 仍不一致；`fix/daily-question-repeated`
 现有 7 个修复提交未合入 main。正式「更新版本」前须 PR + CI 合入、重新下载 7 函数比对生成
 `cloud-evidence`，并补齐 8 项真机 flows / cleanedUp / visualChecked / completedAt。
+
+## 后续迭代 4（手机状态栏显示 `SyntaxError`）
+手机截图状态栏为「这次没能生成新问题，点换一个问题重试（SyntaxError）」，卡片里是
+本地题库的填空题（《岱》/ 大概是哪一年，或者你多大的时候？）——即上一轮的本地题库
+回退**已生效**，但用户要的是 AI 生成的问题，所以仍算失败。
+
+关键推理：云端所有主动抛错都是大写受控码（`DAILY_*`/`MODEL_*`…），`SyntaxError`
+只能是 V8 原生解析异常冒泡到 `wx.cloud.callFunction` 的 errMsg；云函数能执行到
+`dailyQuestion` 说明不是代码语法错误，因此只可能是 JSON 解析。定位到两处裸解析：
+- `dailyQuestion.js` `validateDailyQuestion` 的 `JSON.parse(content)` 无 try/catch
+  （其它链路如 `parseJsonObject`/`parseInviteCopy` 都有「截取首尾括号」容错）；
+  模型输出带解释文字、markdown 围栏、或被截断时，直接毁掉整条已付费回答。
+- `index.js` `requestChatCompletion` 的 `await response.json()` 无 try/catch；
+  供应商返回 200 但内容是 HTML/纯文本时同样抛 `SyntaxError`，且不会走第二次 attempt。
+
+修复提交 `3308f80`：
+1. 新增 `parseDailyCandidates`：剥围栏 → 直接 parse → 截取首个 `[`/`{` 到末个 `]`/`}`
+   → 平衡扫描提取所有完整 `{...}` 对象（忽略字符串内花括号/转义）；仍无候选时抛
+   `DAILY_INVALID_JSON_OUTPUT`。**严格校验（证据、问句、去重、主题）完全不变**。
+2. `response.json()` 包 try/catch，坏响应体重试一次，最后一次抛 `MODEL_RESPONSE_INVALID`；
+   `_test` 导出 `requestChatCompletion` 供测试注入 fetcher。
+3. 新增 2 个测试：markdown/解释文字/截断/多裸对象四类容错；供应商非 JSON 200 的
+   受控码与重试恢复。
+
+部署与验证：`npm run deploy:wechat:preview -- --execute --env cloud1-d5ghzk30ve609f544
+--only chatInterview`，source commit `3308f80`，AppID/env 匹配；下载快照
+`cloud-snapshot-syntax-20261216/chatInterview` 与本地 `index.js`/`dailyQuestion.js`
+逐字节一致。`npm run check` 1992 pass / 0 fail，`test:regressions` 536 全绿，
+`git diff --check` 通过。部署后电脑模拟器真链路 10 轮换题 **10/10 成功 / 10 条不同 AI 问题 /
+零云错误码**，耗时 17–46s，素材为《满城解放》（与手机同一故事、同一 `storyId` 分支）。
+
+**重要：本轮只改云端，客户端包与上一张码 `preview-qr-diagnose-20261216.png` 完全相同，
+因此不需要重新出码**——手机端重新扫码或直接点「换一个问题」即连到新云函数。
+增量 diff 见 `syntax-fix-20261216.diff`（相对线上旧版 `8bcf2c4` 的云端改动）。
+
+集成注意不变：`fix/daily-question-repeated` 仍未合入 main；线上 `chatInterview` 与本地
+main 不一致；正式「更新版本」仍需 PR+CI、重新生成云端证据、补齐真机 8 项验收。
