@@ -109,6 +109,43 @@ test('only the exact same excerpt with the same angle stays a repeated topic', (
  assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'experience',gap:'别的未知内容'}),sources,[]).focus,'experience');
 });
 
+test('one paid call returns several leads; validation picks the first usable candidate', () => {
+ const text='部队从北城、西城攻入后，到9月18日满城解放，这中间的城中经过没有展开。南门爆破时，一名勇士牺牲、三人负伤。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const used=[{anchor:'部队从北城、西城攻入后',focus:'experience',gap:'攻入后的城中经过'}];
+ const repeated={dimension:'event',text:'这中间的城中经过，你最想补上哪个时刻？',sourceId:'m1',
+  anchor:'部队从北城、西城攻入后',focus:'experience',gap:'别的未知内容'};
+ const brokenAnchor={dimension:'event',text:'南门爆破时，你想先写什么？',sourceId:'m1',
+  anchor:'素材里没有的原文',focus:'expression',gap:'这一瞬间的表达'};
+ const fresh={dimension:'event',text:'南门爆破这一瞬间，你愿意用一句话写下吗？',sourceId:'m1',
+  anchor:'南门爆破时，一名勇士牺牲',focus:'expression',gap:'这一瞬间的表达'};
+ const result=validateDailyQuestion(JSON.stringify([repeated,brokenAnchor,fresh]),sources,[],used);
+ assert.equal(result.text,fresh.text);
+ assert.equal(result.focus,'expression');
+ const wrapped=validateDailyQuestion(JSON.stringify({questions:[repeated,fresh]}),sources,[],used);
+ assert.equal(wrapped.text,fresh.text);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify([repeated,brokenAnchor]),sources,[],used),/DAILY_NO_VALID_CANDIDATE/);
+});
+
+test('a malformed topic pair degrades instead of discarding a paid question', () => {
+ const text='旧书是毕业时老师送给我的。';
+ const sources=[{id:'m1',memoryId:'m1',text}];
+ const anchor='旧书是毕业时老师送给我的';
+ const result=validateDailyQuestion(JSON.stringify({dimension:'event',text:'你想留下哪次一起读书的场景？',
+  sourceId:'m1',anchor,focus:'unknown-focus',gap:'太短'}),sources,[]);
+ assert.equal(result.text,'你想留下哪次一起读书的场景？');
+ assert.equal(result.focus,undefined);
+ assert.equal(result.gap,undefined);
+ assert.equal(result.anchor,anchor);
+});
+
+test('the daily prompt asks for several distinct leads in a single call', () => {
+ const messages=dailyMessages({title:'虚构纸船',sources:[]},[],[]);
+ assert.match(messages[0].content,/JSON数组/);
+ assert.match(messages[0].content,/三个候选/);
+ assert.match(messages[0].content,/anchor逐字来自不同原文片段/);
+});
+
 test('a paid answer with extra setup is trimmed to its final short question instead of rejected', () => {
  const sources=[{id:'m1',memoryId:'m1',text:'旧书是毕业时老师送给我的。'}];
  const anchor='旧书是毕业时老师送给我的';
