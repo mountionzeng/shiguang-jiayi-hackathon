@@ -227,3 +227,15 @@ test('a native cloud exception becomes a bounded, data-free code carrying its fr
  const bare=new TypeError('x'); bare.stack='';
  assert.equal(_test.boundedDailyFailure(bare).message,'DAILY_INTERNAL_TYPE');
 });
+
+test('the entry-point guard also catches a gateway-wrapped parser failure', () => {
+ const {_test}=require('../cloudfunctions/chatInterview');
+ // The gateway wraps a parser failure in a plain Error whose message still
+ // carries "SyntaxError", so checking error.name alone was not enough.
+ assert.equal(_test.nativeDailyFailure(new SyntaxError('x')),true);
+ assert.equal(_test.nativeDailyFailure(new Error('errMsg: SyntaxError: Unexpected token < in JSON')),true);
+ assert.equal(_test.nativeDailyFailure(new Error('AI_DAILY_LIMIT')),false);
+ const wrapped=new Error('errMsg: SyntaxError: Unexpected token <');
+ wrapped.stack='Error: errMsg: SyntaxError: Unexpected token <\n    at loadDailySources (/var/user/dailyQuestion.js:26:5)';
+ assert.equal(_test.boundedDailyFailure(wrapped).message,'DAILY_INTERNAL_SYNTAX_DAILYQUEL26');
+});

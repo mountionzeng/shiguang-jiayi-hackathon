@@ -116,11 +116,28 @@ const CLOUD_MESSAGE_CODES:ReadonlyArray<[RegExp,string]> = [
   [/请重新登录/,'AUTH_REQUIRED'],
 ];
 const REASON_CODE = /\b(DAILY_[A-Z0-9_]+(?::[A-Z0-9_,]+)?|AI_[A-Z0-9_]+|IDENTITY_[A-Z0-9_]+|CONSENT_[A-Z0-9_]+|NO_DAILY_SOURCES|STORY_[A-Z0-9_]+|INVALID_STORY_ID|LOGIN_REQUIRED|EMPTY_MODEL_OUTPUT|INVALID_(?:JSON|MODEL)_OUTPUT|MODEL_REQUEST_FAILED_[0-9]+|MATERIAL_CONTEXT_TOO_LONG|COMPUTE_[A-Z0-9_]+|INSUFFICIENT_COMPUTE|PRICE_NOT_CONFIGURED|IDEMPOTENCY_KEY_REQUIRED|AUTH_REQUIRED|APP_ID_MISMATCH|INVALID_COMPUTE_[A-Z0-9_]+|INVALID_OPENID|AbortError|SyntaxError|ETIMEDOUT|ECONNRESET)\b/;
+/** wx.cloud strips the code but leaves the gateway's SyntaxError stack in errMsg.
+ *  Encode only the frame, JSON position and errCode - never the message itself. */
+function syntaxDiagnostic(detail:string):string {
+  const parts=['SYNTAX'];
+  const frame=/([A-Za-z0-9_-]+)\.js:(\d+):\d+/.exec(detail);
+  const position=/position\s+(\d+)/i.exec(detail);
+  const errCode=/errCode:\s*(-?\d+)/.exec(detail);
+  if(frame) parts.push(frame[1].replace(/[^A-Za-z0-9]/g,'').toUpperCase().slice(0,16)+'L'+frame[2].slice(0,6));
+  if(position) parts.push('P'+position[1].slice(0,8));
+  if(errCode) parts.push('E'+errCode[1]);
+  return parts.join('_').slice(0,64);
+}
+export function syntaxFailure(error:unknown):boolean {
+  return /\bSyntaxError\b/.test(failureDetail(error));
+}
 /** Only a short, data-free reason code is surfaced for diagnosis on the phone. */
 export function dailyFailureReason(error:unknown):string {
   const detail=failureDetail(error);
   const matched=REASON_CODE.exec(detail);
-  if(matched) return matched[1].slice(0,64);
+  if(matched && matched[1]!=='SyntaxError') return matched[1].slice(0,64);
+  if(/\bSyntaxError\b/.test(detail)) return syntaxDiagnostic(detail);
+  if(matched) return matched[1];
   for(const [pattern,code] of CLOUD_MESSAGE_CODES) if(pattern.test(detail)) return code;
   return transientDailyFailure(error) ? 'TIMEOUT' : 'UNKNOWN';
 }
@@ -142,6 +159,9 @@ export function dailyFailureText(error:unknown):string {
   // cannot help, so say so and let the local question bank take over.
   if(/NO_DAILY_SOURCES|STORY_|INVALID_STORY_ID|INVALID_OPENID|LOGIN_REQUIRED|MATERIAL_CONTEXT_TOO_LONG/.test(reason)) return `这本故事暂时还不能用 AI 提问，已为你换一个问题（${reason}）`;
   if(/AI_DAILY_LIMIT|AI_RATE_LIMITED|INSUFFICIENT_COMPUTE|COMPUTE_|PRICE_NOT_CONFIGURED|AI_CONTENT_CHECK/.test(reason)) return `在线 AI 暂时不可用（${reason}），已为你换一个问题`;
+  // A parser failure is deterministic: telling the user to tap again just
+  // repeats the dead end. Return the located code and fall back to the local bank.
+  if(/^SYNTAX|^SyntaxError$|DAILY_INTERNAL_SYNTAX/.test(reason)) return `在线 AI 这次没答上来（${reason}），已为你换一个问题`;
   return `这次没能生成新问题，点换一个问题重试（${reason}）`;
 }
 export async function generateDailyQuestion(input:{storyId?:string;memoryId?:string}, previousQuestions:string[], manual:boolean, previousTopics:DailyTopic[]=[]):Promise<DailyQuestion> {
@@ -166,7 +186,7 @@ export async function generateDailyQuestion(input:{storyId?:string;memoryId?:str
       return result as DailyQuestion;
     } catch (error) {
       if(attempt+1<attempts) {
-        if(transientDailyFailure(error)) { await new Promise(resolve=>setTimeout(resolve,400)); continue; }
+        if(transientDailyFailure(error) || syntaxFailure(error)) { await new Promise(resolve=>setTimeout(resolve,400)); continue; }
         // A preview cold start clears local consent. If the cloud guard rejects
         // the call, rewrite the receipt once, still inside the same user tap.
         // The guard runs before moderation and billing, so this costs no model call.
