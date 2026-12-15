@@ -5189,3 +5189,65 @@ test('article swipe keeps keyboard and selection while a paragraph is focused, a
   assert.equal(hidden, 0);
   assert.equal(cleared, 0, 'movements under 8px stay ignored');
 });
+
+test('declining the daily AI consent dialog shows a clear status and makes no billed cloud request',async context=>{
+ const initial=createInitialRoomState();const storage=installWxMock(initial);context.after(storage.restore);
+ const priorApp=Object.getOwnPropertyDescriptor(globalThis,'getApp');
+ Object.defineProperty(globalThis,'getApp',{configurable:true,value:()=>({globalData:{cloudReady:true,aiReady:true}})});
+ context.after(()=>{if(priorApp)Object.defineProperty(globalThis,'getApp',priorApp);else delete (globalThis as any).getApp});
+ const {clearAiConsent}=await import('../miniprogram/services/aiConsent');
+ clearAiConsent();context.after(clearAiConsent);
+ let dialogs=0,cloudCalls=0;
+ (wx as any).showModal=({success}:any)=>{dialogs++;success({confirm:false,cancel:true});};
+ (wx as any).cloud={callFunction:async()=>{cloudCalls++;throw new Error('must not call cloud');}};
+ const home=instantiate(await pageDefinition('index'));home.roomSnapshot=initial;
+ home.setData({hasProfile:true,recommendedSourceId:'daily-race-a',currentStoryTitle:'测试'});
+ await callPage(home,'updateDailyQuestion',true);
+ assert.equal(dialogs,1,'the consent dialog must be asked once before the cloud call');
+ assert.equal(cloudCalls,0,'a declined consent must not start a model request');
+ assert.match(String(home.data.dailyStatus),/需要先允许在线 AI/);
+ assert.equal(home.data.dailyLoading,false);
+});
+
+test('a cloud consent rejection rewrites the receipt and surfaces a safe reason code',async context=>{
+ const initial=createInitialRoomState();const storage=installWxMock(initial);context.after(storage.restore);
+ const priorApp=Object.getOwnPropertyDescriptor(globalThis,'getApp');
+ Object.defineProperty(globalThis,'getApp',{configurable:true,value:()=>({globalData:{cloudReady:true,aiReady:true}})});
+ context.after(()=>{if(priorApp)Object.defineProperty(globalThis,'getApp',priorApp);else delete (globalThis as any).getApp});
+ const wxMock=(globalThis as any).wx;const get=wxMock.getStorageSync;
+ wxMock.getStorageSync=(key:string)=>key==='aiConsentDecision'?{granted:true,version:1}:get(key);
+ const names:string[]=[];
+ wxMock.cloud={callFunction:async({name}:any)=>{
+  names.push(name);
+  throw Object.assign(new Error('cloud.callFunction:fail'),{errMsg:'Error: AI_CONSENT_REQUIRED 请先同意在线 AI 使用授权'});
+ }};
+ const home=instantiate(await pageDefinition('index'));home.roomSnapshot=initial;
+ home.setData({hasProfile:true,recommendedSourceId:'daily-race-a',currentStoryTitle:'测试'});
+ await callPage(home,'updateDailyQuestion',true);
+ assert.ok(names.includes('chatInterview'));
+ assert.ok(names.includes('recordAiConsent'),'the guard rejection must trigger one receipt rewrite');
+ assert.match(String(home.data.dailyStatus),/AI_CONSENT_REQUIRED/);
+ assert.equal(home.data.dailyLoading,false);
+});
+
+test('a manual tap whose AI call fails still rotates the local question and shows the true reason',async context=>{
+ const initial=createInitialRoomState();const storage=installWxMock(initial);context.after(storage.restore);
+ const priorApp=Object.getOwnPropertyDescriptor(globalThis,'getApp');
+ Object.defineProperty(globalThis,'getApp',{configurable:true,value:()=>({globalData:{cloudReady:true,aiReady:true}})});
+ context.after(()=>{if(priorApp)Object.defineProperty(globalThis,'getApp',priorApp);else delete (globalThis as any).getApp});
+ const wxMock=(globalThis as any).wx;const get=wxMock.getStorageSync;
+ wxMock.getStorageSync=(key:string)=>key==='aiConsentDecision'?{granted:true,version:1}:get(key);
+ let calls=0;
+ wxMock.cloud={callFunction:async()=>{calls++;throw Object.assign(new Error('cloud.callFunction:fail'),{errMsg:'Error: STORY_PROTOCOL_REQUIRED'});}};
+ const home=instantiate(await pageDefinition('index'));home.roomSnapshot=initial;
+ home.setData({hasProfile:true,recommendedSourceId:'daily-race-a',currentStoryTitle:'测试',recommendedQuestion:'原来的问题'});
+ const offsetBefore=(home as any).recommendationOffset;
+ await callPage(home,'updateDailyQuestion',true);
+ assert.equal(calls,1,'a data/protocol failure must not be retried blindly');
+ assert.match(String(home.data.dailyStatus),/STORY_PROTOCOL_REQUIRED/);
+ assert.match(String(home.data.dailyStatus),/已为你换一个问题/);
+ assert.notEqual((home as any).recommendationOffset,offsetBefore,'the local bank must have rotated');
+ assert.notEqual(home.data.recommendedQuestion,'原来的问题');
+ assert.equal(home.data.dailyAi,false);
+ assert.equal(home.data.dailyLoading,false);
+});

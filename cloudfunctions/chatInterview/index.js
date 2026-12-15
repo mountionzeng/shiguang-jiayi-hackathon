@@ -319,7 +319,15 @@ async function requestChatCompletion({ baseUrl, apiKey, model, messages, tempera
       throw new Error(`MODEL_REQUEST_FAILED_${response.status}`);
     }
 
-    const payload = await response.json();
+    let payload;
+    try { payload = await response.json(); }
+    catch {
+      // A 200 response carrying HTML or plain text used to surface as a raw
+      // SyntaxError on the phone. Treat it as a failed attempt and, if this was
+      // the last one, report a bounded code instead of a JS parser exception.
+      if (attempt + 1 < (noRetry ? 1 : 2)) continue;
+      throw new Error("MODEL_RESPONSE_INVALID");
+    }
     const content = payload?.choices?.[0]?.message?.content;
     if (sanitizeText(content, 4000)) return content;
   }
@@ -658,6 +666,7 @@ async function main(event, dependencies = {}) {
 module.exports = {
   main,
   _test: {
+    requestChatCompletion,
     parseInterviewPrompt,
     buildOutputMessages,
     conversationHistory,

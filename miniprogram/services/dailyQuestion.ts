@@ -89,12 +89,67 @@ export function transientDailyFailure(error:unknown):boolean {
   const detail=[record?.name,record?.message,record?.errMsg].join(' ');
   return /AbortError|The operation was aborted|ERR_TIMED_OUT|ETIMEDOUT|request:fail|ECONNRESET/i.test(detail);
 }
+function failureDetail(error:unknown):string {
+  const record=error as {message?:unknown;errMsg?:unknown;name?:unknown;code?:unknown;error?:unknown} | null;
+  return [record?.name,record?.code,record?.message,record?.errMsg,record?.error]
+    .map(value=>typeof value==='string'?value:'').join(' ');
+}
+// wx.cloud.callFunction usually delivers a cloud error as its fixed Chinese
+// message with the English code stripped. Match only those product constants,
+// never anything that could contain the user's own words.
+const CLOUD_MESSAGE_CODES:ReadonlyArray<[RegExp,string]> = [
+  [/请先同意在线 AI 使用授权/,'AI_CONSENT_REQUIRED'],
+  [/账号还没有关联到企业小程序|家庭数据还没有迁移完成/,'IDENTITY_UNLINKED'],
+  [/账号权限已经变化，请重新登录/,'IDENTITY_REVOKED'],
+  [/今天的 AI 使用次数已达到上限/,'AI_DAILY_LIMIT'],
+  [/操作太频繁，请稍后再试/,'AI_RATE_LIMITED'],
+  [/这段内容暂时不能交给 AI 处理/,'AI_CONTENT_REJECTED'],
+  [/今日内容安全检查额度已用完/,'AI_CONTENT_CHECK_QUOTA_EXHAUSTED'],
+  [/内容安全检查暂时不可用/,'AI_CONTENT_CHECK_UNAVAILABLE'],
+  [/在线 AI 尚未完成发布验收/,'AI_RELEASE_NOT_READY'],
+  [/当前小程序没有获得在线 AI 权限/,'APP_ID_MISMATCH'],
+  [/算力不足，请先充值/,'INSUFFICIENT_COMPUTE'],
+  [/算力暂不可用，请稍后重试/,'COMPUTE_UNAVAILABLE'],
+  [/这次请求已经提交，请勿重复发起/,'COMPUTE_REPLAY'],
+  [/该模型计费暂未配置/,'PRICE_NOT_CONFIGURED'],
+  [/算力请求缺少幂等键/,'IDEMPOTENCY_KEY_REQUIRED'],
+  [/请重新登录/,'AUTH_REQUIRED'],
+];
+const REASON_CODE = /\b(DAILY_[A-Z0-9_]+(?::[A-Z0-9_,]+)?|AI_[A-Z0-9_]+|IDENTITY_[A-Z0-9_]+|CONSENT_[A-Z0-9_]+|NO_DAILY_SOURCES|STORY_[A-Z0-9_]+|INVALID_STORY_ID|LOGIN_REQUIRED|EMPTY_MODEL_OUTPUT|INVALID_(?:JSON|MODEL)_OUTPUT|MODEL_REQUEST_FAILED_[0-9]+|MATERIAL_CONTEXT_TOO_LONG|COMPUTE_[A-Z0-9_]+|INSUFFICIENT_COMPUTE|PRICE_NOT_CONFIGURED|IDEMPOTENCY_KEY_REQUIRED|AUTH_REQUIRED|APP_ID_MISMATCH|INVALID_COMPUTE_[A-Z0-9_]+|INVALID_OPENID|AbortError|SyntaxError|ETIMEDOUT|ECONNRESET)\b/;
+/** Only a short, data-free reason code is surfaced for diagnosis on the phone. */
+export function dailyFailureReason(error:unknown):string {
+  const detail=failureDetail(error);
+  const matched=REASON_CODE.exec(detail);
+  if(matched) return matched[1].slice(0,64);
+  for(const [pattern,code] of CLOUD_MESSAGE_CODES) if(pattern.test(detail)) return code;
+  return transientDailyFailure(error) ? 'TIMEOUT' : 'UNKNOWN';
+}
+function consentFailure(error:unknown):boolean {
+  return /AI_CONSENT_REQUIRED|DAILY_CONSENT_REQUIRED|IDENTITY_UNLINKED|CONSENT_VERSION_REQUIRED/.test(failureDetail(error));
+}
+/** The cloud guard reads the same receipt; a failed write must be visible, not a silent dead end. */
+export async function recordDailyConsent():Promise<void> {
+  const version=currentConsentVersion();
+  if(!version) throw new Error('DAILY_CONSENT_REQUIRED');
+  try { await wx.cloud.callFunction({name:'recordAiConsent',data:{version}}); }
+  catch (error) { throw new Error('DAILY_CONSENT_RECORD_FAILED:'+dailyFailureReason(error)); }
+}
+export function dailyFailureText(error:unknown):string {
+  const reason=dailyFailureReason(error);
+  if(/CONSENT_REQUIRED|CONSENT_RECORD_FAILED|IDENTITY_UNLINKED|CONSENT_VERSION_REQUIRED/.test(reason)) return `需要先允许在线 AI，才能生成新问题（${reason}）`;
+  if(/TIMEOUT|AbortError|ETIMEDOUT|ECONNRESET/.test(reason)) return "网络有点慢，点换一个问题重试";
+  // These are data/protocol failures, not flaky calls: retrying the same tap
+  // cannot help, so say so and let the local question bank take over.
+  if(/NO_DAILY_SOURCES|STORY_|INVALID_STORY_ID|INVALID_OPENID|LOGIN_REQUIRED|MATERIAL_CONTEXT_TOO_LONG/.test(reason)) return `这本故事暂时还不能用 AI 提问，已为你换一个问题（${reason}）`;
+  if(/AI_DAILY_LIMIT|AI_RATE_LIMITED|INSUFFICIENT_COMPUTE|COMPUTE_|PRICE_NOT_CONFIGURED|AI_CONTENT_CHECK/.test(reason)) return `在线 AI 暂时不可用（${reason}），已为你换一个问题`;
+  return `这次没能生成新问题，点换一个问题重试（${reason}）`;
+}
 export async function generateDailyQuestion(input:{storyId?:string;memoryId?:string}, previousQuestions:string[], manual:boolean, previousTopics:DailyTopic[]=[]):Promise<DailyQuestion> {
   if(!dailyQuestionAvailable()) throw new Error('DAILY_UNAVAILABLE');
   if(!hasAiConsent()) {
     if(!manual || !await requestAiConsent()) throw new Error('DAILY_CONSENT_REQUIRED');
-    // Wait for the receipt before the guarded model request.
-    await wx.cloud.callFunction({name:'recordAiConsent',data:{version:currentConsentVersion()}});
+    // The cloud guard reads the same receipt before it will run the model.
+    await recordDailyConsent();
   }
   const finish=startPerformanceMeasure('ai.daily-question');
   let outcome:'ok'|'error'='error';
@@ -110,9 +165,12 @@ export async function generateDailyQuestion(input:{storyId?:string;memoryId?:str
       outcome='ok';
       return result as DailyQuestion;
     } catch (error) {
-      if(attempt+1<attempts && transientDailyFailure(error)) {
-        await new Promise(resolve=>setTimeout(resolve,400));
-        continue;
+      if(attempt+1<attempts) {
+        if(transientDailyFailure(error)) { await new Promise(resolve=>setTimeout(resolve,400)); continue; }
+        // A preview cold start clears local consent. If the cloud guard rejects
+        // the call, rewrite the receipt once, still inside the same user tap.
+        // The guard runs before moderation and billing, so this costs no model call.
+        if(consentFailure(error)) { await recordDailyConsent(); continue; }
       }
       promptComputeBillingFailure(error);
       logServiceFailure('chatInterview', 'ai', error);

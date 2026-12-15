@@ -151,14 +151,61 @@ function validateCandidate(parsed, sources, previous, topics) {
   return {dimension,text,sourceId:source.memoryId,anchor,generationMode:'cloud-ai',
     ...(hasTopic ? {focus:parsed.focus,gap} : {})};
 }
+// A slow provider sometimes wraps the JSON in markdown, adds a short preamble,
+// or cuts the answer short. A bare JSON.parse would raise a raw SyntaxError that
+// bubbles out of the cloud function and discards an already paid reply. Recover
+// every complete object instead; the strict candidate checks below still apply.
+function parseDailyCandidates(content) {
+  const raw = String(content || '').trim()
+    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const tryParse = (value) => {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed?.questions)) return parsed.questions;
+      return parsed && typeof parsed === 'object' ? [parsed] : [];
+    } catch { return null; }
+  };
+  const direct = tryParse(raw);
+  if (direct) return direct;
+  const start = raw.search(/[\[{]/);
+  const end = Math.max(raw.lastIndexOf(']'), raw.lastIndexOf('}'));
+  if (start >= 0 && end > start) {
+    const sliced = tryParse(raw.slice(start, end + 1));
+    if (sliced) return sliced;
+  }
+  // Last resort: scan balanced {...} objects, ignoring braces inside strings.
+  const objects = [];
+  let depth = 0, begin = -1, inString = false, escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') { if (depth === 0) begin = i; depth += 1; }
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && begin >= 0) {
+        const item = tryParse(raw.slice(begin, i + 1));
+        if (item) objects.push(...item);
+        begin = -1;
+      }
+    }
+  }
+  return objects;
+}
 function validateDailyQuestion(content, sources, previous, topics) {
-  const parsed = JSON.parse(String(content).replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));
   // One paid model call returns several different leads. Validation happens
   // after the answer, so picking the first usable candidate avoids paying again
   // when the model happens to reuse a topic for one of them. A single object
   // remains supported for the older output contract.
-  const candidates = (Array.isArray(parsed) ? parsed : Array.isArray(parsed?.questions) ? parsed.questions : [parsed])
+  const candidates = parseDailyCandidates(content)
     .filter(item => item && typeof item === 'object').slice(0, 3);
+  if (!candidates.length) throw new Error('DAILY_INVALID_JSON_OUTPUT');
   const reasons = [];
   const reused = [];
   for (const candidate of candidates) {

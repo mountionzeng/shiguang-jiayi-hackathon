@@ -1,8 +1,8 @@
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
 import { sharedReadPath, storySharing, type FriendLetter } from '../../services/storySharing';
-import {dailyQuestionAvailable, dailyQuestionCache, generateDailyQuestion} from "../../services/dailyQuestion";
+import {dailyQuestionAvailable, dailyQuestionCache, dailyFailureText, generateDailyQuestion} from "../../services/dailyQuestion";
 import {homeReturnNotice, loadPendingReturns} from "../../services/storyReturnsInbox";
-import {hasAiConsent} from "../../services/aiConsent";
+import {hasAiConsent, requestAiConsent} from "../../services/aiConsent";
 import { storyCoverApi } from "../../services/storyCoverService";
 import { bookCoverKey, renderBookCover } from "../../services/bookFrameColor";
 import { hasUnreadBookUpdate, ownedBookVideoPath, readReceivedBook, receivedBookId, sharedBookCoverUrl } from "../../services/bookFilm";
@@ -785,6 +785,12 @@ Page({
       this.setData({dailyStatus: "点换一个问题，让小忆结合这本故事来问"});
       return;
     }
+    // Ask for consent before starting the cloud call, so a declined dialog is
+    // a clear status instead of another "没能生成新问题" (and no billed request).
+    if (manual && !hasAiConsent() && !await requestAiConsent()) {
+      this.setData({dailyStatus: "需要先允许在线 AI，才能生成新问题"});
+      return;
+    }
     const story = state.stories?.find(story => story.id === this.data.storyId && !story.deletedAt);
     if (story?.sourcePolicyRequired) return;
     const memoryId = this.data.recommendedSourceId;
@@ -807,11 +813,43 @@ Page({
         dailyStatus:"已结合保存的故事更新"});
     } catch (error) {
       if (requestId !== this.dailyRequestId) return;
-      this.setData({dailyStatus:"这次没能生成新问题，点换一个问题重试"});
+      this.setData({dailyStatus:dailyFailureText(error)});
       logLoadError("daily-question", error);
+      // A manual tap must still change the question when the cloud cannot
+      // answer. The status above keeps the real reason visible for diagnosis.
+      if (manual) this.rotateLocalQuestion();
     } finally {
       if (requestId === this.dailyRequestId) this.setData({dailyLoading:false});
     }
+  },
+
+  /** Local question bank: no cloud dependency, so a failed AI call is never a dead end. */
+  rotateLocalQuestion() {
+    const previous = this.data.dailyQuestion;
+    this.recommendationOffset += 1;
+    // 题库不大，换种子可能又挑到同一题；这个故事还没有记忆可追问时，多换几次直到换出新题。
+    for (let tries = 0; !this.data.hasRecommendedQuestion && tries < 12 && dailyQuestionFor(this.recommendationOffset) === previous; tries += 1) {
+      this.recommendationOffset += 1;
+    }
+    const state = this.roomSnapshot;
+    const pool = state ? memoryPool(state.contributions) : [];
+    const shelf = state?.storyMigration?.status === "active" ? storyShelf(state) : [];
+    const storedStory = shelf.find(story => story.key === this.data.storyId);
+    const inCurrentStory = storedStory
+      ? pool.filter(memory => storedStory.memoryIds.includes(memory.id))
+      : pool.filter(memory => contributionStoryTitle(memory) === this.data.currentStoryTitle);
+    const recommended = recommendedQuestionFor(latestContribution(inCurrentStory), this.recommendationOffset);
+    this.setData({
+      dailyAi: false,
+      dailyQuestion: dailyQuestionFor(this.recommendationOffset),
+      recommendedQuestionLabel: recommended?.label ?? "",
+      recommendedQuestionContext: recommended?.context ?? "",
+      recommendedQuestion: recommended?.text ?? "",
+      recommendedSourceId: recommended?.sourceId ?? "",
+      recommendedStoryTitle: recommended?.storyTitle ?? "",
+      recommendedDimension: recommended?.dimension ?? "",
+      hasRecommendedQuestion: Boolean(recommended),
+    });
   },
 
   changeRecommendedQuestion() {
@@ -820,12 +858,7 @@ Page({
       void this.updateDailyQuestion(true);
       return;
     }
-    const previous = this.data.dailyQuestion;
-    this.recommendationOffset += 1;
-    // 题库不大，换种子可能又挑到同一题；这个故事还没有记忆可追问时，多换几次直到换出新题。
-    for (let tries = 0; !this.data.hasRecommendedQuestion && tries < 12 && dailyQuestionFor(this.recommendationOffset) === previous; tries += 1) {
-      this.recommendationOffset += 1;
-    }
+    this.rotateLocalQuestion();
     void this.refresh(this.roomSnapshot).catch((error) => { logLoadError("index", error); wx.showToast({ title: "数据加载失败，请重新打开本页重试", icon: "none" }); });
   },
 

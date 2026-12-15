@@ -182,3 +182,36 @@ test('a paid answer with extra setup is trimmed to its final short question inst
  assert.equal(validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor,focus:'feeling',gap:'尚未展开的感受'}),sources,[]).dimension,'feeling');
  assert.equal(validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor}),sources,[]).dimension,'event');
 });
+
+test('a paid answer wrapped in prose, fenced, or cut short is recovered instead of raising SyntaxError',()=>{
+ const sources=[{id:'m1',memoryId:'m1',text:'旧书是毕业时老师送给我的。'}];
+ const good={dimension:'feeling',text:'这本毕业赠书如今对你意味着什么？',sourceId:'m1',anchor:'毕业时老师送给我的',focus:'expression',gap:'还没写下的一句赠言'};
+ const other={...good,text:'你想把哪一段写在扉页上？'};
+ const variants=[
+  '```json\n'+JSON.stringify([good,other])+'\n```',
+  '我先想一想：\n'+JSON.stringify([good,other])+'\n以上。',
+  '['+JSON.stringify(good)+','+JSON.stringify(other).slice(0,40),
+  JSON.stringify(good)+'\n'+JSON.stringify(other),
+ ];
+ for(const variant of variants){
+  const result=validateDailyQuestion(variant,sources,[]);
+  assert.equal(result.text,good.text);
+  assert.equal(result.sourceId,'m1');
+  assert.equal(result.generationMode,'cloud-ai');
+ }
+ assert.throws(()=>validateDailyQuestion('抱歉，我无法回答这个问题。',sources,[]),/DAILY_INVALID_JSON_OUTPUT/);
+ assert.throws(()=>validateDailyQuestion('[{"text":"没有出处的问题？","anchor":"凭空的原文","sourceId":"m1"}]',sources,[]),/DAILY_EVIDENCE_INVALID/);
+});
+
+test('a non-JSON 200 from the provider becomes a bounded code instead of a raw SyntaxError', async () => {
+ const {_test}=require('../cloudfunctions/chatInterview');
+ const options={baseUrl:'https://example.invalid',apiKey:'k',model:'m',messages:[],temperature:0.7};
+ let calls=0;
+ const broken=async()=>{calls++;return {ok:true,json:async()=>{throw new SyntaxError('Unexpected token <');}};};
+ await assert.rejects(_test.requestChatCompletion({...options,fetcher:broken}),/MODEL_RESPONSE_INVALID/);
+ assert.equal(calls,2,'a bad transport body is worth one more attempt');
+ let recovered=0;
+ const flaky=async()=>{recovered++; if(recovered===1) return broken(); return {ok:true,json:async()=>({choices:[{message:{content:'一个真问题？'}}]})};};
+ assert.equal(await _test.requestChatCompletion({...options,fetcher:flaky}),'一个真问题？');
+ assert.equal(recovered,2);
+});

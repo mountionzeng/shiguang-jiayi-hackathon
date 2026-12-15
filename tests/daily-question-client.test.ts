@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DailyQuestionCache,transientDailyFailure} from '../miniprogram/services/dailyQuestion';
+import {DailyQuestionCache,transientDailyFailure,dailyFailureReason,dailyFailureText,recordDailyConsent} from '../miniprogram/services/dailyQuestion';
 const question = (text:string) => ({text,dimension:'feeling' as const,sourceId:'m1',anchor:'蓝色旧书',generationMode:'cloud-ai' as const});
 test('daily cache deduplicates requests, refreshes on day or article changes, and sends history',async()=>{
  const cache=new DailyQuestionCache(); let calls=0; let history:string[]=[];
@@ -71,4 +71,52 @@ test('only a timed-out daily call is worth retrying; validation failures are not
  assert.equal(transientDailyFailure({errMsg:'cloud.callFunction:fail Error: errCode: -504002 functions execute fail | errMsg: AbortError: The operation was aborted'}),true);
  assert.equal(transientDailyFailure({errMsg:'cloud.callFunction:fail Error: errCode: -504002 functions execute fail | errMsg: Error: DAILY_QUESTION_REPEATED'}),false);
  assert.equal(transientDailyFailure(new Error('DAILY_INVALID_RESULT')),false);
+});
+
+
+test('the phone sees a short, data-free reason code instead of a generic dead end',()=>{
+ assert.equal(dailyFailureReason(new Error('AI_CONSENT_REQUIRED 请先同意在线 AI 使用授权')),'AI_CONSENT_REQUIRED');
+ assert.equal(dailyFailureReason({errMsg:'cloud.callFunction:fail | errMsg: AbortError: The operation was aborted'}),'AbortError');
+ assert.equal(dailyFailureReason({errMsg:'一段包含用户原文的长文本，不应出现在页面上'}),'UNKNOWN');
+ assert.match(dailyFailureText(new Error('IDENTITY_UNLINKED')),/需要先允许在线 AI/);
+ assert.match(dailyFailureText(new Error('IDENTITY_UNLINKED')),/IDENTITY_UNLINKED/);
+ assert.match(dailyFailureText(new Error('DAILY_NO_VALID_CANDIDATE:DAILY_QUESTION_REPEATED')),/点换一个问题重试/);
+ assert.equal(dailyFailureText(new Error('AbortError')),'网络有点慢，点换一个问题重试');
+});
+
+test('the consent receipt uses the locally stored version and surfaces a failed write',async()=>{
+ const prior=(globalThis as any).wx;
+ const calls:any[]=[];
+ let fail=false;
+ (globalThis as any).wx={
+  getStorageSync:(key:string)=>key==='aiConsentDecision'?{granted:true,version:1}:undefined,
+  cloud:{callFunction:async(value:any)=>{
+   calls.push(value);
+   if(fail) throw Object.assign(new Error('cloud.callFunction:fail'),{errMsg:'Error: IDENTITY_UNLINKED 账号还没有关联到企业小程序'});
+   return {result:{version:1}};
+  }},
+ };
+ try{
+  await recordDailyConsent();
+  assert.deepEqual(calls,[{name:'recordAiConsent',data:{version:1}}]);
+  fail=true;
+  await assert.rejects(recordDailyConsent(),/DAILY_CONSENT_RECORD_FAILED:IDENTITY_UNLINKED/);
+  assert.equal(calls.length,2);
+ }finally{(globalThis as any).wx=prior;}
+});
+
+test('cloud failures outside the old whitelist become readable, data-free reason codes',()=>{
+ assert.equal(dailyFailureReason({errMsg:'cloud.callFunction:fail | errMsg: Error: NO_DAILY_SOURCES'}),'NO_DAILY_SOURCES');
+ assert.equal(dailyFailureReason({errMsg:'cloud.callFunction:fail | errMsg: Error: STORY_PROTOCOL_REQUIRED'}),'STORY_PROTOCOL_REQUIRED');
+ assert.equal(dailyFailureReason({errMsg:'cloud.callFunction:fail | errMsg: Error: EMPTY_MODEL_OUTPUT'}),'EMPTY_MODEL_OUTPUT');
+ assert.equal(dailyFailureReason({errMsg:'cloud.callFunction:fail | errMsg: Error: MODEL_REQUEST_FAILED_504'}),'MODEL_REQUEST_FAILED_504');
+ assert.equal(dailyFailureReason(new Error('cloud.callFunction:fail 账号还没有关联到企业小程序')),'IDENTITY_UNLINKED');
+ assert.equal(dailyFailureReason(new Error('cloud.callFunction:fail 算力不足，请先充值')),'INSUFFICIENT_COMPUTE');
+ assert.equal(dailyFailureReason(new Error('cloud.callFunction:fail 这段内容暂时不能交给 AI 处理')),'AI_CONTENT_REJECTED');
+ assert.equal(dailyFailureReason(new Error('云端返回了一段用户自己写的内容')),'UNKNOWN');
+ assert.equal(dailyFailureReason({errMsg:'一段包含用户原文的长文本，不应出现在页面上'}),'UNKNOWN');
+ assert.match(dailyFailureText(new Error('NO_DAILY_SOURCES')),/NO_DAILY_SOURCES/);
+ assert.match(dailyFailureText(new Error('NO_DAILY_SOURCES')),/已为你换一个问题/);
+ assert.doesNotMatch(dailyFailureText(new Error('NO_DAILY_SOURCES')),/点换一个问题重试/);
+ assert.match(dailyFailureText(new Error('INSUFFICIENT_COMPUTE')),/INSUFFICIENT_COMPUTE/);
 });
