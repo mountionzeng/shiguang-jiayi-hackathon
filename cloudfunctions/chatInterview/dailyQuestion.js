@@ -140,7 +140,14 @@ function validateCandidate(parsed, sources, previous, topics) {
   // the question text itself still goes into the asked-question history.
   const hasTopic = (parsed.focus !== undefined || parsed.gap !== undefined) &&
     FOCUS.includes(parsed.focus) && gap.length >= 4 && gap.length <= 80;
-  if (hasTopic && repeatedTopic(anchor, parsed.focus, gap, topics)) throw new Error('DAILY_QUESTION_REPEATED');
+  if (hasTopic && repeatedTopic(anchor, parsed.focus, gap, topics)) {
+    // A previously used angle is a soft mismatch: the question text is new and
+    // the evidence is real. Mark it so a call with no fresh lead can still
+    // deliver an answer instead of ending in '没能生成新问题'.
+    const error = new Error('DAILY_QUESTION_REPEATED');
+    error.reusedTopic = true;
+    throw error;
+  }
   return {dimension,text,sourceId:source.memoryId,anchor,generationMode:'cloud-ai',
     ...(hasTopic ? {focus:parsed.focus,gap} : {})};
 }
@@ -153,9 +160,19 @@ function validateDailyQuestion(content, sources, previous, topics) {
   const candidates = (Array.isArray(parsed) ? parsed : Array.isArray(parsed?.questions) ? parsed.questions : [parsed])
     .filter(item => item && typeof item === 'object').slice(0, 3);
   const reasons = [];
+  const reused = [];
   for (const candidate of candidates) {
     try { return validateCandidate(candidate, sources, previous, topics); }
-    catch (error) { reasons.push(String(error?.message || 'DAILY_QUESTION_INVALID')); }
+    catch (error) {
+      reasons.push(String(error?.message || 'DAILY_QUESTION_INVALID'));
+      if (error?.reusedTopic) reused.push(candidate);
+    }
+  }
+  // No untouched lead exists. Reuse the least-bad question after re-running
+  // every hard check (evidence, text, exact repeat) without the topic filter.
+  // A history that has exhausted the story's angles must not become a dead end.
+  if (candidates.length > 1) for (const candidate of reused) {
+    try { return validateCandidate(candidate, sources, previous, []); } catch { /* keep looking */ }
   }
   if (candidates.length === 1) throw new Error(reasons[0]);
   throw new Error('DAILY_NO_VALID_CANDIDATE:' + (reasons.join(',') || 'DAILY_QUESTION_INVALID_EMPTY'));

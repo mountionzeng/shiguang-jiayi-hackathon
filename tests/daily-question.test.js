@@ -130,7 +130,23 @@ test('one paid call returns several leads; validation picks the first usable can
  assert.equal(result.focus,'expression');
  const wrapped=validateDailyQuestion(JSON.stringify({questions:[repeated,fresh]}),sources,[],used);
  assert.equal(wrapped.text,fresh.text);
- assert.throws(()=>validateDailyQuestion(JSON.stringify([repeated,brokenAnchor]),sources,[],used),/DAILY_NO_VALID_CANDIDATE/);
+ // Only hard failures (bad evidence, exact repeat) leave the call with no answer.
+ assert.equal(validateDailyQuestion(JSON.stringify([repeated,brokenAnchor]),sources,[],used).text,repeated.text);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify([brokenAnchor,{
+   ...brokenAnchor,text:'另一处也想问问？'}]),sources,[],used),/DAILY_NO_VALID_CANDIDATE/);
+});
+
+test('when every lead reuses an old angle, a well-formed question still reaches the user', () => {
+ const text='部队从北城、西城攻入后，到9月18日满城解放。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const anchor='部队从北城、西城攻入后';
+ const used=[{anchor,focus:'experience',gap:'攻入后的城中经过'}];
+ const reused={dimension:'event',text:'这中间的城中经过，你想先补上哪一处？',sourceId:'m1',anchor,focus:'experience',gap:'别的未知内容'};
+ const badEvidence={dimension:'event',text:'你想补上哪一处？',sourceId:'m1',anchor:'素材里没有的原文',focus:'expression',gap:'这一处的表达'};
+ const result=validateDailyQuestion(JSON.stringify([reused,badEvidence]),sources,[],used);
+ assert.equal(result.text,reused.text);
+ // The legacy single-object contract keeps its strict behaviour.
+ assert.throws(()=>validateDailyQuestion(JSON.stringify(reused),sources,[],used),/REPEATED/);
 });
 
 test('a malformed topic pair degrades instead of discarding a paid question', () => {
