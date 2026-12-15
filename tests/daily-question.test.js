@@ -75,12 +75,18 @@ test('long saved memories retain the final correction before question selection'
  assert.ok(result.sources[0].excerpts.join('').length<=800);
 });
 
-test('question selection can see the full bounded asked history, including skipped older topics', () => {
+test('question prompt stays bounded while validation keeps the full asked history', () => {
  const previous=['纸船为什么留在岸边？',...Array.from({length:30},(_,i)=>`虚构线索${i}后来怎样？`)];
  const topics=previous.map((_,i)=>({anchor:`虚构线索原文${i}`,focus:'impact',gap:'后来发生的变化'}));
  const payload=JSON.parse(dailyMessages({title:'虚构纸船',sources:[]},previous,topics)[1].content);
- assert.deepEqual(payload.recentQuestions,previous);
- assert.deepEqual(payload.recentTopics,topics);
+ assert.deepEqual(payload.recentQuestions,previous.slice(-24));
+ assert.deepEqual(payload.recentTopics,topics.slice(-24));
+ assert.equal(payload.recentQuestions.length,24);
+ // A skipped older topic still cannot be reused, even when omitted from the prompt.
+ const sources=[{id:'m1',memoryId:'m1',text:'小禾把纸船留在岸边。'}];
+ const anchor='小禾把纸船留在岸边';
+ const repeat={dimension:'event',text:'那次留下纸船后来有什么变化？',sourceId:'m1',anchor,focus:'impact',gap:'后来发生的变化'};
+ assert.throws(()=>validateDailyQuestion(JSON.stringify(repeat),sources,[],[{anchor,focus:'impact',gap:'后来发生的变化'}]),/REPEATED/);
 });
 
 test('a nearby excerpt is not mistaken for an already used topic after the model answered', () => {

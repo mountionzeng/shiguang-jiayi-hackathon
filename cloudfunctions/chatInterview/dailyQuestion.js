@@ -95,7 +95,11 @@ function dailyMessages(context, previous, topics) {
       '允许用问题邀请用户试一句文字、一个画面或声音表达，依据必须来自现有素材；只在适合时提出，不预设某种情绪必然适合某种流派，不自动生成媒体。',
       '在每个候选JSON里额外返回focus（experience经历、choice选择、feeling自述情绪、impact选择的影响、expression表达之一）和gap（尚未展开的具体内容，4至80字，必须是未知而非结论）。anchor仍须逐字来自一段未省略的原文。gap只用于记录提问意图，不得当作用户的新事实。',
     ].join('\n')},
-    {role:'user',content:JSON.stringify({storyTitle:context.title,sources:context.sources.map(({id,text})=>({id,text})),recentQuestions:previousQuestions(previous),recentTopics:previousTopics(topics)})}];
+    {role:'user',content:JSON.stringify({storyTitle:context.title,sources:context.sources.map(({id,text})=>({id,text})),
+      // The prompt grows with every tap; a long input pushes a slow provider past
+      // the function's time budget. Validation below still checks the full
+      // history, so older asked angles remain blocked even when omitted here.
+      recentQuestions:previousQuestions(previous).slice(-24),recentTopics:previousTopics(topics).slice(-24)})}];
 }
 function questionKey(text) { return String(text || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,''); }
 function leaveRepeatedQuestionUnasked(text, history, asked) {
