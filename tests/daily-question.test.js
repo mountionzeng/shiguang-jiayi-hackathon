@@ -142,7 +142,7 @@ test('a malformed topic pair degrades instead of discarding a paid question', ()
 test('the daily prompt asks for several distinct leads in a single call', () => {
  const messages=dailyMessages({title:'虚构纸船',sources:[]},[],[]);
  assert.match(messages[0].content,/JSON数组/);
- assert.match(messages[0].content,/三个候选/);
+ assert.match(messages[0].content,/两个候选/);
  assert.match(messages[0].content,/anchor逐字来自不同原文片段/);
 });
 
