@@ -75,10 +75,167 @@ test('long saved memories retain the final correction before question selection'
  assert.ok(result.sources[0].excerpts.join('').length<=800);
 });
 
-test('question selection can see the full bounded asked history, including skipped older topics', () => {
+test('question prompt stays bounded while validation keeps the full asked history', () => {
  const previous=['纸船为什么留在岸边？',...Array.from({length:30},(_,i)=>`虚构线索${i}后来怎样？`)];
  const topics=previous.map((_,i)=>({anchor:`虚构线索原文${i}`,focus:'impact',gap:'后来发生的变化'}));
  const payload=JSON.parse(dailyMessages({title:'虚构纸船',sources:[]},previous,topics)[1].content);
- assert.deepEqual(payload.recentQuestions,previous);
- assert.deepEqual(payload.recentTopics,topics);
+ assert.deepEqual(payload.recentQuestions,previous.slice(-24));
+ assert.deepEqual(payload.recentTopics,topics.slice(-24));
+ assert.equal(payload.recentQuestions.length,24);
+ // A skipped older topic still cannot be reused, even when omitted from the prompt.
+ const sources=[{id:'m1',memoryId:'m1',text:'小禾把纸船留在岸边。'}];
+ const anchor='小禾把纸船留在岸边';
+ const repeat={dimension:'event',text:'那次留下纸船后来有什么变化？',sourceId:'m1',anchor,focus:'impact',gap:'后来发生的变化'};
+ assert.throws(()=>validateDailyQuestion(JSON.stringify(repeat),sources,[],[{anchor,focus:'impact',gap:'后来发生的变化'}]),/REPEATED/);
+});
+
+test('a nearby excerpt is not mistaken for an already used topic after the model answered', () => {
+ const text='9月18日满城解放，部队从北城、西城攻入。南门爆破时，一名勇士牺牲、三人负伤。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const used=[{anchor:'9月18日满城解放，部队从北城、西城攻入',focus:'experience',gap:'攻入后的城中经过'}];
+ const next={dimension:'event',text:'南门爆破这一瞬间，你愿意用一句话写下吗？',sourceId:'m1',
+  anchor:'南门爆破时，一名勇士牺牲',focus:'expression',gap:'这一瞬间的表达'};
+ const result=validateDailyQuestion(JSON.stringify(next),sources,[],used);
+ assert.equal(result.focus,'expression');
+ // A shorter excerpt of a previously used passage used to be rejected as a
+ // repeated topic purely because one anchor was a substring of the other.
+ const overlapping=[{anchor:'南门爆破时，一名勇士牺牲、三人负伤',focus:'expression',gap:'这一瞬间的表达'}];
+ assert.equal(validateDailyQuestion(JSON.stringify(next),sources,[],overlapping).anchor,next.anchor);
+});
+
+test('only the exact same excerpt with the same angle stays a repeated topic', () => {
+ const text='部队从北城、西城攻入后，到9月18日满城解放，这中间的城中经过没有展开。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const anchor='部队从北城、西城攻入后';
+ const question={dimension:'event',text:'这中间的城中经过，你最想补上哪个时刻？',sourceId:'m1',anchor};
+ const used=[{anchor,focus:'experience',gap:'攻入后的城中经过'}];
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({...question,focus:'experience',gap:'别的未知内容'}),sources,[],used),/DAILY_QUESTION_REPEATED/);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({...question,focus:'feeling',gap:'攻入后的城中经过'}),sources,[],used),/DAILY_QUESTION_REPEATED/);
+ assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'choice',gap:'你选择先讲哪一段'}),sources,[],used).focus,'choice');
+ assert.equal(validateDailyQuestion(JSON.stringify({...question,focus:'experience',gap:'别的未知内容'}),sources,[]).focus,'experience');
+});
+
+test('one paid call returns several leads; validation picks the first usable candidate', () => {
+ const text='部队从北城、西城攻入后，到9月18日满城解放，这中间的城中经过没有展开。南门爆破时，一名勇士牺牲、三人负伤。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const used=[{anchor:'部队从北城、西城攻入后',focus:'experience',gap:'攻入后的城中经过'}];
+ const repeated={dimension:'event',text:'这中间的城中经过，你最想补上哪个时刻？',sourceId:'m1',
+  anchor:'部队从北城、西城攻入后',focus:'experience',gap:'别的未知内容'};
+ const brokenAnchor={dimension:'event',text:'南门爆破时，你想先写什么？',sourceId:'m1',
+  anchor:'素材里没有的原文',focus:'expression',gap:'这一瞬间的表达'};
+ const fresh={dimension:'event',text:'南门爆破这一瞬间，你愿意用一句话写下吗？',sourceId:'m1',
+  anchor:'南门爆破时，一名勇士牺牲',focus:'expression',gap:'这一瞬间的表达'};
+ const result=validateDailyQuestion(JSON.stringify([repeated,brokenAnchor,fresh]),sources,[],used);
+ assert.equal(result.text,fresh.text);
+ assert.equal(result.focus,'expression');
+ const wrapped=validateDailyQuestion(JSON.stringify({questions:[repeated,fresh]}),sources,[],used);
+ assert.equal(wrapped.text,fresh.text);
+ // Only hard failures (bad evidence, exact repeat) leave the call with no answer.
+ assert.equal(validateDailyQuestion(JSON.stringify([repeated,brokenAnchor]),sources,[],used).text,repeated.text);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify([brokenAnchor,{
+   ...brokenAnchor,text:'另一处也想问问？'}]),sources,[],used),/DAILY_NO_VALID_CANDIDATE/);
+});
+
+test('when every lead reuses an old angle, a well-formed question still reaches the user', () => {
+ const text='部队从北城、西城攻入后，到9月18日满城解放。';
+ const sources=[{id:'m1',memoryId:'m1',text,excerpts:[text]}];
+ const anchor='部队从北城、西城攻入后';
+ const used=[{anchor,focus:'experience',gap:'攻入后的城中经过'}];
+ const reused={dimension:'event',text:'这中间的城中经过，你想先补上哪一处？',sourceId:'m1',anchor,focus:'experience',gap:'别的未知内容'};
+ const badEvidence={dimension:'event',text:'你想补上哪一处？',sourceId:'m1',anchor:'素材里没有的原文',focus:'expression',gap:'这一处的表达'};
+ const result=validateDailyQuestion(JSON.stringify([reused,badEvidence]),sources,[],used);
+ assert.equal(result.text,reused.text);
+ // The legacy single-object contract keeps its strict behaviour.
+ assert.throws(()=>validateDailyQuestion(JSON.stringify(reused),sources,[],used),/REPEATED/);
+});
+
+test('a malformed topic pair degrades instead of discarding a paid question', () => {
+ const text='旧书是毕业时老师送给我的。';
+ const sources=[{id:'m1',memoryId:'m1',text}];
+ const anchor='旧书是毕业时老师送给我的';
+ const result=validateDailyQuestion(JSON.stringify({dimension:'event',text:'你想留下哪次一起读书的场景？',
+  sourceId:'m1',anchor,focus:'unknown-focus',gap:'太短'}),sources,[]);
+ assert.equal(result.text,'你想留下哪次一起读书的场景？');
+ assert.equal(result.focus,undefined);
+ assert.equal(result.gap,undefined);
+ assert.equal(result.anchor,anchor);
+});
+
+test('the daily prompt asks for several distinct leads in a single call', () => {
+ const messages=dailyMessages({title:'虚构纸船',sources:[]},[],[]);
+ assert.match(messages[0].content,/JSON数组/);
+ assert.match(messages[0].content,/两个候选/);
+ assert.match(messages[0].content,/anchor逐字来自不同原文片段/);
+});
+
+test('a paid answer with extra setup is trimmed to its final short question instead of rejected', () => {
+ const sources=[{id:'m1',memoryId:'m1',text:'旧书是毕业时老师送给我的。'}];
+ const anchor='旧书是毕业时老师送给我的';
+ const setup='这和那本旧书有关，也和你后来一直留着它的习惯有关。'.repeat(3);
+ const question='你想留下哪次一起读书的场景？';
+ const result=validateDailyQuestion(JSON.stringify({dimension:'event',text:setup+question,sourceId:'m1',anchor}),sources,[]);
+ assert.equal(result.text,question);
+ assert.ok(result.text.length<=80 && /[？?]/.test(result.text));
+ const short='这和那本旧书有关，你想留下哪次一起读书的场景？';
+ assert.equal(validateDailyQuestion(JSON.stringify({dimension:'event',text:short,sourceId:'m1',anchor}),sources,[]).text,short);
+ assert.throws(()=>validateDailyQuestion(JSON.stringify({dimension:'event',text:'很长'.repeat(50),sourceId:'m1',anchor}),sources,[]),/DAILY_QUESTION_INVALID/);
+ assert.equal(validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor,focus:'feeling',gap:'尚未展开的感受'}),sources,[]).dimension,'feeling');
+ assert.equal(validateDailyQuestion(JSON.stringify({dimension:'unknown',text:question,sourceId:'m1',anchor}),sources,[]).dimension,'event');
+});
+
+test('a paid answer wrapped in prose, fenced, or cut short is recovered instead of raising SyntaxError',()=>{
+ const sources=[{id:'m1',memoryId:'m1',text:'旧书是毕业时老师送给我的。'}];
+ const good={dimension:'feeling',text:'这本毕业赠书如今对你意味着什么？',sourceId:'m1',anchor:'毕业时老师送给我的',focus:'expression',gap:'还没写下的一句赠言'};
+ const other={...good,text:'你想把哪一段写在扉页上？'};
+ const variants=[
+  '```json\n'+JSON.stringify([good,other])+'\n```',
+  '我先想一想：\n'+JSON.stringify([good,other])+'\n以上。',
+  '['+JSON.stringify(good)+','+JSON.stringify(other).slice(0,40),
+  JSON.stringify(good)+'\n'+JSON.stringify(other),
+ ];
+ for(const variant of variants){
+  const result=validateDailyQuestion(variant,sources,[]);
+  assert.equal(result.text,good.text);
+  assert.equal(result.sourceId,'m1');
+  assert.equal(result.generationMode,'cloud-ai');
+ }
+ assert.throws(()=>validateDailyQuestion('抱歉，我无法回答这个问题。',sources,[]),/DAILY_INVALID_JSON_OUTPUT/);
+ assert.throws(()=>validateDailyQuestion('[{"text":"没有出处的问题？","anchor":"凭空的原文","sourceId":"m1"}]',sources,[]),/DAILY_EVIDENCE_INVALID/);
+});
+
+test('a non-JSON 200 from the provider becomes a bounded code instead of a raw SyntaxError', async () => {
+ const {_test}=require('../cloudfunctions/chatInterview');
+ const options={baseUrl:'https://example.invalid',apiKey:'k',model:'m',messages:[],temperature:0.7};
+ let calls=0;
+ const broken=async()=>{calls++;return {ok:true,json:async()=>{throw new SyntaxError('Unexpected token <');}};};
+ await assert.rejects(_test.requestChatCompletion({...options,fetcher:broken}),/MODEL_RESPONSE_INVALID/);
+ assert.equal(calls,2,'a bad transport body is worth one more attempt');
+ let recovered=0;
+ const flaky=async()=>{recovered++; if(recovered===1) return broken(); return {ok:true,json:async()=>({choices:[{message:{content:'一个真问题？'}}]})};};
+ assert.equal(await _test.requestChatCompletion({...options,fetcher:flaky}),'一个真问题？');
+ assert.equal(recovered,2);
+});
+
+test('a native cloud exception becomes a bounded, data-free code carrying its frame',()=>{
+ const {_test}=require('../cloudfunctions/chatInterview');
+ const error=new SyntaxError('Unexpected token 用户自己写的原文');
+ error.stack='SyntaxError: Unexpected token 用户自己写的原文\n    at validateDailyQuestion (/app/dailyQuestion.js:155:19)\n    at main (/app/index.js:408:12)';
+ const code=_test.boundedDailyFailure(error).message;
+ assert.match(code,/^DAILY_INTERNAL_SYNTAX_/);
+ assert.match(code,/L155$/);
+ assert.doesNotMatch(code,/用户|Unexpected|token|\/app/);
+ const bare=new TypeError('x'); bare.stack='';
+ assert.equal(_test.boundedDailyFailure(bare).message,'DAILY_INTERNAL_TYPE');
+});
+
+test('the entry-point guard also catches a gateway-wrapped parser failure', () => {
+ const {_test}=require('../cloudfunctions/chatInterview');
+ // The gateway wraps a parser failure in a plain Error whose message still
+ // carries "SyntaxError", so checking error.name alone was not enough.
+ assert.equal(_test.nativeDailyFailure(new SyntaxError('x')),true);
+ assert.equal(_test.nativeDailyFailure(new Error('errMsg: SyntaxError: Unexpected token < in JSON')),true);
+ assert.equal(_test.nativeDailyFailure(new Error('AI_DAILY_LIMIT')),false);
+ const wrapped=new Error('errMsg: SyntaxError: Unexpected token <');
+ wrapped.stack='Error: errMsg: SyntaxError: Unexpected token <\n    at loadDailySources (/var/user/dailyQuestion.js:26:5)';
+ assert.equal(_test.boundedDailyFailure(wrapped).message,'DAILY_INTERNAL_SYNTAX_DAILYQUEL26');
 });

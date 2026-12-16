@@ -299,6 +299,25 @@ function buildOutputMessages({
   ];
 }
 
+const NATIVE_FAILURE_KIND = {
+  SyntaxError: 'SYNTAX', TypeError: 'TYPE', ReferenceError: 'REF',
+  RangeError: 'RANGE', URIError: 'URI', EvalError: 'EVAL',
+};
+// Diagnostics stay data-free: only the exception class and the first source
+// frame (short file name + line) are encoded, never messages or stack contents.
+function boundedDailyFailure(error) {
+  const named = NATIVE_FAILURE_KIND[String(error?.name || '')];
+  // A gateway-wrapped parser failure loses its native name but keeps the class
+  // in its message/stack, so classify it without copying any message content.
+  const wrapped = /\bSyntaxError\b/.test((String(error?.message || '') + ' ' + String(error?.stack || '')).slice(0, 800));
+  const kind = named || (wrapped ? 'SYNTAX' : 'NATIVE');
+  const frame = /([A-Za-z0-9_-]+\.js):(\d+):\d+/.exec(String(error?.stack || ''));
+  const where = frame
+    ? '_' + frame[1].replace(/\.js$/i, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) + 'L' + frame[2].slice(0, 5)
+    : '';
+  return new Error('DAILY_INTERNAL_' + kind + where);
+}
+
 async function requestChatCompletion({ baseUrl, apiKey, model, messages, temperature, signal, fetcher, noRetry = false }) {
   for (let attempt = 0; attempt < (noRetry ? 1 : 2); attempt += 1) {
     const response = await fetcher(`${baseUrl}/chat/completions`, {
@@ -319,7 +338,15 @@ async function requestChatCompletion({ baseUrl, apiKey, model, messages, tempera
       throw new Error(`MODEL_REQUEST_FAILED_${response.status}`);
     }
 
-    const payload = await response.json();
+    let payload;
+    try { payload = await response.json(); }
+    catch {
+      // A 200 response carrying HTML or plain text used to surface as a raw
+      // SyntaxError on the phone. Treat it as a failed attempt and, if this was
+      // the last one, report a bounded code instead of a JS parser exception.
+      if (attempt + 1 < (noRetry ? 1 : 2)) continue;
+      throw new Error("MODEL_RESPONSE_INVALID");
+    }
     const content = payload?.choices?.[0]?.message?.content;
     if (sanitizeText(content, 4000)) return content;
   }
@@ -416,7 +443,10 @@ async function generateDailyQuestion(event, options) {
   }
   const meter = createTextMeter({db, identity, kind:"chatInterview", model, baseUrl, fetcher:defaultFetch});
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 35_000);
+  // The single call now returns several candidate leads, so its output is longer
+  // than a normal interview reply. Match the main interview budget rather than
+  // aborting a paid, almost-finished answer at 35s.
+  const timeoutId = setTimeout(() => controller.abort(), 48_000);
   try {
     const content = await requestChatCompletion({baseUrl, apiKey, model, messages, temperature:0.7, signal:controller.signal, fetcher:meter.fetch});
     const result = validateDailyQuestion(content, context.sources, event.previousQuestions, event.previousTopics);
@@ -553,7 +583,16 @@ async function main(event, dependencies = {}) {
   }
 
   if (event?.action === "dailyQuestion") {
-    return generateDailyQuestion(event, {cloud, db, identity, apiKey, model, baseUrl, dependencies});
+    try {
+      return await generateDailyQuestion(event, {cloud, db, identity, apiKey, model, baseUrl, dependencies});
+    } catch (error) {
+      // Controlled business errors (uppercase codes or fixed Chinese notices)
+      // keep their meaning. A native parser/runtime exception must not leak its
+      // bare name to the phone: encode the failing frame into a bounded code so
+      // one scan can tell a cloud-side failure from a client SDK failure.
+      if (!nativeDailyFailure(error)) throw error;
+      throw boundedDailyFailure(error);
+    }
   }
 
   if (event?.action === "inviteCopy") {
@@ -652,9 +691,31 @@ async function main(event, dependencies = {}) {
   }
 }
 
+// The gateway can wrap a parser failure in a plain Error whose message still
+// carries "SyntaxError: ...". Those never reach the branch-level guard, so the
+// whole entry point needs the same bounded conversion.
+function nativeDailyFailure(error) {
+  const name = String(error?.name || '');
+  if (/^(SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError)$/.test(name)) return true;
+  return /\bSyntaxError\b/.test(String(error?.message || '').slice(0, 400));
+}
+async function guardedMain(event, dependencies = {}) {
+  try {
+    return await main(event, dependencies);
+  } catch (error) {
+    if (!nativeDailyFailure(error)) throw error;
+    throw boundedDailyFailure(error);
+  }
+}
+
 module.exports = {
-  main,
+  main: guardedMain,
   _test: {
+    main,
+    guardedMain,
+    nativeDailyFailure,
+    requestChatCompletion,
+    boundedDailyFailure,
     parseInterviewPrompt,
     buildOutputMessages,
     conversationHistory,
