@@ -333,7 +333,8 @@
         "MATERIAL_CAPTURE_READY",
         "PHOTO_ACCESS_INTERNAL_TOKEN",
         "VISION_MODEL",
-        "DOUBAO_SPEECH_API_KEY"
+        "DOUBAO_SPEECH_API_KEY",
+        "DOUBAO_SPEECH_RESOURCE_ID"
       ],
       "databaseRulesFile": "deploy/material-capture/database.rules.json"
     },
