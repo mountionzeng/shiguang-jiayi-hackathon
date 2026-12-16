@@ -113,6 +113,7 @@ test("选段入口在编辑器失焦前读选区，并落成自己的私有记�
   assert.equal(memory.sharedWithMemberIds, undefined, "must not name any reader");
   assert.equal(memory.relatedMemberIds, undefined, "must not name any related person");
   assert.equal(memory.authorMemberId, "owner");
+  assert.match(memory.id, /^memory-[0-9]+-[0-9a-z]{4,12}$/i, "id must satisfy the cloud normalizeContributionInput contract");
   assert.equal(memory.title, "《我的第一本书·第一章》摘录");
   assert.equal(memory.storyTitle, "我的第一本书");
   assert.equal(env.shares.length, 0, "no sharing or invitation is produced");

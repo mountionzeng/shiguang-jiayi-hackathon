@@ -2038,13 +2038,15 @@ Page({
   excerptMemoryKey(text: string): string {
     return JSON.stringify([cachedAccountScope() ?? "", this.data.storyId || "", this.activeChapterId || "", text]);
   },
+  /** 稳定且符合云端 normalizeContributionInput 的 memory-<数字>-<4~12位> 契约。 */
   excerptMemoryId(key: string): string {
     let hash = 2166136261;
     for (const symbol of key) {
       hash ^= symbol.charCodeAt(0);
       hash = Math.imul(hash, 16777619);
     }
-    return `excerpt-memory-${(hash >>> 0).toString(36)}`;
+    const numeric = hash >>> 0;
+    return `memory-${numeric}-${numeric.toString(36)}`;
   },
   /** 按码点切成不超过 MAX_MEMORY_LENGTH 的段，尽量在句末断，不丢字。 */
   excerptSegments(text: string): string[] {
