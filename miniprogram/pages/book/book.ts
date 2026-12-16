@@ -27,7 +27,7 @@ import { displayLines, lineContextText, lineIndexFromRange, lineIndexFromSelecti
 import { storyCoverApi } from "../../services/storyCoverService";
 import { logServiceFailure, SavedRefreshError } from '../../services/serviceFailure';
 import {
-  accountOwner, BiographyDraft, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MemoryContribution, Story,
+  accountOwner, BiographyDraft, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, CreateContributionInput, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MAX_MEMORY_LENGTH, MemoryContribution, Story,
   memoryAiLabel, memorySegmentCount, memoryPool, personalBookSourceFingerprint,
 } from "../../domain/biography";
 import {
@@ -157,7 +157,7 @@ Page({
     organizeRows: [] as Array<{ id: string; text: string; where: string; checked: boolean }>, organizeTarget: "", canUndo: false,
     // The active chapter's backdrop picture, when it has one and the cloud can serve it.
     backdropUrl: "",
-    shareText: "", shareRecipientIds: [] as string[], sharingExcerpt: false,
+    shareText: "", shareRecipientIds: [] as string[], sharingExcerpt: false, memorizingExcerpt: false,
     shareRecipients: [] as Array<{ id: string; name: string; relation: string; checked: boolean }>,
     articleSending: false, articleShareUrl: '', articleShareTitle: '', articleShareRevision: '', articleShareChapterId: '',
     protectedCopy: false, chapterPackageOn: CHAPTER_PACKAGE_ENABLED, chapterDeliveryOn: CHAPTER_PACKAGE_ENABLED && CHAPTER_DELIVERY_ENABLED, chapterPackageDev: CHAPTER_PACKAGE_ENABLED && envIsDevelop(), appendOwnText: "", appendingOwn: false, returningOwn: false,
@@ -194,6 +194,7 @@ Page({
   bookImagesReady: undefined as Promise<void> | undefined,
   chapterOpenId: 0,
   excerptRequestId: "",
+  excerptMemoryPending: undefined as { key: string; memory: MemoryContribution; saved: boolean } | undefined,
   appendOwnRequestId: "",
   pendingReturns: [] as PendingReturn[],
   chapterChangeCache: {} as Record<string, ChapterChange[]>,
@@ -2013,6 +2014,106 @@ Page({
       },
       fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
     });
+  },
+  /**
+   * 「拆成新记忆」：把正文选段存成自己的私有记忆，之后能被别的文章选中。
+   * 与「发送选中的文字」分开——不需要家人、不产生分享、不判断 storyMigration。
+   * 读选区必须在按钮让编辑器失焦之前，所以同样用 catchtouchstart。
+   */
+  openMemorySelection() {
+    if (!this.editorContext || !this.data.editorReady || this.data.saving || this.data.memorizingExcerpt) return;
+    this.editorContext.getSelectionText({
+      success: result => {
+        const text = String(result.text ?? "").trim();
+        if (!text) {
+          wx.showToast({ title: "请先在正文里选中一段文字", icon: "none" });
+          return;
+        }
+        void this.saveExcerptAsMemory(text);
+      },
+      fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
+    });
+  },
+  /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
+  excerptMemoryKey(text: string): string {
+    return JSON.stringify([cachedAccountScope() ?? "", this.data.storyId || "", this.activeChapterId || "", text]);
+  },
+  excerptMemoryId(key: string): string {
+    let hash = 2166136261;
+    for (const symbol of key) {
+      hash ^= symbol.charCodeAt(0);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `excerpt-memory-${(hash >>> 0).toString(36)}`;
+  },
+  /** 按码点切成不超过 MAX_MEMORY_LENGTH 的段，尽量在句末断，不丢字。 */
+  excerptSegments(text: string): string[] {
+    const symbols = Array.from(text);
+    const segments: string[] = [];
+    let start = 0;
+    while (start < symbols.length) {
+      const hardEnd = Math.min(start + MAX_MEMORY_LENGTH, symbols.length);
+      if (hardEnd === symbols.length) {
+        segments.push(symbols.slice(start).join(""));
+        break;
+      }
+      let end = hardEnd;
+      for (let index = hardEnd - 1; index > start; index -= 1) {
+        if (/[。！？；!?;\n]/.test(symbols[index])) { end = index + 1; break; }
+      }
+      segments.push(symbols.slice(start, end).join(""));
+      start = end;
+    }
+    return segments.filter(segment => segment.trim());
+  },
+  async saveExcerptAsMemory(text: string) {
+    if (this.data.memorizingExcerpt || this.data.protectedCopy) return;
+    this.setData({ memorizingExcerpt: true, sendOpen: false, saveNotice: "" });
+    const key = this.excerptMemoryKey(text);
+    try {
+      let pending = this.excerptMemoryPending;
+      if (!pending || pending.key !== key) {
+        const state = await loadRoomStateRemoteFirst();
+        const author = accountOwner(state.members);
+        if (!author) throw new Error("请先创建自己的记录档案");
+        const active = this.chapters.find(chapter => chapter.id === this.activeChapterId);
+        const titleParts = [this.data.editTitle.trim(), active?.title.trim()].filter(Boolean);
+        const input: CreateContributionInput = {
+          id: this.excerptMemoryId(key),
+          authorMemberId: author.id,
+          authorName: author.name,
+          relation: author.relation,
+          text,
+          title: `${titleParts.length ? `《${titleParts.join("·")}》` : "人生之书"}摘录`,
+          storyTitle: this.data.editTitle.trim() || undefined,
+          relatedMemberIds: [],
+          sharedWithMemberIds: [],
+          scope: "personal",
+          visibility: "private",
+        };
+        const segments = this.excerptSegments(text);
+        // 超 500 字：切成一条多段记忆，text 拼接、segments 保留边界，不静默截断、不丢字。
+        const memory = segments.length > 1
+          ? createContributionFromSegments(input, segments, "note")
+          : createContribution(input);
+        pending = { key, memory, saved: false };
+        this.excerptMemoryPending = pending;
+      }
+      if (!pending) throw new Error("没能保存，请再点一次；选中的文字仍在本机。");
+      if (!pending.saved) {
+        // 不查询 storyMigration：拆成记忆永远是本地私有写入，不走云分享。
+        const saved = await appendContributionRemoteFirst(pending.memory);
+        const stored = saved.contributions.find(item => item.id === pending.memory.id);
+        if (!stored || stored.text !== pending.memory.text) throw new Error("还没确认保存成功，请再点一次；选中的文字仍在本机。");
+        pending.saved = true;
+      }
+      this.excerptMemoryPending = undefined;
+      this.setData({ saveNotice: "已拆成自己的新记忆，之后可以在「用选中的记忆写一段」里再次选中。" });
+    } catch (error) {
+      this.setData({ saveNotice: error instanceof Error ? error.message : "没能保存，请再点一次；选中的文字仍在本机。" });
+    } finally {
+      this.setData({ memorizingExcerpt: false });
+    }
   },
   async enterChapterMemory(event?: { currentTarget: { dataset: { id?: string } } }) {
     if (this.data.protectedCopy || this.data.saving || this.data.generating || this.data.xiaoyiLoading) return;

@@ -202,6 +202,7 @@ module.exports = {status: status};
     <button class="send-option" data-destination="card" bindtap="chooseSend">制作公开故事卡<text>›</text></button>
     <button wx:if="{{storyId && savedRevisionId && !editing}}" class="send-option" data-action="invite" bindtap="selectTool">亲友阅读与权限<text>›</text></button>
     <button wx:if="{{view === 'chapter'}}" class="send-option" catchtouchstart="openShareSelection">发送选中的文字<text>›</text></button>
+    <button wx:if="{{view === 'chapter'}}" class="send-option" catchtouchstart="openMemorySelection">拆成新记忆<text>›</text></button>
   </view>
   <view class="panel-actions" wx:if="{{canUndo && !panel && !editing}}">
     <button class="tool-button" bindtap="undoOrganize" disabled="{{saving || generating}}"><view class="action-icon icon-undo" aria-hidden="true"></view>撤回这次整理</button>
