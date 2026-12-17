@@ -161,6 +161,15 @@
   </view>
   <block wx:elif="{{!loadError}}">
     <button wx:if="{{hasItems}}" class="btn btn-jade" bindtap="organizeIntoBook">挑几段记忆，组成故事</button>
+    <view class="material-entry" wx:if="{{materialEntries.length || materialEntryError || pendingMaterialCount}}">
+      <view class="note-section-title">原始素材 · 发过的图片、文字、录音</view>
+      <button class="material-entry-row" wx:for="{{materialEntries}}" wx:key="id" data-id="{{item.id}}" bindtap="openMaterialEntry">
+        <text class="material-entry-label">{{item.label}}</text>
+        <text class="material-entry-date" wx:if="{{item.dateLabel}}">{{item.dateLabel}}</text>
+      </button>
+      <button wx:if="{{pendingMaterialCount}}" class="btn btn-ghost" bindtap="openPendingMaterials">本机还有 {{pendingMaterialCount}} 段未发送的素材，去继续</button>
+      <view wx:if="{{materialEntryError}}" class="note-section-empty">{{materialEntryError}}</view>
+    </view>
     <block wx:if="{{hasItems}}">
       <view class="note-section-title">全部记忆 · {{archiveItems.length}}</view>
       <view class="note-list" wx:if="{{archiveItems.length}}">

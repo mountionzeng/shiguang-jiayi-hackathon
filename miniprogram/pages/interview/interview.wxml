@@ -143,7 +143,8 @@
               <button wx:if="{{item.hasReading || (!item.sessionId && item.draft)}}" class="capture-link" data-id="{{item.id}}" bindtap="toggleCaptureSource">{{captureExpandedId === item.id ? '收起' : '查看材料读取结果'}}</button>
               <view wx:if="{{captureExpandedId === item.id}}">
                 <block wx:for="{{item.evidence}}" wx:for-item="source" wx:key="sourceId"><view wx:if="{{source.kind !== 'user-text'}}">{{source.kind === 'transcript' ? '录音转写（请核对）' : '图片读取（AI，请核对）'}}：{{source.text}}</view></block>
-                <view wx:if="{{!item.sessionId && item.draft}}">已保存稿：{{item.draft.body}}</view>
+                <view wx:if="{{!item.sessionId && item.draft}}">整理摘要（最多 500 字，不是全文）：{{item.draft.body}}</view>
+                <view wx:if="{{!item.sessionId && item.draft}}">完整文字、照片和录音都在上面的读取结果与原始记录里，可以继续整理。</view>
               </view>
             </view>
           </view>
@@ -173,7 +174,7 @@
       <view wx:if="{{captureError}}" class="capture-error">{{captureError}}</view>
       <view wx:if="{{captureRecording}}" class="capture-actions"><text>正在录音（最长10分钟）</text><view bindtap="stopCaptureRecording">结束录音</view></view>
       <view wx:if="{{captureDraft}}" class="capture-draft">
-        <view class="capture-actions"><text>不用先想好怎么写，发来材料后可以让小忆读一读</text><view wx:if="{{!captureEntry && !captureDraft.photoIds.length && !captureDraft.audio.length && !captureDraft.text && !captureDraft.submitted}}" bindtap="cancelEmptyCapture">返回聊天</view></view>
+        <view class="capture-actions"><text>不用先想好怎么写，发张照片或一段文字，小忆帮你读一读、理一理</text><view wx:if="{{!captureEntry && !captureDraft.photoIds.length && !captureDraft.audio.length && !captureDraft.text && !captureDraft.submitted}}" bindtap="cancelEmptyCapture">返回聊天</view></view>
         <scroll-view scroll-x class="capture-files">
           <view class="capture-file" wx:for="{{captureDraft.photoPaths}}" wx:key="*this"><image src="{{item}}" mode="aspectFill"/><view data-kind="photo" data-index="{{index}}" bindtap="removeCaptureFile">移除</view></view>
           <view class="capture-file" wx:for="{{captureDraft.audio}}" wx:key="id"><text>{{item.name}}</text><view data-kind="audio" data-index="{{index}}" bindtap="removeCaptureFile">移除</view></view>
@@ -207,7 +208,7 @@
       <generation-status wx:if="{{searching}}" text="正在检索公开资料并核对来源…" />
       <generation-status wx:if="{{organizing}}" text="正在结合材料和你的想法整理文章…" />
       <view class="tool-row" wx:if="{{!captureReadOnly}}">
-        <view class="tool-chip {{importing ? 'tool-chip-off' : ''}}" bindtap="importMemory">{{importing ? '正在导入…' : captureEntry ? '添加素材' : '导入'}}</view>
+        <view class="tool-chip {{importing ? 'tool-chip-off' : ''}}" bindtap="importMemory">{{importing ? '正在导入…' : captureEntry ? '添加图片 / 文字' : '导入'}}</view>
         <button wx:if="{{!captureEntry && !captureDraft}}" class="tool-chip" bindtap="searchWritingMaterials">AI查资料</button>
         <button wx:if="{{!captureEntry && !sharedFamilyId}}" class="tool-chip" bindtap="editWritingPreferences">写作偏好</button>
         <view class="tool-spacer"></view>

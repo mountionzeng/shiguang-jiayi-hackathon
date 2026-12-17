@@ -1083,7 +1083,14 @@ Page({
   showImportError(error: unknown) {
     const message = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || error);
     if (/cancel/i.test(message)) return;
-    wx.showModal({ title: "没能导入", content: message || "导入失败，请重试", showCancel: false });
+    const notReady = String((error as { code?: string })?.code || "") === "CAPTURE_NOT_READY";
+    wx.showModal({
+      title: notReady ? "整理服务还没开放" : "没能导入",
+      content: notReady
+        ? "你选的材料已经留在本机，没有上传也不会丢。等服务开放后，回到随手记继续整理即可。"
+        : (message || "导入失败，请重试"),
+      showCancel: false,
+    });
   },
 
   async saveImportedFiles(files: ImportFileLike[]) {
