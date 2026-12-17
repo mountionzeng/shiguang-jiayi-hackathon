@@ -224,6 +224,7 @@ export async function organizeInlineAnswer(
       data: {
         inlineAnswer: true,
         ...(input.articleContext ? {articleContext:true} : {}),
+        ...(input.articleLength ? { articleLength: input.articleLength } : {}),
         transcript: transcript.map(text => text.trim()).filter(Boolean),
         memoryType: input.memoryType ?? "note",
         memberName: input.memberName,
@@ -236,7 +237,8 @@ export async function organizeInlineAnswer(
         computeRequestId,
       },
     })));
-    const cloudDraft = parseCloudDraft(response.result, fallback);
+    const cloudDraft = parseCloudDraft(response.result, fallback, false,
+      input.articleLength ? ARTICLE_LENGTHS[input.articleLength].chars : 500);
     return cloudDraft?.generationMode === "cloud-ai" ? cloudDraft : undefined;
   } catch (error) {
     promptComputeBillingFailure(error);

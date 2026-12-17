@@ -64,7 +64,7 @@ import { CHAPTER_DELIVERY_ENABLED } from "../../config/runtime";
 import { chapterPhotoIds, chapterLayoutView, ChapterLayoutViewPage } from "../../services/chapterLayoutView";
 import { chapterIdsWithReturns, invalidatePendingReturns, loadPendingReturns, PendingReturn, returnsForChapter, senderLabel } from "../../services/storyReturnsInbox";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, XiaoyiLandKind, XiaoyiMessage, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 
@@ -2900,6 +2900,7 @@ Page({
   onXiaoyiAnswerInput(event: {detail:{value:string}}) { onXiaoyiAnswerInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiDraftInput(event: {detail:{value:string}}) { onXiaoyiDraftInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiWritingInstruction(event: {detail:{value:string}}) { onXiaoyiWritingInstruction.call(this,event); this.saveArticleChat(); },
+  pickArticleLength(event?: { detail?: { length?: unknown } }) { pickArticleLength.call(this, event); },
   async useXiaoyiOriginal() { await useXiaoyiOriginal.call(this); this.saveArticleChat(); },
   async organizeXiaoyiAnswer(event?: Parameters<typeof organizeXiaoyiAnswer>[0]) {
     if (this.data.article) {
@@ -2915,6 +2916,7 @@ Page({
         this.setData({xiaoyiAnswer:''});
         this.saveArticleChat();
         const draft = await organizeInlineAnswer({answer:'', transcript, memoryType:'note', writingMode:'compose',
+          articleLength: this.data.articleLength,
           articleContext:true,basisText:this.xiaoyiContextText(),
           conversation:(this.data.xiaoyiDraftText.match(/[\s\S]{1,500}/g) || []).map(content => ({role:'assistant' as const,content})),
           writingInstruction:'根据所选记忆和对话生成一段文字，结合已有正文自然衔接。已有草稿时按用户最新要求修改草稿。修改要求是指令，不写进故事。不重复或改写正文，保留虚构标记，不补造事实。'});

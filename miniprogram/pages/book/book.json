@@ -3,6 +3,7 @@
   "disableScroll": true,
   "usingComponents": {
     "generation-status": "/components/generation-status/generation-status",
+    "article-length-picker": "/components/article-length-picker/article-length-picker",
     "article-editor": "/components/article-editor/article-editor"
   },
   "navigationStyle": "custom"

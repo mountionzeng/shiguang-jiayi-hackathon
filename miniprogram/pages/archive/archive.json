@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "管理记忆档案",
   "usingComponents": {
-    "generation-status": "/components/generation-status/generation-status"
+    "generation-status": "/components/generation-status/generation-status",
+    "article-length-picker": "/components/article-length-picker/article-length-picker"
   }
 }
