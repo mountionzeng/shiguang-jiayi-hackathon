@@ -51,7 +51,7 @@ import { chapterInsertionPoints, ChapterInsertionPoint, insertChapterText } from
 import { logLoadError } from "../../services/loadErrorLog";
 import { measurePerformance, startPerformanceMeasure } from '../../services/performanceLog';
 import { activeStory, linkStoryMemories, loadStoryHistory, loadStoryRevision, StoryHistoryEntry, storyAiContext, storySourceFingerprint, updateStoryBook } from "../../services/storyBooks";
-import { loadCurrentStoryId, saveCurrentStoryId } from "../../services/storySelection";
+import { clearCurrentStoryId, loadCurrentStoryId, resolveAvailableStoryId, saveCurrentStoryId } from "../../services/storySelection";
 import { audioCreatePath } from "../../services/storyAudioService";
 import { storySharing, ChapterChange } from "../../services/storySharing";
 import { copyRequestId, storyCopies } from "../../services/storyCopies";
@@ -233,6 +233,7 @@ Page({
   openOrganizeOnLoad: false,
   requestedMemberId: "",
   requestedStoryKey: "",
+  requestedStoryExplicit: false,
   requestedStoryTitle: "",
   requestedMemoryIds: [] as string[],
   storyScopeMemoryIds: undefined as Set<string> | undefined,
@@ -890,6 +891,7 @@ Page({
     this.setData({articleSessionId:options.articleSession || "", sentenceLabels: sentenceEditLabels(wx.getAppBaseInfo?.().language)});
     this.openOrganizeOnLoad = options.memoryIds !== undefined || !!options.articleSession;
     this.requestedMemberId = options.memberId || "";
+    this.requestedStoryExplicit = Boolean(options.storyId);
     this.requestedStoryKey = options.storyId || loadCurrentStoryId();
     this.requestedMemoryIds = options.articleSession ? [options.articleSession] : (options.memoryIds || "").split(",").filter(Boolean);
     if (options.chapterId) { this.activeChapterId = options.chapterId; this.setData({ view: "chapter" }); }
@@ -1074,7 +1076,7 @@ Page({
   },
   async refreshBook(nextState?: Awaited<ReturnType<typeof loadRoomStateRemoteFirst>>, projection = false) {
     const refreshId = ++this.refreshId;
-    const storyId = this.requestedStoryKey || loadCurrentStoryId();
+    const candidateStoryId = this.requestedStoryKey || loadCurrentStoryId();
     // The preceding shelf read already authenticated this exact one-time
     // navigation. Reuse its account scope for the local-draft key; direct
     // links still revalidate before they access any locally stored draft.
@@ -1085,8 +1087,14 @@ Page({
       nextState ? Promise.resolve(nextState) : loadRoomStateRemoteFirst({view:"home"}),
       stagedDraftScope ? Promise.resolve(stagedDraftScope) : measurePerformance('book.identity', chapterDraftScope),
     ]);
-    if (storyId.startsWith("story-") && !(state.stories ?? []).some(item => item.id === storyId && !item.deletedAt)) {
-      throw new Error("这本故事书已不可用，请返回书架");
+    // A deleted or migrated-away book can remain in the local "current story"
+    // cache. Clear that stale pointer and open the default book instead of
+    // trapping the reader on a load error; explicit story links still fail.
+    const { storyId, stale } = resolveAvailableStoryId(candidateStoryId, state.stories ?? [], this.requestedStoryExplicit);
+    if (stale) {
+      clearCurrentStoryId();
+      this.requestedStoryKey = "";
+      this.requestedStoryExplicit = false;
     }
     const story = storyId && (state.stories ?? []).some(item => item.id === storyId)
       ? activeStory(state, storyId)
@@ -3785,6 +3793,7 @@ Page({
     const previous = { key: this.requestedStoryKey, title: this.requestedStoryTitle, memberId: this.requestedMemberId };
     this.setData({ switchingBook: true, saveNotice: "" });
     this.openOrganizeOnLoad = true;
+    this.requestedStoryExplicit = true;
     this.requestedStoryKey = selected.id;
     this.requestedStoryTitle = selected.title;
     this.requestedMemberId = selected.memberId;
