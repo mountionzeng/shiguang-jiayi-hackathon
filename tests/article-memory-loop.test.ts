@@ -26,6 +26,8 @@ function setup(options: SetupOptions = {}) {
   let accountScope = options.accountScope ?? "account-a";
   let failAppend = options.failAppend ?? false;
   const appends: MemoryContribution[] = [];
+  const loadOptions: unknown[] = [];
+  const appendOptions: unknown[] = [];
   const shares: unknown[] = [];
   const toasts: string[] = [];
   let resolveAppended: () => void = () => undefined;
@@ -46,8 +48,9 @@ function setup(options: SetupOptions = {}) {
       const value = nativeRequire(name);
       if (name.endsWith("/services/roomRepository")) return {
         ...value,
-        loadRoomStateRemoteFirst: async () => state,
-        appendContributionRemoteFirst: async (memory: MemoryContribution) => {
+        loadRoomStateRemoteFirst: async (options?: unknown) => { loadOptions.push(options); return state; },
+        appendContributionRemoteFirst: async (memory: MemoryContribution, options?: unknown) => {
+          appendOptions.push(options);
           appends.push(memory);
           resolveAppended();
           if (failAppend) throw new Error("云端暂时没连上");
@@ -89,7 +92,7 @@ function setup(options: SetupOptions = {}) {
     editorContext: { getSelectionText({ success }: any) { success({ text: selected }); } },
   };
   return {
-    page, state, appends, shares, toasts, appended,
+    page, state, appends, loadOptions, appendOptions, shares, toasts, appended,
     setSelected: (text: string) => { selected = text; },
     setAccountScope: (scope: string) => { accountScope = scope; },
     setFailAppend: (value: boolean) => { failAppend = value; },
@@ -126,6 +129,15 @@ test("选段入口在编辑器失焦前读选区，并落成自己的私有记�
   assert.equal(env.page.data.memorizingExcerpt, false);
   assert.ok(memoryPool(env.state.contributions).some(item => item.id === memory.id),
     "the new memory must appear in the pool used by 用选中的记忆写一段");
+});
+
+test("拆成新记忆只走 memories 视图，不拉无 view 的全量 state", async () => {
+  const env = setup();
+  await env.page.saveExcerptAsMemory("只读有界视图的一段。");
+  assert.equal(env.appends.length, 1);
+  assert.equal(JSON.stringify(env.loadOptions), JSON.stringify([{ view: "memories" }]), "读成员与记忆用有界 memories 视图");
+  assert.equal(JSON.stringify(env.appendOptions), JSON.stringify([{ view: "memories" }]), "保存后回读同样用有界视图");
+  assert.match(env.page.data.saveNotice, /已拆成自己的新记忆/);
 });
 
 test("没有家人、storyMigration 为 active 时仍落本地私有记忆，不误走云分享", async () => {
