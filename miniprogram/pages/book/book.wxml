@@ -280,7 +280,7 @@ module.exports = {status: status};
       <checkbox-group bindchange="onArticleMemories">
         <scroll-view scroll-y class="article-memory-list">
           <label class="memory-row" wx:for="{{articleMemoryRows}}" wx:key="id">
-            <checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{articleMemoryLoading}}" /><text class="memory-text">{{item.text}}</text>
+            <checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{articleMemoryLoading}}" /><text class="memory-text">{{item.text}}</text><text wx:if="{{item.tag}}" class="memory-tag">{{item.tag}}</text>
           </label>
         </scroll-view>
       </checkbox-group>
@@ -295,8 +295,8 @@ module.exports = {status: status};
     </article-editor>
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
-  <view wx:if="{{excerptText && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-action-bar">
-    <button class="excerpt-action-main" catchtouchstart="openMemorySelection" disabled="{{saving || memorizingExcerpt}}">{{memorizingExcerpt ? '正在拆…' : '拆成新记忆'}}</button>
+  <view wx:if="{{(excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-action-bar">
+    <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (memorizingExcerpt ? '正在拆…' : '拆成新记忆')}}</button>
     <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
   </view>
   <view wx:if="{{sentenceReview && article && !panel && view === 'chapter'}}" class="sentence-review-actions">

@@ -104,7 +104,7 @@ test("选段后「拆成新记忆」可见且有反馈：点选文字模块即�
 
   const wxml = readFileSync("miniprogram/pages/book/book.wxml", "utf8");
   assert.match(wxml, /excerpt-action-bar/);
-  assert.match(wxml, /catchtouchstart="openMemorySelection"/);
+  assert.match(wxml, /catchtouchstart="onExcerptAction"/);
   const wxss = readFileSync("miniprogram/pages/book/book.wxss", "utf8");
   assert.match(wxss, /\.excerpt-action-bar/);
 });
