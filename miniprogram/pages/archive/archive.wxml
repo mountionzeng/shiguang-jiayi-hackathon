@@ -54,6 +54,7 @@
         </view>
       </scroll-view>
       <textarea class="xiaoyi-answer" hold-keyboard="{{true}}" disabled="{{savingPhotos || xiaoyiLoading}}" value="{{xiaoyiAnswer}}" maxlength="500" auto-height show-confirm-bar="{{false}}" placeholder="把刚想起来的事说给小忆听…" bindinput="onXiaoyiAnswerInput" bindkeyboardheightchange="onKeyboardHeight"></textarea>
+      <article-length-picker value="{{articleLength}}" bind:pick="pickArticleLength" />
       <view class="xiaoyi-message-label">这次怎么写（可不填）</view>
       <textarea class="xiaoyi-answer" hold-keyboard="{{true}}" disabled="{{savingPhotos || xiaoyiLoading}}" value="{{xiaoyiWritingInstruction}}" maxlength="300" auto-height show-confirm-bar="{{false}}" placeholder="例如：像我平时说话，结尾停在那件小事上" bindinput="onXiaoyiWritingInstruction" bindkeyboardheightchange="onKeyboardHeight"></textarea>
       <generation-status wx:if="{{xiaoyiLoading}}" text="{{xiaoyiStatus || '小忆正在整理文字…'}}" />
@@ -93,6 +94,7 @@
       <button wx:if="{{memoryPhotos.length}}" class="btn btn-ghost" bindtap="viewMaterialReading" disabled="{{organizingPreview || chatAsking || savingPhotos || savingEdit}}">读取 / 核对照片文字</button>
       <view wx:if="{{materialReadText}}"><button class="btn btn-ghost" bindtap="toggleMaterialReading">{{materialReadOpen ? '收起提取文字' : '查看提取文字'}}</button><text wx:if="{{materialReadOpen}}" selectable>{{materialReadText}}</text></view>
       <view class="photo-notice" wx:if="{{previewNotice && !previewOpen}}">{{previewNotice}}</view>
+      <article-length-picker value="{{articleLength}}" bind:pick="pickArticleLength" />
       <textarea class="coediting-input" value="{{documentWritingInstruction}}" maxlength="300" auto-height placeholder="例如：保留我的口气，把刚聊到的细节融进去" bindinput="onDocumentWritingInstruction" disabled="{{savingPhotos || savingEdit || organizingPreview}}" cursor-spacing="48" />
       <button wx:if="{{!isEditingDocument}}" class="btn btn-jade" bindtap="createDocumentPreview" loading="{{organizingPreview}}" disabled="{{savingPhotos || savingEdit || organizingPreview || chatAsking}}">生成成文预览</button>
     </view>

@@ -27,7 +27,7 @@ import { displayLines, lineContextText, lineIndexFromRange, lineIndexFromSelecti
 import { storyCoverApi } from "../../services/storyCoverService";
 import { logServiceFailure, SavedRefreshError } from '../../services/serviceFailure';
 import {
-  accountOwner, BiographyDraft, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, CreateContributionInput, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MAX_MEMORY_LENGTH, MemoryContribution, Story,
+  accountOwner, BiographyDraft, boundedSourceId, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, CreateContributionInput, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MAX_MEMORY_LENGTH, MemoryContribution, Story,
   memoryAiLabel, memorySegmentCount, memoryPool, personalBookSourceFingerprint,
 } from "../../domain/biography";
 import {
@@ -64,7 +64,7 @@ import { CHAPTER_DELIVERY_ENABLED } from "../../config/runtime";
 import { chapterPhotoIds, chapterLayoutView, ChapterLayoutViewPage } from "../../services/chapterLayoutView";
 import { chapterIdsWithReturns, invalidatePendingReturns, loadPendingReturns, PendingReturn, returnsForChapter, senderLabel } from "../../services/storyReturnsInbox";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, XiaoyiLandKind, XiaoyiMessage, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 
@@ -2096,6 +2096,10 @@ Page({
           text,
           title: `${titleParts.length ? `《${titleParts.join("·")}》` : "人生之书"}摘录`,
           storyTitle: this.data.editTitle.trim() || undefined,
+          // 精确溯源：文章按章节保存在书稿下，用书稿 id 作文章承载标识；块 id 与选段文本稳定绑定。
+          sourceArticleId: boundedSourceId(this.data.storyId || this.requestedStoryKey),
+          sourceChapterId: boundedSourceId(this.activeChapterId),
+          sourceBlockId: boundedSourceId(this.excerptMemoryId(key).replace(/^memory-/, "blk-")),
           relatedMemberIds: [],
           sharedWithMemberIds: [],
           scope: "personal",
@@ -2896,6 +2900,7 @@ Page({
   onXiaoyiAnswerInput(event: {detail:{value:string}}) { onXiaoyiAnswerInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiDraftInput(event: {detail:{value:string}}) { onXiaoyiDraftInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiWritingInstruction(event: {detail:{value:string}}) { onXiaoyiWritingInstruction.call(this,event); this.saveArticleChat(); },
+  pickArticleLength(event?: { detail?: { length?: unknown } }) { pickArticleLength.call(this, event); },
   async useXiaoyiOriginal() { await useXiaoyiOriginal.call(this); this.saveArticleChat(); },
   async organizeXiaoyiAnswer(event?: Parameters<typeof organizeXiaoyiAnswer>[0]) {
     if (this.data.article) {
@@ -2911,6 +2916,7 @@ Page({
         this.setData({xiaoyiAnswer:''});
         this.saveArticleChat();
         const draft = await organizeInlineAnswer({answer:'', transcript, memoryType:'note', writingMode:'compose',
+          articleLength: this.data.articleLength,
           articleContext:true,basisText:this.xiaoyiContextText(),
           conversation:(this.data.xiaoyiDraftText.match(/[\s\S]{1,500}/g) || []).map(content => ({role:'assistant' as const,content})),
           writingInstruction:'根据所选记忆和对话生成一段文字，结合已有正文自然衔接。已有草稿时按用户最新要求修改草稿。修改要求是指令，不写进故事。不重复或改写正文，保留虚构标记，不补造事实。'});

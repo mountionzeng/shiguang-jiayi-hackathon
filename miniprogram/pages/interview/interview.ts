@@ -38,7 +38,7 @@ import {requestWritingSearch, writingSearchContext, isWritingSearchRequest, edit
 import { generateInterviewPrompt } from "../../services/interviewService";
 import { organizeMemory } from "../../services/memoryOrganizerService";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 import {
@@ -793,6 +793,7 @@ Page({
         writingMode: "compose",
         writingInstruction: this.data.writingInstruction,
         articleGuidance:true,
+        articleLength: this.data.articleLength,
         conversation: this.data.messages.map(message => ({
           role: message.kind === "answer" || message.kind === "request" ? "user" as const : "assistant" as const,
           content: message.label === "写作方向" ? `[写作方向] ${message.text}` : message.text,
@@ -879,6 +880,7 @@ Page({
   onXiaoyiWritingInstruction,
   useXiaoyiOriginal,
   organizeXiaoyiAnswer,
+  pickArticleLength,
   useXiaoyiDraft,
   /** 就地小忆共享机制的落回目标：接到这段记忆的草稿末尾，保存时才真正持久化。 */
   xiaoyiLand(text: string): Promise<boolean> {

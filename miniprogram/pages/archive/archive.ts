@@ -28,7 +28,7 @@ import { logLoadError } from "../../services/loadErrorLog";
 import { loadCurrentStoryId } from "../../services/storySelection";
 import { InterviewDimension, InterviewTurn } from "../../domain/interview";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, XiaoyiLandKind, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 import { generateInterviewPrompt } from "../../services/interviewService";
@@ -690,6 +690,7 @@ Page({
         writingMode: "compose",
         writingInstruction,
         conversation,
+        articleLength: this.data.articleLength,
         memoryType: memory.memoryType ?? "note",
         memberName: this.data.memberName,
         storyTitle: this.data.editStory.trim() || undefined,
@@ -1030,6 +1031,7 @@ Page({
   onXiaoyiWritingInstruction,
   useXiaoyiOriginal,
   organizeXiaoyiAnswer,
+  pickArticleLength,
   useXiaoyiDraft,
   /** 就地小忆共享机制的落回目标：接到 editText 末尾，仍需点“保存修改”才真正持久化。 */
   async xiaoyiLand(text: string, kind: XiaoyiLandKind): Promise<boolean> {

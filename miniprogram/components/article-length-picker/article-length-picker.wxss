@@ -1,0 +1,6 @@
+.article-length { display: flex; flex-wrap: wrap; align-items: center; gap: 8rpx 10rpx; margin-top: 10rpx; }
+.article-length-label { flex: none; font-size: 24rpx; color: var(--ink-soft, #6a6e68); }
+.article-length-options { display: flex; flex-wrap: wrap; gap: 10rpx; }
+.article-length-option.article-length-option { width: auto; min-height: 52rpx; line-height: 52rpx; margin: 0; padding: 0 18rpx; border-radius: 999rpx; background: var(--paper-sunk, #f5f2e9); color: var(--ink-soft, #6a6e68); font-size: 24rpx; }
+.article-length-option.article-length-option::after { border: 0; }
+.article-length-option.is-active.is-active { background: var(--jade-soft, #eaf1ed); color: var(--jade, #4f7f6b); font-weight: 600; }
