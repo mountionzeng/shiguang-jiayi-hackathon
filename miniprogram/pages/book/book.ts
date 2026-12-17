@@ -2083,7 +2083,8 @@ Page({
     try {
       let pending = this.excerptMemoryPending;
       if (!pending || pending.key !== key) {
-        const state = await loadRoomStateRemoteFirst();
+        // 只读 memories 视图（含 members）；无 view 的全量 state 在数据增长后会超过响应上限。
+        const state = await loadRoomStateRemoteFirst({view:"memories"});
         const author = accountOwner(state.members);
         if (!author) throw new Error("请先创建自己的记录档案");
         const active = this.chapters.find(chapter => chapter.id === this.activeChapterId);
@@ -2116,7 +2117,7 @@ Page({
       if (!pending) throw new Error("没能保存，请再点一次；选中的文字仍在本机。");
       if (!pending.saved) {
         // 不查询 storyMigration：拆成记忆永远是本地私有写入，不走云分享。
-        const saved = await appendContributionRemoteFirst(pending.memory);
+        const saved = await appendContributionRemoteFirst(pending.memory, {view:"memories"});
         const stored = saved.contributions.find(item => item.id === pending.memory.id);
         if (!stored || stored.text !== pending.memory.text) throw new Error("还没确认保存成功，请再点一次；选中的文字仍在本机。");
         pending.saved = true;
