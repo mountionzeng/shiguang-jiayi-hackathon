@@ -427,7 +427,7 @@
         </view>
 
         </block>
-        <view wx:if="{{!sharedFamilyId}}" class="session-notice">{{sessionNotice || '文章会随聊天自动保留，原始记忆仍在。'}}</view>
+        <view wx:if="{{!sharedFamilyId}}" class="session-notice">{{sessionNotice || '文章先留在聊天里，点「完成」再决定放进哪本书；原始记忆仍在。'}}</view>
         <view class="scroll-tail"></view>
       </view>
     </scroll-view>
@@ -440,7 +440,7 @@
           class="btn btn-primary save-go {{(saving || tooLong) ? 'btn-disabled' : ''}}"
           bindtap="finishArticle"
           disabled="{{saving || tooLong}}"
-        >{{saving ? '正在同步…' : (sharedFamilyId ? '提交给主人确认' : '完成')}}</button>
+        >{{saving ? '正在同步…' : (sharedFamilyId ? '提交给主人确认' : '完成 · 选择去向')}}</button>
       </view>
     </view>
   </block>

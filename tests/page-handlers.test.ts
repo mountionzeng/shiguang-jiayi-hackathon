@@ -4470,20 +4470,48 @@ test('interview writing guide is automatic and has no writing-form controls or s
 });
 
 
-test('article completion persists the exact edited draft without saving another memory, and blocks on sync failure',async context=>{
+test('article completion asks where the draft goes, creates no book before the choice, and blocks on sync failure',async context=>{
  const state=createInitialRoomState(),storage=installWxMock(state);context.after(storage.restore);
  const page=instantiate(await pageDefinition('interview'));let snapshot:any;let canWrite=true;
  page.writingSession={rootMemoryId:'demo-personal-rain',get canWrite(){return canWrite;},save:async(value:any)=>{snapshot=value;}};
  page.setData({stage:'save',draftTitle:'读后感',draftText:'我改好的文章。',answers:['材料原话'],messages:[{id:'msg-1',kind:'answer',text:'写成读后感',label:''}]});
  page.save=async()=>{throw new Error('must not save a memory');};
- await callPage(page,'finishArticle');assert.equal(snapshot.draftText,'我改好的文章。');assert.equal(snapshot.messages.length,1);
+ let destinations:string[]=[];let choice='先不放，稍后再说';
+ (wx as any).showActionSheet=({itemList,success}:any)=>{
+   destinations=itemList;
+   success({tapIndex:itemList.findIndex((item:string)=>item.includes(choice))});
+ };
+ // 完成先问去向，不先斩后奏自动新建一本书。
+ await callPage(page,'finishArticle');
+ assert.ok(destinations.some(item=>item.includes('放进已有的一本书')));
+ assert.ok(destinations.some(item=>item.includes('单独生成一本新书')));
+ assert.equal(storage.roomState().stories?.length ?? 0,0);
+ assert.equal(page.data.stage,'save');
+ assert.equal(storage.navigations.length,0);
+ // 选「单独生成一本新书」才落书，且保存的是改过的草稿，不新增记忆。
+ choice='单独生成一本新书';await callPage(page,'finishArticle');
+ assert.equal(snapshot.draftText,'我改好的文章。');assert.equal(snapshot.messages.length,1);
  assert.equal(page.data.stage,'chat');assert.equal(JSON.stringify(storage.roomState().contributions),JSON.stringify(state.contributions));
  const published=storage.roomState().stories!.find(story=>story.id===page.outputStoryId)!;
- assert.ok(published.currentRevisionId,'completion now creates a shelf story with a complete manuscript');
- canWrite=false;page.setData({stage:'save'});await callPage(page,'organizeDraftIntoBook');
- assert.equal(storage.navigations.length,0);assert.equal(page.data.stage,'save');assert.match(String(page.data.saveError),/尚未完成/);
+ assert.ok(published.currentRevisionId,'explicit new-book choice creates a shelf story with a complete manuscript');
+ const bookCount=storage.roomState().stories!.length;
+ // 选「放进已有的一本书」只打开书籍页的预览面板，不再新建第二本书。
+ choice='放进已有的一本书';page.setData({stage:'save'});
+ await callPage(page,'finishArticle');
+ assert.equal(storage.roomState().stories!.length,bookCount);
+ assert.equal(last(storage.navigations),'/pages/book/book?articleSession=demo-personal-rain');
+ canWrite=false;await callPage(page,'organizeDraftIntoBook');
+ assert.equal(storage.navigations.length,1);assert.equal(page.data.stage,'save');assert.match(String(page.data.saveError),/同步/);
  canWrite=true;await callPage(page,'organizeDraftIntoBook');assert.equal(last(storage.navigations),'/pages/book/book?articleSession=demo-personal-rain');
  assert.equal(JSON.stringify(storage.roomState().contributions),JSON.stringify(state.contributions));
+ // 从某本书某一章聊出来的：默认提供「放回这一章」并带原书原章参数。
+ page.sourceStoryId='story-origin';page.sourceChapterId='chapter-origin';page.sourceChapterTitle='第一章';
+ destinations=[];choice='放回';await callPage(page,'finishArticle');
+ assert.ok(destinations[0].includes('放回《第一章》这一章'));
+ const back=last(storage.navigations) as string;
+ assert.match(back,/articleSession=demo-personal-rain/);assert.match(back,/storyId=story-origin/);
+ assert.match(back,/chapterId=chapter-origin/);assert.match(back,/chapterTitle=/);
+ assert.equal(storage.roomState().stories!.length,bookCount,'returning to the source chapter never creates a new book');
 });
 
 test('an existing material session uses its source without creating or overwriting a memory',async context=>{

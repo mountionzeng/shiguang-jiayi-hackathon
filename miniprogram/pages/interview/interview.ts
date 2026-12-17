@@ -87,6 +87,8 @@ interface InterviewLoadOptions {
   captureId?: string;
   capture?: string;
   storyId?: string;
+  chapterId?: string;
+  chapterTitle?: string;
   sourceId?: string;
   storyTitle?: string;
   memoryType?: string;
@@ -257,6 +259,9 @@ Page({
   writingSession: undefined as WritingSession | undefined,
   outputStoryId:"",
   outputStoryRevisionId:"",
+  sourceStoryId:"",
+  sourceChapterId:"",
+  sourceChapterTitle:"",
   sessionInitializing: false,
   sourceText: "",
   researchText: "",
@@ -290,6 +295,9 @@ Page({
     const question = pickInterviewQuestion(sharedQuestionSeed(), sharedFamilyId ? "family" : "personal");
     const requestedStoryTitle = decodeQueryValue(options.storyTitle);
     const requestedStoryId = decodeQueryValue(options.storyId);
+    this.sourceStoryId = requestedStoryId;
+    this.sourceChapterId = decodeQueryValue(options.chapterId);
+    this.sourceChapterTitle = decodeQueryValue(options.chapterTitle);
     const requestedStory = !sharedFamilyId && requestedStoryId
       ? (state.stories ?? []).find(story => story.id === requestedStoryId && !story.deletedAt)
       : undefined;
@@ -474,22 +482,60 @@ Page({
     await this.persistSession();
     if(!this.writingSession.canWrite)throw new Error("故事已在书架，会话同步尚未完成，请重试保存");
   },
-  async finishArticle() {
+  /** 整理成文后先问去向，用户选完才落书，不再自动新建一本书。 */
+  async chooseArticleDestination() {
     if(this.data.sharedFamilyId){await this.save();return;}
+    if(this.data.saving || this.data.organizing || this.data.asking || this.data.tooLong || !this.data.draftText.trim())return;
+    const backToSource = Boolean(this.sourceStoryId && this.sourceChapterId);
+    const items = [
+      ...(backToSource ? [`放回《${this.sourceChapterTitle || "原来的书"}》这一章`] : []),
+      "放进已有的一本书 · 选章节",
+      "单独生成一本新书",
+      "先不放，稍后再说",
+    ];
+    const index = await new Promise<number>(resolve => wx.showActionSheet({
+      itemList: items, success: result => resolve(result.tapIndex), fail: () => resolve(-1),
+    }));
+    if(index < 0 || this.interviewUnloaded)return;
+    const choice = items[index];
+    if(!choice)return;
+    if(choice === "先不放，稍后再说") {
+      wx.showToast({title:"文章已留在聊天里，随时可以「放进书」",icon:"none"});
+      return;
+    }
+    if(choice === "单独生成一本新书"){await this.publishAndFinish();return;}
+    await this.organizeDraftIntoBook({backToSource: choice.startsWith("放回")});
+  },
+  async publishAndFinish() {
     if(this.data.saving || this.data.organizing || this.data.asking || this.data.tooLong || !this.data.draftText.trim())return;
     this.setData({saving:true,saveError:"",draftText:this.data.draftText,draftTitle:this.data.draftTitle});
     try {
       await this.publishStory();
       this.setData({stage:"chat"});
-      wx.showToast({title:"故事已保存到人生之书",icon:"none"});
+      wx.showToast({title:"已生成一本新书，故事已保存到人生之书",icon:"none"});
     } catch(error) {this.setData({saveError:error instanceof Error ? error.message : "文章暂未同步，请重试"});}
     finally {this.setData({saving:false});}
   },
-  async organizeDraftIntoBook() {
+  finishArticle() { return this.chooseArticleDestination(); },
+  async organizeDraftIntoBook(options?: {backToSource?: boolean}) {
     if(this.data.sharedFamilyId || this.data.asking || this.data.organizing || this.data.saving || this.data.tooLong || !this.data.draftText.trim())return;
-    await this.finishArticle();
-    if(this.data.saveError || !this.writingSession?.canWrite)return;
-    wx.navigateTo({url:`/pages/book/book?articleSession=${encodeURIComponent(this.writingSession.rootMemoryId)}`,
+    this.setData({saving:true,saveError:""});
+    try {
+      await this.ensureSession();
+      await this.persistSession();
+      if(!this.writingSession?.canWrite)throw new Error("聊天尚未同步，请重试");
+    } catch(error) {
+      this.setData({saveError:error instanceof Error ? error.message : "文章尚未同步，请重试"});
+      return;
+    } finally {this.setData({saving:false});}
+    const back = Boolean(options?.backToSource && this.sourceStoryId);
+    const params = ["articleSession=" + encodeURIComponent(this.writingSession!.rootMemoryId)];
+    if(back) {
+      params.push("storyId=" + encodeURIComponent(this.sourceStoryId));
+      if(this.sourceChapterId)params.push("chapterId=" + encodeURIComponent(this.sourceChapterId));
+      if(this.sourceChapterTitle)params.push("chapterTitle=" + encodeURIComponent(this.sourceChapterTitle));
+    }
+    wx.navigateTo({url:"/pages/book/book?" + params.join("&"),
       fail:()=>wx.showToast({title:"文章已保留，打开书籍失败，请重试",icon:"none"})});
   },
 
@@ -832,10 +878,7 @@ Page({
         coveredChips: covered.map((dimension) => DIMENSION_CHIPS[dimension]),
       });
       await this.persistSession();
-      if(!this.data.sharedFamilyId) {
-        try {await this.publishStory();wx.showToast({title:"故事已保存到人生之书",icon:"none"});}
-        catch(error){this.setData({saveError:error instanceof Error ? error.message : "故事尚未放入书架，请点完成重试"});}
-      }
+      this.setData({saveError: ""});
     } catch (error) {
       console.warn("按写法整理文章失败", error);
       wx.showToast({ title: "暂时无法整理，请稍后再试", icon: "none" });

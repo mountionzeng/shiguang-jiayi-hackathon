@@ -155,7 +155,7 @@ module.exports = {status: status};
     </view>
   </scroll-view>
 </view>
-<view wx:else class="writing-page {{keyboardHeight ? 'keyboard-open' : ''}} {{xiaoyiOpen && article ? 'companion-open' : ''}}" style="height: {{viewportHeight ? viewportHeight + 'px' : '100%'}}; --book-nav-bottom: {{navTop + navHeight}}px;">
+<view wx:else class="writing-page {{keyboardHeight ? 'keyboard-open' : ''}} {{xiaoyiOpen && article ? 'companion-open' : ''}}" style="height: {{keyboardHeight && viewportHeight ? viewportHeight + 'px' : '100%'}}; --book-nav-bottom: {{navTop + navHeight}}px;">
   <view class="article-toolbar book-navigation" style="padding-top:{{navTop}}px; padding-right:{{navRight}}px; height:{{navTop + navHeight}}px;">
     <button class="book-nav-back" bindtap="onBookBack" aria-label="{{bookFilmOpen ? '返回目录' : panel ? '回到正文或目录' : view === 'chapter' ? '返回目录' : '返回书架'}}">‹</button>
     <view wx:if="{{bookFilmOpen}}" class="book-nav-title">成片</view>
@@ -295,6 +295,11 @@ module.exports = {status: status};
     </article-editor>
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
+  <view wx:if="{{excerptText && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-action-bar">
+    <text class="excerpt-action-label">选中了这一段文字</text>
+    <button class="excerpt-action-main" catchtouchstart="openMemorySelection" disabled="{{saving || memorizingExcerpt}}">{{memorizingExcerpt ? '正在拆…' : '拆成新记忆'}}</button>
+    <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
+  </view>
   <view wx:if="{{sentenceReview && article && !panel && view === 'chapter'}}" class="sentence-review-actions">
     <button bindtap="rejectSentenceEdit" aria-label="{{sentenceLabels.reject}}">×</button>
     <button bindtap="acceptSentenceEdit" aria-label="{{sentenceLabels.accept}}">✓</button>
