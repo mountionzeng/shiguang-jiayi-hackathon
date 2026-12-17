@@ -296,7 +296,6 @@ module.exports = {status: status};
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
   <view wx:if="{{excerptText && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-action-bar">
-    <text class="excerpt-action-label">选中了这一段文字</text>
     <button class="excerpt-action-main" catchtouchstart="openMemorySelection" disabled="{{saving || memorizingExcerpt}}">{{memorizingExcerpt ? '正在拆…' : '拆成新记忆'}}</button>
     <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
   </view>
