@@ -723,7 +723,7 @@ test('文章历史使用原生菜单，避免浮层与正文输入框争抢点�
   (globalThis as any).wx = { hideKeyboard() {}, showActionSheet(options: any) { sheet = options; } };
   page.loadHistory = async () => { historyLoads++; };
   page.showMore();
-  assert.deepEqual(sheet.itemList, ['AI 帮我写', '历史版本']);
+  assert.deepEqual(sheet.itemList, ['AI 帮我写', '新建章节', '历史版本']);
   assert.equal(page.data.moreOpen, false);
   sheet.success({ tapIndex: sheet.itemList.indexOf('历史版本') });
   await Promise.resolve();

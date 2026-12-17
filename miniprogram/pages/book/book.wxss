@@ -204,6 +204,7 @@ page { height: 100%; overflow: hidden; }
 .excerpt-action-main[disabled] { opacity:.55; }
 .excerpt-action-close { flex:none;width:56rpx;height:56rpx;min-height:56rpx;margin:0;padding:0;font-size:34rpx;color:#527c6c;background:transparent;border-radius:50%; }
 .keyboard-open .excerpt-action-bar { display:none; }
+.memory-tag { flex:none; padding:4rpx 10rpx; border-radius:8rpx; background:#eef3ec; color:#416757; font-size:20rpx; }
 .article-companion-dock > .article-bird { position:relative;pointer-events:auto; }
 .article-companion-dock > .article-media-actions { position:relative;pointer-events:none; }
 .article-scroll { padding:12rpx 24rpx 0; }

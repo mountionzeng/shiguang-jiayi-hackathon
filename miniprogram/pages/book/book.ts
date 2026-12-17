@@ -140,7 +140,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
-    excerptText: "", excerptModuleId: "",
+    excerptText: "", excerptModuleId: "", excerptSavedId: "",
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -1863,7 +1863,7 @@ Page({
     if (!this.data.protectedCopy) {
       if (this.data.writingMode === "creative") actions.push({label:"AI 帮我写",action:"generate"});
       if (this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
-      if (this.data.view === "contents") actions.push({label:"新建章节",action:"new-chapter"});
+      if (this.data.view === "contents" || this.data.article) actions.push({label:"新建章节",action:"new-chapter"});
       else if (!this.data.article) actions.push({label:"添加图片",action:"photo-menu"});
     }
     if (this.data.draft) actions.push({label:"历史版本",action:"history"});
@@ -2067,7 +2067,19 @@ Page({
       fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
     });
   },
-  clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "" }); },
+  clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "" }); },
+  /** 拆出的新记忆直接去「把记忆写进故事」面板：可选书、选章或新开一章，确认后才写入。 */
+  placeExcerptInBook() {
+    const id = this.data.excerptSavedId;
+    if (!id) return;
+    this.clearExcerptSelection();
+    wx.navigateTo({ url: "/pages/book/book?memoryIds=" + encodeURIComponent(id),
+      fail: () => wx.showToast({ title: "打开书籍失败，请重试", icon: "none" }) });
+  },
+  onExcerptAction() {
+    if (this.data.excerptSavedId) { this.placeExcerptInBook(); return; }
+    this.openMemorySelection();
+  },
   /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
   excerptMemoryKey(text: string): string {
     return JSON.stringify([cachedAccountScope() ?? "", this.data.storyId || "", this.activeChapterId || "", text]);
@@ -2149,8 +2161,8 @@ Page({
         pending.saved = true;
       }
       this.excerptMemoryPending = undefined;
-      this.setData({ excerptText: "", excerptModuleId: "",
-        saveNotice: "已拆成自己的新记忆，之后可以在「用选中的记忆写一段」里再次选中。" });
+      this.setData({ excerptSavedId: pending.memory.id,
+        saveNotice: "已拆成自己的新记忆；点「放进别的书的一章」可选书、选章或新开一章，也能在「＋ 加入记忆」里选它写进当前文章。" });
     } catch (error) {
       this.setData({ saveNotice: error instanceof Error ? error.message : "没能保存，请再点一次；选中的文字仍在本机。" });
     } finally {
@@ -2181,8 +2193,12 @@ Page({
       const state = await loadRoomStateRemoteFirst({view:"memory-sources"});
       if (this.unloaded || key !== this.articleChatKey() || !this.data.articleMemoryOpen) return;
       const owner = accountOwner(state.members);
-      const memories = memoryPool(state.contributions).filter(memory => memory.authorMemberId === owner?.id && memory.text.trim());
-      this.setData({articleMemoryRows:memories.map(memory => ({id:memory.id, text:memoryRow(memory).text, checked:false})),
+      // 云端按 id 排序，刚拆出的记忆会沉在几十条后面；按时间倒序并标出来自文章的摘录。
+      const memories = memoryPool(state.contributions)
+        .filter(memory => memory.authorMemberId === owner?.id && memory.text.trim())
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      this.setData({articleMemoryRows:memories.map(memory => ({id:memory.id, text:memoryRow(memory).text,
+        checked:false, tag:memory.sourceArticleId ? '刚从文章拆出' : ''})),
         articleMemoryNotice:memories.length ? '' : '还没有自己的文字记忆，可以先直接写。'});
     } catch (error) {
       if (!this.unloaded && key === this.articleChatKey()) this.setData({articleMemoryNotice:error instanceof Error ? error.message : '记忆暂时没加载出来，请重试。'});
@@ -2365,7 +2381,7 @@ Page({
       ? String(blocks.find(block => block.blockId === textBlock)?.text ?? "").trim()
       : "";
     this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
-      excerptText, excerptModuleId: excerptText ? module!.id : ""});
+      excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: ""});
     if (!module) {
       this.articleChatSelection = ''; this.articleChatModuleId = '';
       this.setData({xiaoyiSelectionLabel:'已定位到当前文章'});
@@ -2972,7 +2988,7 @@ Page({
   },
   async useXiaoyiDraft() {
     if(this.data.article) {
-      if (this.articleDraftBasis !== this.articleConversationBasis()) {this.setData({xiaoyiStatus:'正文或选中范围已变化，草稿仍保留；请核对当前正文后重新整理。'});return;}
+      if (this.articleDraftBasis !== this.articleConversationBasis()) {this.setData({xiaoyiStatus:'正文或选中范围已变化，草稿仍保留；请核对后重新整理，或把这段文字拆成新记忆再「放进别的书的一章」。'});return;}
       if(!this.data.xiaoyiLoading && this.data.xiaoyiDraftText.trim()) await this.xiaoyiLand(this.data.xiaoyiDraftText,'organized');
     }
     else await useXiaoyiDraft.call(this);
@@ -4093,12 +4109,13 @@ Page({
       if (loadedArticle && (!loadedArticle.session.canWrite || !loadedArticle.snapshot?.draftText.trim())) throw new Error("文章尚未同步，请回到聊天核对后重试");
       const article = loadedArticle?.snapshot;
       if (article && (memoryIds.length !== 1 || memoryIds[0] !== loadedArticle!.session.rootMemoryId)) throw new Error("文章来源已变动，请回到聊天重新打开");
-      let state = await loadRoomStateRemoteFirst();
+      // 全量 state 在数据增长后会超过云函数响应上限；放记忆/文章只需当前书稿与记忆。
+      let state = await loadRoomStateRemoteFirst({view:"home"});
       let story = this.data.storyId ? activeStory(state, this.data.storyId) : undefined;
       if (story?.sourcePolicyRequired) throw new Error("亲友原文不能整篇改写，请使用“补充我的经历”。");
       // Only the explicit preview action attaches selected sources. Merely choosing a book never writes.
       if (story && memoryIds.some(id => !story!.memoryIds.includes(id))) {
-        state = await linkStoryMemories(story, memoryIds);
+        state = await linkStoryMemories(story, memoryIds, undefined, {view:"home"});
         story = activeStory(state, story.id);
         this.story = story;
       }
@@ -4154,7 +4171,7 @@ Page({
         ? await generateBiographyWithStatus(aiState, member, request)
         : { draft: buildLocalChapterDraft(selectedMemories, request.existingText, request.chapterTitle) };
       const { draft: organized, fallbackReason } = result;
-      const latest = await loadRoomStateRemoteFirst();
+      const latest = await loadRoomStateRemoteFirst({view:"home"});
       const latestFingerprint = story ? storySourceFingerprint(latest, story.id) : personalBookSourceFingerprint(latest, member.id);
       if (fingerprint !== latestFingerprint) throw new Error("素材刚刚变了，请重新整理");
       const { chapters, chapterId, keptImageCount } = applyOrganized(this.chapters, target?.id ?? "new", organized, memoryIds, selectedMemories.flatMap(memory => memory.photoIds ?? []));
@@ -4182,7 +4199,7 @@ Page({
     if (!this.data.previewText.trim()) { this.setData({ saveNotice: "正文不能为空" }); return; }
     this.setData({ confirmingOrganize: true, saveNotice: "正在核对最新版本并写入…" });
     try {
-      const state = await loadRoomStateRemoteFirst();
+      const state = await loadRoomStateRemoteFirst({view:"home"});
       const currentFingerprint = this.data.storyId ? storySourceFingerprint(state, this.data.storyId) : personalBookSourceFingerprint(state, this.data.memberId);
       const bookId = this.data.storyId || this.data.memberId;
       if (candidate.fingerprint !== currentFingerprint
