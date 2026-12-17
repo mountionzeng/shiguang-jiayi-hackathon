@@ -140,6 +140,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
+    excerptText: "", excerptModuleId: "",
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -211,6 +212,7 @@ Page({
   collecting: false,
   unloaded: false,
   fullWindowHeight: 0,
+  lastWindowHeight: 0,
   articleCaretEpoch: 0,
   windowWidth: 0,
   refreshId: 0,
@@ -234,6 +236,7 @@ Page({
   openOrganizeOnLoad: false,
   requestedMemberId: "",
   requestedStoryKey: "",
+  requestedChapterId: "",
   requestedStoryExplicit: false,
   requestedStoryTitle: "",
   requestedMemoryIds: [] as string[],
@@ -856,7 +859,7 @@ Page({
     }
   },
 
-  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
+  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
     if (options.filmShare) {
       this.unloaded = false;
       this.setData({ mailboxBookMode: true, forwardedFilm: true, bookFilmOpen: true,
@@ -894,6 +897,8 @@ Page({
     this.requestedMemberId = options.memberId || "";
     this.requestedStoryExplicit = Boolean(options.storyId);
     this.requestedStoryKey = options.storyId || loadCurrentStoryId();
+    this.requestedChapterId = options.chapterId || "";
+    if (options.articleSession && options.chapterTitle) this.requestedStoryTitle = options.chapterTitle;
     this.requestedMemoryIds = options.articleSession ? [options.articleSession] : (options.memoryIds || "").split(",").filter(Boolean);
     if (options.chapterId) { this.activeChapterId = options.chapterId; this.setData({ view: "chapter" }); }
     this.unloaded = false;
@@ -903,6 +908,7 @@ Page({
     const window = wx.getWindowInfo();
     this.fullWindowHeight = window.screenHeight || window.windowHeight;
     this.windowWidth = window.windowWidth;
+    this.lastWindowHeight = window.windowHeight || this.fullWindowHeight;
     this.setData({ viewportHeight: this.fullWindowHeight });
     this.updateBookNavigation();
     this.keyboardListener = event => this.onKeyboardHeight({ detail: event });
@@ -912,14 +918,20 @@ Page({
   },
   onResize(event: { size: { windowHeight: number; windowWidth: number } }) {
     const size = event.size;
+    // 部分机型收起键盘不回调 0 值；窗口高度回升时清掉滞留的键盘高度，避免底部留白。
+    if (this.data.keyboardHeight && size.windowHeight > this.lastWindowHeight + 2) {
+      this.articleCaretEpoch++;
+      this.setData({ keyboardHeight: 0 });
+    }
+    this.lastWindowHeight = size.windowHeight;
     // Keyboard resize events may arrive before the height event. Never adopt the
     // shrunken same-width viewport as the next baseline, or subtract the IME twice.
     if (size.windowWidth !== this.windowWidth || size.windowHeight > this.fullWindowHeight) {
       this.windowWidth = size.windowWidth;
       this.fullWindowHeight = wx.getWindowInfo().screenHeight || size.windowHeight + this.data.keyboardHeight;
       this.updateBookNavigation();
-      this.updateViewport();
     }
+    this.updateViewport();
   },
   updateBookNavigation() {
     const window = wx.getWindowInfo();
@@ -1282,11 +1294,15 @@ Page({
       const matchingChapter = this.requestedStoryTitle
         ? this.chapters.find(chapter => chapter.title.trim() === this.requestedStoryTitle)
         : undefined;
+      const requestedChapter = this.requestedChapterId
+        ? this.chapters.find(chapter => chapter.id === this.requestedChapterId)
+        : undefined;
+      this.requestedChapterId = "";
       const requestedStoryHasManuscript = shelf.some(story =>
         story.key === this.requestedStoryKey && Boolean(story.manuscriptMemberId));
       this.requestedStoryTitle = "";
       this.setData({
-        organizeTarget: matchingChapter?.id
+        organizeTarget: requestedChapter?.id ?? matchingChapter?.id
           ?? (this.requestedStoryKey && !requestedStoryHasManuscript ? "new" : this.data.organizeTarget),
         organizeRows: this.data.organizeRows.map(row => ({ ...row, checked: this.organizeSelection.includes(row.id) })),
         organizeCount: this.organizeSelection.length,
@@ -2029,7 +2045,16 @@ Page({
    * 读选区必须在按钮让编辑器失焦之前，所以同样用 catchtouchstart。
    */
   openMemorySelection() {
-    if (!this.editorContext || !this.data.editorReady || this.data.saving || this.data.memorizingExcerpt) return;
+    if (this.data.saving || this.data.memorizingExcerpt) {
+      wx.showToast({ title: this.data.saving ? "正在保存，请稍候再拆" : "正在拆成新记忆，请稍候", icon: "none" });
+      return;
+    }
+    const selected = (this.data.excerptText || "").trim();
+    if (selected) { void this.saveExcerptAsMemory(selected); return; }
+    if (!this.editorContext || !this.data.editorReady) {
+      wx.showToast({ title: "编辑器还没准备好，请先点选正文里的一段文字", icon: "none" });
+      return;
+    }
     this.editorContext.getSelectionText({
       success: result => {
         const text = String(result.text ?? "").trim();
@@ -2042,6 +2067,7 @@ Page({
       fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
     });
   },
+  clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "" }); },
   /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
   excerptMemoryKey(text: string): string {
     return JSON.stringify([cachedAccountScope() ?? "", this.data.storyId || "", this.activeChapterId || "", text]);
@@ -2123,7 +2149,8 @@ Page({
         pending.saved = true;
       }
       this.excerptMemoryPending = undefined;
-      this.setData({ saveNotice: "已拆成自己的新记忆，之后可以在「用选中的记忆写一段」里再次选中。" });
+      this.setData({ excerptText: "", excerptModuleId: "",
+        saveNotice: "已拆成自己的新记忆，之后可以在「用选中的记忆写一段」里再次选中。" });
     } catch (error) {
       this.setData({ saveNotice: error instanceof Error ? error.message : "没能保存，请再点一次；选中的文字仍在本机。" });
     } finally {
@@ -2333,7 +2360,12 @@ Page({
     this.closeArticleMediaPanel();
     const textBlock = module?.kind === 'text' && 'blockId' in module.bind ? module.bind.blockId : '';
     if (textBlock !== this.data.mediaSelectedBlock) this.articleCaretEpoch++;
-    this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock});
+    const blocks = (chapter.content || []) as Array<{ blockId: string; text?: string }>;
+    const excerptText = textBlock
+      ? String(blocks.find(block => block.blockId === textBlock)?.text ?? "").trim()
+      : "";
+    this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
+      excerptText, excerptModuleId: excerptText ? module!.id : ""});
     if (!module) {
       this.articleChatSelection = ''; this.articleChatModuleId = '';
       this.setData({xiaoyiSelectionLabel:'已定位到当前文章'});
@@ -4180,7 +4212,15 @@ Page({
       this.setData({ saveNotice: "已撤回，回到整理前的样子。整理后的那一版仍在历史版本里。" });
     }
   },
-  startInterview() { wx.navigateTo({ url: "/pages/interview/interview?storyId=" + encodeURIComponent(this.data.storyId) }); },
+  startInterview() {
+    const params = ["storyId=" + encodeURIComponent(this.data.storyId || "")];
+    if (this.data.view === "chapter" && this.activeChapterId) {
+      params.push("chapterId=" + encodeURIComponent(this.activeChapterId));
+      const chapter = this.chapters.find(item => item.id === this.activeChapterId);
+      if (chapter?.title) params.push("chapterTitle=" + encodeURIComponent(chapter.title));
+    }
+    wx.navigateTo({ url: "/pages/interview/interview?" + params.join("&") });
+  },
   /** Pictures are drawn from the saved chapter; selectTool has already refused to leave unsaved edits. */
   openImages(purpose?: "illustration" | "backdrop", selection?: { blockId: string; text: string }) {
     const chapterId = this.data.view === "chapter" ? this.activeChapterId : "";
