@@ -398,6 +398,11 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     // Saving edits only needs current manuscripts. Keep all memory provenance,
     // and point-read the submitted revision ID to preserve collision rejection.
     const writesManuscript=input.action==='save' || input.action==='create' && Boolean(input.revision);
+    const bounded=writesManuscript && !input.restoreRevisionId;
+    // Linking memories or renaming a book only changes one book's metadata.
+    // Those actions need stories, current manuscripts and current memories,
+    // not every historical draft; a full read outgrows the 20s function limit.
+    const metadataOnly=input.action==='link' || input.action==='update';
     // Soft deletion changes only this book's metadata. Never fetch every
     // manuscript and memory just to mark one book deleted.
     let previous;
@@ -408,7 +413,7 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       ]);
       previous={storyMigration:family?.storyBooks,stories:story?.familyId===ctx.familyId && story.id===input.storyId ? [story] : [],manuscriptRevisions:[]};
     } else {
-      previous=await load(ctx,{home:writesManuscript && !input.restoreRevisionId,keepMemoryHistory:true});
+      previous=await load(ctx,{home:bounded || metadataOnly,keepMemoryHistory:bounded});
     }
     if(writesManuscript && typeof input.revision?.id==='string') {
       const existing=await repo.get('biography_drafts',docId(ctx.familyId,input.revision.id));
@@ -633,7 +638,9 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     });
   }
   async function aiContext(ctx,event) {
-    const loaded=await load(ctx),story=core.activeStory(loaded,event.storyId);
+    // AI context needs the current manuscript and current memory text only.
+    // Reading every historical draft here times out on established accounts.
+    const loaded=await load(ctx,{home:true}),story=core.activeStory(loaded,event.storyId);
     if(loaded.storyMigration?.status!=='active')throw new Error('故事库尚未准备好');
     assertLegacyWritable(story,core.current(loaded,story.id).draft);
     if(story.writingMode!=='creative' && event.purpose!=='image')throw new Error('这本书当前使用客观记录');
