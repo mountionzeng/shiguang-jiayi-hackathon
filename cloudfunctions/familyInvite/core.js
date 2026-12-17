@@ -92,6 +92,12 @@ function publicInvitation(invitation, viewerAccountId = "") {
   };
 }
 
+/** 溯源字段只作标识：收紧到安全字符与 64 字符，避免把任意文本写进云端。 */
+function boundedProvenance(value) {
+  const text = String(value || "").trim().slice(0, 64);
+  return /^[A-Za-z0-9_:.-]{1,64}$/.test(text) ? text : undefined;
+}
+
 function normalizeContributionInput(event) {
   const contribution = event && event.contribution || {};
   const id = String(contribution.id || "").trim();
@@ -106,6 +112,9 @@ function normalizeContributionInput(event) {
     summary: String(contribution.summary || "").trim().slice(0, 60) || undefined,
     memoryType: contribution.memoryType === "memoir" ? "memoir" : "note",
     storyTitle: storyTitle || undefined,
+    sourceArticleId: boundedProvenance(contribution.sourceArticleId),
+    sourceChapterId: boundedProvenance(contribution.sourceChapterId),
+    sourceBlockId: boundedProvenance(contribution.sourceBlockId),
     aiRevisions: normalizeAiRevisions(contribution.aiRevisions),
   };
 }

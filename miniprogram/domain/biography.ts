@@ -105,6 +105,10 @@ export interface MemoryContribution {
    * 故事名称与阅读权限彼此独立：归入同一故事不等于自动向任何人公开。
    */
   storyTitle?: string;
+  /** 精确溯源：这段记忆是从哪篇文章/哪个章节/哪个选段拆出来的；只存稳定 id。 */
+  sourceArticleId?: string;
+  sourceChapterId?: string;
+  sourceBlockId?: string;
   /** 这段记忆里涉及的亲友；仅用于整理与筛选，不自动授予阅读权。 */
   relatedMemberIds?: string[];
   /**
@@ -381,6 +385,10 @@ export interface CreateContributionInput {
   organizationMode?: OrganizationMode;
   memoryType?: MemoryType;
   storyTitle?: string;
+  /** 精确溯源，见 boundedSourceId；由「拆成新记忆」等入口填写。 */
+  sourceArticleId?: string;
+  sourceChapterId?: string;
+  sourceBlockId?: string;
   relatedMemberIds?: string[];
   scope?: MemoryScope;
   visibility: Visibility;
@@ -627,6 +635,16 @@ export function normalizeMemoryText(text: string): string {
   return text.trim().replace(/\s+/g, " ");
 }
 
+/**
+ * 精确溯源标识：文章/章节/块级只存稳定 id，不存正文。与云端
+ * `familyInvite/core.js` 的 boundedProvenance 保持同一口径（安全字符、≤64 字），
+ * 非法值按「没有溯源」处理，不把任意文本写进云端。
+ */
+export function boundedSourceId(value: unknown): string | undefined {
+  const text = typeof value === "string" ? value.trim().slice(0, 64) : "";
+  return /^[A-Za-z0-9_:.-]{1,64}$/.test(text) ? text : undefined;
+}
+
 function normalizeMemberIds(memberIds: unknown, excludedMemberId?: string): string[] {
   if (!Array.isArray(memberIds)) return [];
   return Array.from(
@@ -710,6 +728,9 @@ export function createContribution(input: CreateContributionInput): MemoryContri
     organizationMode: input.organizationMode,
     memoryType: input.memoryType ?? "note",
     storyTitle: input.storyTitle?.trim() || undefined,
+    sourceArticleId: boundedSourceId(input.sourceArticleId),
+    sourceChapterId: boundedSourceId(input.sourceChapterId),
+    sourceBlockId: boundedSourceId(input.sourceBlockId),
     relatedMemberIds: relatedMemberIds.length > 0 ? relatedMemberIds : undefined,
     scope,
     visibility: scope === "personal" ? "private" : input.visibility,

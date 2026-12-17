@@ -31,6 +31,9 @@ const contributionForClient = (memory,member,ownName) => ({
   organizationMode:memory.organizationMode,
   memoryType:memory.memoryType,
   storyTitle:memory.storyTitle,
+  sourceArticleId:memory.sourceArticleId,
+  sourceChapterId:memory.sourceChapterId,
+  sourceBlockId:memory.sourceBlockId,
   relatedMemberIds:memory.relatedMemberIds,
   scope:memory.scope,
   sharedWithMemberIds:memory.sharedWithMemberIds,
@@ -288,7 +291,7 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     ]);
     // With access enabled, the service's owner check precedes these reads.
     // They only depend on ctx.familyId; keep command/migration ordering unchanged.
-    let family, rows;
+    let family, rows, removedStoryTitles = [];
     if (home || memorySources) {
       const initial = await Promise.all([
         readFamily(),
@@ -300,6 +303,12 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       // Legacy shelves still derive books from personal manuscripts. Keep their
       // full reader until migration is active; a home projection is read-only.
       if (!memorySources && family.storyBooks?.status !== 'active') return load(ctx,{includeMemories,includeMembers,readState});
+      // A deleted story is filtered out of the home projection, but the client
+      // still holds memories carrying its storyTitle. Report the removed titles
+      // as legacy deletedStories entries so those memories cannot derive the
+      // book back into existence on the home page or the shelf.
+      removedStoryTitles = initial[1].filter(story=>story.familyId===ctx.familyId && story.deletedAt)
+        .map(story=>({key:'story:'+story.title,title:story.title,deletedAt:story.deletedAt}));
       const stories = initial[1].filter(story=>story.familyId===ctx.familyId && !story.deletedAt);
       const drafts = await measure('state.query.biography_drafts',()=>Promise.all(stories
         .filter(story=>story.currentRevisionId).map(async story=>{
@@ -326,7 +335,8 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       story.currentRevisionId && !revisionIds.has(story.currentRevisionId)
         ? {...story,orphanedRevisionId:story.currentRevisionId,currentRevisionId:''}
         : story);
-    const state={roomName:family.roomName || '',protagonistName:family.protagonistName || '',members:members.map(memberForClient),contributions,stories:visibleStories,deletedStories:family.deletedStories || [],
+    const state={roomName:family.roomName || '',protagonistName:family.protagonistName || '',members:members.map(memberForClient),contributions,stories:visibleStories,
+      deletedStories:[...(family.deletedStories || []),...removedStoryTitles],
       draft:drafts.find(d=>d.draftType==='family')?.draft,
       draftSourceFingerprint:drafts.find(d=>d.draftType==='family')?.sourceFingerprint || '',
       personalDrafts:Object.fromEntries(drafts.filter(d=>d.draftType==='personal' && d.memberId && d.draft).map(d=>[d.memberId,d.draft])),

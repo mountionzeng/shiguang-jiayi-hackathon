@@ -116,6 +116,9 @@ test("选段入口在编辑器失焦前读选区，并落成自己的私有记�
   assert.match(memory.id, /^memory-[0-9]+-[0-9a-z]{4,12}$/i, "id must satisfy the cloud normalizeContributionInput contract");
   assert.equal(memory.title, "《我的第一本书·第一章》摘录");
   assert.equal(memory.storyTitle, "我的第一本书");
+  assert.equal(memory.sourceArticleId, "story-1", "拆出的记忆要带上文章承载标识");
+  assert.equal(memory.sourceChapterId, "ch-1", "拆出的记忆要带上章节标识");
+  assert.match(String(memory.sourceBlockId), /^blk-[0-9]+-[0-9a-z]+$/, "块标识与选段稳定绑定");
   assert.equal(env.shares.length, 0, "no sharing or invitation is produced");
   assert.equal(env.toasts.some(title => title.includes("500 字")), false);
   assert.match(env.page.data.saveNotice, /已拆成自己的新记忆/);

@@ -27,7 +27,7 @@ import { displayLines, lineContextText, lineIndexFromRange, lineIndexFromSelecti
 import { storyCoverApi } from "../../services/storyCoverService";
 import { logServiceFailure, SavedRefreshError } from '../../services/serviceFailure';
 import {
-  accountOwner, BiographyDraft, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, CreateContributionInput, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MAX_MEMORY_LENGTH, MemoryContribution, Story,
+  accountOwner, BiographyDraft, boundedSourceId, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, CreateContributionInput, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MAX_MEMORY_LENGTH, MemoryContribution, Story,
   memoryAiLabel, memorySegmentCount, memoryPool, personalBookSourceFingerprint,
 } from "../../domain/biography";
 import {
@@ -2096,6 +2096,10 @@ Page({
           text,
           title: `${titleParts.length ? `《${titleParts.join("·")}》` : "人生之书"}摘录`,
           storyTitle: this.data.editTitle.trim() || undefined,
+          // 精确溯源：文章按章节保存在书稿下，用书稿 id 作文章承载标识；块 id 与选段文本稳定绑定。
+          sourceArticleId: boundedSourceId(this.data.storyId || this.requestedStoryKey),
+          sourceChapterId: boundedSourceId(this.activeChapterId),
+          sourceBlockId: boundedSourceId(this.excerptMemoryId(key).replace(/^memory-/, "blk-")),
           relatedMemberIds: [],
           sharedWithMemberIds: [],
           scope: "personal",
