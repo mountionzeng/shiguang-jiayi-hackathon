@@ -1,3 +1,4 @@
 {
+  "usingComponents": { "compute-topup": "/components/compute-topup/index" },
   "navigationBarTitleText": "我的"
 }

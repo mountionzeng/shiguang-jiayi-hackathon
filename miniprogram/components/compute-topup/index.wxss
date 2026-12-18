@@ -1,0 +1,14 @@
+.panel { position:relative; z-index:1; margin-top:16rpx; padding:12rpx 28rpx; border-radius:24rpx; background:rgba(255,253,246,.9); color:#453529; font-size:27rpx; }
+button { margin:0; padding:0; width:auto; font-size:inherit; font-weight:500; color:inherit; background:transparent; line-height:1.5; }
+button::after { border:0; }
+.row,.choices { display:flex; align-items:center; justify-content:space-between; min-height:80rpx; gap:12rpx; }
+.note { font-size:24rpx; line-height:1.6; color:#776254; padding:8rpx 0; }
+.choices button,.input { border:2rpx solid #e6dacc; border-radius:16rpx; padding:18rpx 12rpx; }
+.choices button { flex:1; }
+.choices .active { background:#f6e9d6; border-color:#996633; }
+.input { margin:20rpx 0 8rpx; padding:0 22rpx; }
+.input input { flex:1; }
+.pay { margin:16rpx 0; padding:20rpx; color:white; background:#765033; border-radius:40rpx; }
+.pay[disabled] { opacity:.5; color:white; }
+.history { border-top:1rpx solid #e6dacc; font-size:24rpx; }
+.history button { color:#815027; padding:16rpx 0; }

@@ -1,0 +1,26 @@
+<view class="panel" wx:if="{{enabled || orders.length}}">
+  <button class="row" bindtap="toggle" aria-expanded="{{expanded}}">
+    <text>{{enabled ? '充值算力' : '充值记录'}}</text>
+    <text class="note">{{enabled ? '¥1 = 1 算力' : ''}}　{{expanded ? '收起' : '查看 ›'}}</text>
+  </button>
+  <block wx:if="{{expanded}}">
+    <block wx:if="{{enabled}}">
+      <view class="choices">
+        <button wx:for="{{choices}}" wx:key="*this" class="{{quantity == item ? 'active' : ''}}" data-units="{{item}}" bindtap="choose">{{item}} 算力</button>
+      </view>
+      <view class="row input">
+        <input type="number" maxlength="5" disabled="{{busy}}" placeholder="输入 1–10000 的整数" value="{{quantity}}" bindinput="edit" aria-label="充值算力数量"/>
+        <text>算力</text>
+      </view>
+      <view class="note">一次购买，手机和网页共用。付款后请勿重复下单。</view>
+      <button class="pay" disabled="{{!valid || busy}}" loading="{{busy}}" bindtap="purchase">{{valid ? '支付 ¥' + quantity : '请输入有效数量'}}</button>
+    </block>
+    <view class="note" wx:if="{{orders.length}}">最近充值 · 最多显示 10 笔</view>
+    <view wx:for="{{orders}}" wx:key="orderId" class="row history">
+      <text>¥{{item.units}} · 尾号 {{item.tail}}</text>
+      <button wx:if="{{item.status === 'pending'}}" disabled="{{busy}}" data-id="{{item.orderId}}" bindtap="check">查到账情况</button>
+      <text wx:else>{{item.status === 'paid' ? '已到账' : '已关闭'}}</text>
+    </view>
+  </block>
+  <view class="note" role="status" wx:if="{{message}}">{{message}}</view>
+</view>

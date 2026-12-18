@@ -17,6 +17,9 @@ async function main(event = {}) {
   const context = cloud.getWXContext();
   const openid = String(context.OPENID || "").trim();
   if (!openid) throw new Error("OPENID_NOT_AVAILABLE");
+  if (event.action === "miniTopUp") {
+    return require("./miniTopUp").handleTopUp(context, event);
+  }
   // This public action is read-only. Never expose caller-controlled reserve,
   // settlement, cost or identity fields through the client cloud-function API.
   if (event.action === "computeBalance") return loadComputeBalance(context);

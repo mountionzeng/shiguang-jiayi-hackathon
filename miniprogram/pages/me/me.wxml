@@ -38,6 +38,8 @@
     </view>
   </view>
 
+  <compute-topup bind:credited="onCredited" />
+
   <view class="text-compute-section">
     <view class="compute-label">算力流水</view>
     <view class="text-compute-hint">{{ledgerHint}}</view>
