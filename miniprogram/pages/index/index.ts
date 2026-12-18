@@ -303,6 +303,19 @@ function interviewUrl(
   return `/pages/interview/interview?${query.join("&")}`;
 }
 
+/** 每日一问是围着哪本书、哪一章问的：顺着它锚定的记忆反查当前书稿。 */
+function dailyQuestionPlacement(state: FamilyRoomState | undefined, storyId: string, storyTitle: string, sourceId: string): string {
+  const stories = (state?.stories ?? []).filter(story => !story.deletedAt);
+  const story = stories.find(item => item.id === storyId) ?? stories.find(item => item.title === storyTitle);
+  if (!story) return "";
+  const draft = (state?.manuscriptRevisions ?? []).find(revision => revision.id === story.currentRevisionId)?.draft;
+  const chapters = draft?.chapters ?? [];
+  const chapter = chapters.find(item => item.memoryIds.includes(sourceId)) ?? chapters[chapters.length - 1];
+  const query = ["storyId=" + encodeURIComponent(story.id)];
+  if (chapter) query.push("chapterId=" + encodeURIComponent(chapter.id), "chapterTitle=" + encodeURIComponent(chapter.title || ""));
+  return query.join("&");
+}
+
 /**
  * 首页围绕「故事」：人生之书是你所有的故事，顶部换的是正在聊的故事，
  * 左上角头像只代表本账号的主人。人（家人和朋友）在记忆之家管理。
@@ -685,13 +698,12 @@ Page({
   /** 当前故事还没有可以追问的记忆时，直接开始聊它。 */
   startCurrentStory() {
     const title = this.data.currentStoryTitle;
-    const storyParam = this.data.storyId ? `storyId=${encodeURIComponent(this.data.storyId)}` : `storyTitle=${encodeURIComponent(title)}`;
-    wx.navigateTo({
-      // 把首页这道每日一问带过去，聊天页第一句就问它。
-      url: title
-        ? `/pages/interview/interview?${storyParam}&question=${encodeURIComponent(this.data.dailyQuestion)}`
-        : `/pages/interview/interview?memoryType=memoir&question=${encodeURIComponent(this.data.dailyQuestion)}`,
-    });
+    const base = title
+      ? `/pages/interview/interview?storyTitle=${encodeURIComponent(title)}&question=${encodeURIComponent(this.data.dailyQuestion)}`
+      : `/pages/interview/interview?memoryType=memoir&question=${encodeURIComponent(this.data.dailyQuestion)}`;
+    // 把首页这道每日一问和它所属的书、章一起带过去，成文后可直接回到原处补充。
+    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, title, this.data.recommendedSourceId);
+    wx.navigateTo({ url: placement ? `${base}&${placement}` : base });
   },
 
   openMyHome() {
@@ -871,12 +883,13 @@ Page({
       return;
     }
 
-    // 把用户点的这个问题一起带过去，采访页第一句就问它。
+    // 把用户点的这个问题、以及它所属的书和章一起带过去。
+    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, this.data.recommendedStoryTitle, sourceId);
     wx.navigateTo({
       url: interviewUrl(sourceId, this.data.recommendedStoryTitle || "", {
         text: this.data.recommendedQuestion || "",
         dimension: this.data.recommendedDimension || "",
-      }) + (this.data.dailyAi && this.data.storyId ? `&storyId=${encodeURIComponent(this.data.storyId)}` : ""),
+      }) + (placement ? `&${placement}` : ""),
     });
   },
 
