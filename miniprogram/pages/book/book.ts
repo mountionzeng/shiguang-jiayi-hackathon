@@ -2367,8 +2367,11 @@ Page({
   },
   articleChatLoadedKey: '',
   documentWrites: undefined as Set<string> | undefined,
-  articleChatSelection: '',
   articleChatModuleId: '',
+  xiaoyiSavedMemoryId: '',
+  xiaoyiSavedStoryId: '',
+  xiaoyiSavedChapterId: '',
+  xiaoyiSavedLabel: '',
   async onArticleModuleSelected(event: { detail: { id: string } }) {
     const chapter = this.articlePending || this.data.article;
     if (!chapter || this.unloaded) return;
@@ -2382,15 +2385,16 @@ Page({
       : "";
     this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
       excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: ""});
+    // 换一段就换一层对话：key 带块 id，openXiaoyi 会按新 key 清旧聊天与草稿。
     if (!module) {
-      this.articleChatSelection = ''; this.articleChatModuleId = '';
+      this.articleChatModuleId = '';
+      this.xiaoyiSavedMemoryId = '';
       this.setData({xiaoyiSelectionLabel:'已定位到当前文章'});
-      if (this.data.xiaoyiOpen) await this.captureXiaoyiContext();
+      if (this.data.xiaoyiOpen) await this.openXiaoyi();
       return;
     }
-    const key = this.xiaoyiContextKey() + ':' + module.id;
-    this.articleChatSelection = key;
     this.articleChatModuleId = module.id;
+    this.xiaoyiSavedMemoryId = '';
     this.setData({ xiaoyiSelectionLabel: module.kind === 'image' ? '已定位到当前图片' : '已定位到当前文字' });
     if (this.data.xiaoyiOpen) await this.openXiaoyi();
   },
@@ -2411,14 +2415,22 @@ Page({
     this.articleChatMemory = undefined;
     this.articleChatSourceIds = [];
     this.articleDraftSourceIds = [];
-    this.articleChatSelection = '';
     this.articleChatModuleId = '';
+    this.xiaoyiSavedMemoryId = '';
     this.setData({xiaoyiSelectionLabel: '已定位到当前文章', sentenceReview: null});
     this.setData({articleChatPhotos: [], articleMemoryOpen:false, articleMemoryLoading:false, articleMemoryRows:[]});
   },
   restoreArticleChat() {
     const key=this.articleChatKey();if(key===this.articleChatLoadedKey)return;
+    const previousKey=this.articleChatLoadedKey;
     this.saveArticleChat();
+    // 同一章里「整章 ↔ 某一段」不算换段：没发出去的想法和聊天接着用。
+    // 只有从一段切到另一段才各自独立，避免上一段的稿子串到下一段。
+    const before=previousKey.split(':').slice(-4), after=key.split(':').slice(-4);
+    if (previousKey && before[0]===after[0] && before[1]===after[1] && before[2]===after[2]
+        && (!before[3] || !after[3]) && !wx.getStorageSync(key)) {
+      wx.setStorageSync(key, wx.getStorageSync(previousKey));
+    }
     const saved=wx.getStorageSync(key);
     resetXiaoyiPanel.call(this);
     this.articleChatLoadedKey=key;
@@ -2453,12 +2465,17 @@ Page({
     const chatKey = this.articleChatKey();
     let pending = this.articleChatMemory;
     if (!pending || pending.key !== key) {
-      const state = await loadRoomStateRemoteFirst();
+      const state = await loadRoomStateRemoteFirst({view:'memories'});
       if (this.unloaded || this.articleChatKey() !== chatKey) throw new Error('已切换章节，素材仍保留。');
       const author = accountOwner(state.members);
       if (!author) throw new Error('请先创建自己的记录档案');
       const input = {authorMemberId:author.id, authorName:author.name, relation:author.relation,
         text:transcript[0] || '', title:transcript[0]?.slice(0,20) || '对话中的照片',
+        storyTitle:this.data.editTitle.trim() || undefined,
+        // 与「拆成新记忆」同口径的精确溯源：之后才能默认放回这本书的这一章。
+        sourceArticleId:boundedSourceId(this.data.storyId || this.requestedStoryKey),
+        sourceChapterId:boundedSourceId(this.activeChapterId),
+        sourceBlockId:boundedSourceId(this.articleChatModuleId),
         memoryType:'note' as const, scope:'personal' as const, visibility:'private' as const,
         sharedWithMemberIds:[], photoIds};
       const memory = transcript.length ? createContributionFromSegments(input, transcript, 'note') : createContribution(input);
@@ -2468,7 +2485,7 @@ Page({
     }
     if (!pending.saved) {
       if (photoIds.length) await ensurePhotoUploads(photoIds);
-      await appendContributionRemoteFirst(pending.memory);
+      await appendContributionRemoteFirst(pending.memory, {view:'memories'});
       pending.saved = true;
       if (!this.unloaded && this.articleChatKey() === chatKey) this.saveArticleChat();
     }
@@ -2480,11 +2497,27 @@ Page({
     this.setData({xiaoyiLoading:true, xiaoyiStatus:'正在存为记忆…'});
     try {
       this.recordArticleChatInput();
-      await this.saveArticleChatMemory();
-      if (!this.unloaded && key === this.articleChatKey()) this.setData({xiaoyiStatus:'已存为私有记忆，可以在记忆中找到，之后放进其他文章。'});
+      const memory = await this.saveArticleChatMemory();
+      this.xiaoyiSavedMemoryId = memory.id;
+      this.xiaoyiSavedStoryId = this.data.storyId || this.requestedStoryKey;
+      this.xiaoyiSavedChapterId = this.activeChapterId;
+      const chapterName = (this.chapters || []).find(chapter => chapter.id === this.activeChapterId)?.title || '';
+      this.xiaoyiSavedLabel = `《${this.data.editTitle.trim() || '这本书'}》· ${chapterName || '这一章'}`;
+      if (!this.unloaded && key === this.articleChatKey()) this.setData({xiaoyiStatus:`已存为记忆。点小忆菜单里的「放回${this.xiaoyiSavedLabel}」就能写回原文；也能到记忆里再看。`});
     } catch(error) {
       if (!this.unloaded && key === this.articleChatKey()) this.setData({xiaoyiStatus:error instanceof Error ? error.message : '没有保存成功，素材仍保留。'});
     } finally { if (!this.unloaded && key === this.articleChatKey()) { this.setData({xiaoyiLoading:false}); this.saveArticleChat(); } }
+  },
+  /** 存为记忆后的同一入口第二态：带书、章、记忆 id 打开归纳面板，默认落回原章、章末追加、原文保留。 */
+  placeXiaoyiMemoryBack() {
+    const id = this.xiaoyiSavedMemoryId;
+    if (!id) return;
+    const query = ['memoryIds=' + encodeURIComponent(id)];
+    if (this.xiaoyiSavedStoryId) query.push('storyId=' + encodeURIComponent(this.xiaoyiSavedStoryId));
+    if (this.xiaoyiSavedChapterId) query.push('chapterId=' + encodeURIComponent(this.xiaoyiSavedChapterId));
+    this.xiaoyiSavedMemoryId = '';
+    wx.navigateTo({ url: '/pages/book/book?' + query.join('&'),
+      fail: () => wx.showToast({ title: '打开书籍失败，请重试', icon: 'none' }) });
   },
   async addXiaoyiPhoto() {
     if(this.data.xiaoyiLoading)return;
@@ -2603,7 +2636,10 @@ Page({
       ['添加照片', () => this.addXiaoyiPhoto()],
       ...(this.data.articleChatPhotos.length ? [['看图整理文字', () => this.describeXiaoyiPhotos()] as [string, () => unknown]] : []),
       ['生成配图', () => this.illustrateXiaoyiText()],
-      ['存为记忆', () => this.rememberXiaoyiAnswer()],
+      // 同一个入口的第二态：存成功后不再多一个按钮，直接给出算准的放回位置。
+      ...(this.xiaoyiSavedMemoryId
+        ? [[`放回${this.xiaoyiSavedLabel}`, () => this.placeXiaoyiMemoryBack()] as [string, () => unknown]]
+        : [['存为记忆', () => this.rememberXiaoyiAnswer()] as [string, () => unknown]]),
     ];
     const index = await new Promise<number>(resolve => wx.showActionSheet({
       itemList: actions.map(item => item[0]), success: result => resolve(result.tapIndex), fail: () => resolve(-1),
@@ -2689,6 +2725,9 @@ Page({
     }
     const chapter = this.articlePending || this.data.article;
     const module = chapter?.layout?.pages.flatMap(page => page.modules).find(item => item.id === this.articleChatModuleId);
+    if (this.data.article && this.articleChatModuleId && !module) {
+      this.setData({ xiaoyiSelectionLabel: "没定位到，会按整章聊" });
+    }
     const excerpt = text.replace(/\s+/g, ' ').slice(0, 32);
     const welcome = this.data.protectedCopy
       ? '原文会保留。你可以说说自己的想法，我可以帮你理清思路、把补充的话写顺。'
@@ -2719,7 +2758,8 @@ Page({
       const modules = chapter.layout.pages.flatMap(page => page.modules);
       const index = modules.findIndex(module => module.id === this.articleChatModuleId);
       const module = modules[index];
-      if (!module) return '';
+      // 块已失效时如实按整章聊，不假装定位、也不把上下文变成空白。
+      if (!module) return chapter.content.map(block => block.text || "").join("\n");
       // Resolve live text on each action, including edits made after the initial tap.
       if (module.kind === 'text') return 'blockId' in module.bind
         ? chapter.content.find(block => block.blockId === ('blockId' in module.bind ? module.bind.blockId : ''))?.text || '' : chapter.title;
@@ -2738,7 +2778,11 @@ Page({
     const base = this.xiaoyiContextCapturedText || this.bodyBuffer || plainText(this.contentBuffer);
     return LINE_CONTEXT_CHAT_ENABLED && this.xiaoyiLineContext ? this.xiaoyiLineContext : base;
   },
-  xiaoyiContextKey() { return [this.data.storyId, this.data.memberId, this.activeChapterId].join(":"); },
+  /** 定位到块：对话缓存、上下文快照、异步 stale 校验全部跟着块走，换段不再串上一段。 */
+  xiaoyiContextKey() {
+    return [this.data.storyId, this.data.memberId, this.activeChapterId,
+      this.data.article ? this.articleChatModuleId : ""].join(":");
+  },
   xiaoyiMessagesAppend,
   articleWritingContext() {
     const chapter = this.articlePending || this.data.article;
