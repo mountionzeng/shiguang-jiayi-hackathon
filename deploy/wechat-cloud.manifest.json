@@ -14,6 +14,14 @@
     "dangerousMaintenance": "Destructive maintenance function; never deploy by default."
   },
   "cloudFunctions": {
+    "xpaySandbox": {
+      "deploymentClass": "configured",
+      "defaultDeploy": false,
+      "activationRequirements": ["Sandbox key only, WeChat app secret and exact tester hash. Remove after test."],
+      "timeoutSeconds": 15,
+      "environmentVariables": ["XPAY_SANDBOX_KEY", "WECHAT_APP_SECRET", "XPAY_TESTER_HASH"],
+      "notes": "Isolated development checkout only. No wallet access."
+    },
     "userDataMigration": {
       "deploymentClass": "migrationOnly",
       "defaultDeploy": false,

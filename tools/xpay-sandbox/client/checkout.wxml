@@ -1,0 +1,11 @@
+<view class="card">
+  <view class="tag">微信虚拟支付 · 沙箱</view>
+  <view class="amount">10 算力</view>
+  <view>¥1 × 10 份　模拟支付 ¥10</view>
+  <view class="note">仅限开发测试，不增加正式余额。如出现真实扣款提示，请取消。</view>
+  <button disabled="{{busy || !supported}}" bindtap="start">开始沙箱测试</button>
+  <button class="secondary" disabled="{{busy || !orderId}}" bindtap="check">重新查单</button>
+  <view class="result">{{message}}</view>
+  <text selectable="true" wx:if="{{orderId}}">测试单号 {{orderId}}</text>
+  <text selectable="true" wx:if="{{tester}}">测试账号摘要 {{tester}}</text>
+</view>
