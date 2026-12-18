@@ -48,11 +48,12 @@ function pageDefinition(filename: string, toasts: string[], navigations: string[
 function bookState() {
   return {
     stories: [{ id: "story-fictional", title: "虚构的书", currentRevisionId: "revision-fictional" }],
+    contributions: [],
     manuscriptRevisions: [{ id: "revision-fictional", storyId: "story-fictional", draft: {
       title: "虚构的书",
       chapters: [
-        { id: "chapter-one", title: "第一章", memoryIds: ["memory-one"], content: [] },
-        { id: "chapter-two", title: "第二章", memoryIds: ["memory-two"], content: [] },
+        { id: "chapter-one", title: "第一章", memoryIds: ["memory-one"], content: [{ text: "壮壮是一只非常好的小猫。" }] },
+        { id: "chapter-two", title: "第二章", memoryIds: ["memory-two"], content: [{ text: "那天下着雨，我们聊了很久。" }] },
       ],
     } }],
   };
@@ -87,7 +88,7 @@ test("每日一问的推荐追问带着锚定记忆所在的书和章进聊天",
   assert.equal(query.get("chapterTitle"), "第二章");
 });
 
-test("没有锚定记忆时，首页的每日一问也带着当前书的最后一章", () => {
+test("没有锚点也没有记忆归属时，绝不猜最后一章", () => {
   const { index, navigations } = setup();
   const page = index();
   page.roomSnapshot = bookState();
@@ -99,7 +100,69 @@ test("没有锚定记忆时，首页的每日一问也带着当前书的最后�
   const query = new URLSearchParams((navigations[0] ?? "").split("?")[1]);
   assert.equal(query.get("storyTitle"), "虚构的书");
   assert.equal(query.get("storyId"), "story-fictional");
-  assert.equal(query.get("chapterId"), "chapter-two", "降级到这本书的最后一章，追加到章末");
+  assert.equal(query.get("chapterId"), null, "定位不确定时只带书，让用户自己选章");
+});
+
+test("题目出自第一章正文时定位到第一章，不再落到最后一章", () => {
+  const { index, navigations } = setup();
+  const page = index();
+  page.roomSnapshot = bookState();
+  // 云端对章节正文出的题：sourceId 为空、anchor 是该章里的逐字原文。
+  Object.assign(page.data, {
+    storyId: "story-fictional", currentStoryTitle: "虚构的书", recommendedSourceId: "",
+    dailyQuestion: "壮壮除了有自己的性格又不烦人，这份好还有别的体现吗？", dailyAi: true,
+  });
+  page.dailyQuestionAnchor = "壮壮是一只非常好的小猫";
+  page.startCurrentStory();
+  const query = new URLSearchParams((navigations[0] ?? "").split("?")[1]);
+  assert.equal(query.get("chapterId"), "chapter-one", "问题来自哪一章就回哪一章");
+  assert.equal(query.get("chapterTitle"), "第一章");
+});
+
+test("章节正文出的题在追问入口也带着原章定位", () => {
+  const { index, navigations } = setup();
+  const page = index();
+  page.roomSnapshot = bookState();
+  Object.assign(page.data, {
+    storyId: "story-fictional", recommendedSourceId: "", recommendedStoryTitle: "虚构的书",
+    recommendedQuestion: "壮壮是怎么来到你身边的？", recommendedDimension: "event", dailyAi: true,
+  });
+  page.dailyQuestionAnchor = "壮壮是一只非常好的小猫";
+  page.continueRecommendedQuestion();
+  const query = new URLSearchParams((navigations[0] ?? "").split("?")[1]);
+  assert.equal(query.get("chapterId"), "chapter-one");
+});
+
+test("锚点在多个章节都出现时不猜章节", () => {
+  const { index, navigations } = setup();
+  const page = index();
+  const state = bookState();
+  state.manuscriptRevisions[0].draft.chapters[1].content = [{ text: "壮壮是一只非常好的小猫，后来也很乖。" }];
+  page.roomSnapshot = state;
+  Object.assign(page.data, {
+    storyId: "story-fictional", currentStoryTitle: "虚构的书", recommendedSourceId: "",
+    dailyQuestion: "今天想聊点什么？", dailyAi: true,
+  });
+  page.dailyQuestionAnchor = "壮壮是一只非常好的小猫";
+  page.startCurrentStory();
+  const query = new URLSearchParams((navigations[0] ?? "").split("?")[1]);
+  assert.equal(query.get("chapterId"), null, "多处命中说明不确定，交给用户选");
+});
+
+test("本地题库不沿用上一道 AI 题的锚点", () => {
+  const { index, navigations } = setup();
+  const page = index();
+  page.roomSnapshot = bookState();
+  Object.assign(page.data, {
+    storyId: "story-fictional", currentStoryTitle: "虚构的书", recommendedSourceId: "",
+    dailyQuestion: "今天想聊点什么？",
+  });
+  page.dailyQuestionAnchor = "壮壮是一只非常好的小猫";
+  page.rotateLocalQuestion();
+  assert.equal(page.dailyQuestionAnchor, "");
+  page.startCurrentStory();
+  const query = new URLSearchParams((navigations[0] ?? "").split("?")[1]);
+  assert.equal(query.get("chapterId"), null);
 });
 
 test("找不到书时不塞入定位，保持原有跳转", () => {
