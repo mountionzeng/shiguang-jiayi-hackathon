@@ -149,6 +149,22 @@ test("锚点在多个章节都出现时不猜章节", () => {
   assert.equal(query.get("chapterId"), null, "多处命中说明不确定，交给用户选");
 });
 
+test("题目依据某段记忆时以该记忆的章级归属为准，不被同文他章带偏", () => {
+  const { index, navigations } = setup();
+  const page = index();
+  const state = bookState();
+  state.manuscriptRevisions[0].draft.chapters[0].content = [{ text: "那天下着雨，我们聊了很久。" }];
+  page.roomSnapshot = state;
+  Object.assign(page.data, {
+    storyId: "story-fictional", recommendedSourceId: "memory-two", recommendedStoryTitle: "虚构的书",
+    recommendedQuestion: "那天下雨之后呢？", recommendedDimension: "time", dailyAi: true,
+  });
+  page.dailyQuestionAnchor = "那天下着雨，我们聊了很久";
+  page.continueRecommendedQuestion();
+  const query = new URLSearchParams((navigations[0] ?? "").split("?")[1]);
+  assert.equal(query.get("chapterId"), "chapter-two", "锚定记忆明确属于第二章，不能落到文字同样出现的第一章");
+});
+
 test("本地题库不沿用上一道 AI 题的锚点", () => {
   const { index, navigations } = setup();
   const page = index();
