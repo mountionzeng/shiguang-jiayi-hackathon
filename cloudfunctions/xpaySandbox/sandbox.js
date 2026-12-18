@@ -2,13 +2,33 @@ const {createHash, createHmac, randomBytes} = require("node:crypto");
 const appid = "wx86ae3e9d507ce52d";
 const mac = (key, value) => createHmac("sha256",key).update(value).digest("hex");
 
-async function request(path, query, body) {
-  const response = await fetch("https://api.weixin.qq.com" + path + "?" + new URLSearchParams(query), {
-    method: body ? "POST" : "GET", headers: {"content-type":"application/json"},
-    body, signal: AbortSignal.timeout(3800), redirect: "error",
+const https = require("node:https");
+const agent = new https.Agent({keepAlive:true, maxSockets:4});
+function request(path, query, body) {
+  return new Promise((resolve,reject)=>{
+    const req = https.request({
+      hostname:"api.weixin.qq.com", path:path+"?"+new URLSearchParams(query),
+      agent, method:body?"POST":"GET", headers:{"content-type":"application/json"},
+    }, res=>{
+      const chunks=[];
+      let size=0;
+      res.on("error",reject);
+      res.on("data",chunk=>{
+        size+=chunk.length;
+        if(size>65536) res.destroy(Error());
+        else chunks.push(chunk);
+      });
+      res.on("end",()=>{
+        if(res.statusCode!==200) return reject(Error());
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+        catch { reject(Error()); }
+      });
+    });
+    const deadline=setTimeout(()=>req.destroy(Error()),2200);
+    req.on("close",()=>clearTimeout(deadline));
+    req.on("error",reject);
+    req.end(body);
   });
-  if (!response.ok) throw Error();
-  return response.json();
 }
 
 async function run(context, event, config, send = request) {
