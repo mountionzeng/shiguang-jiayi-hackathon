@@ -303,14 +303,25 @@ function interviewUrl(
   return `/pages/interview/interview?${query.join("&")}`;
 }
 
-/** 每日一问是围着哪本书、哪一章问的：顺着它锚定的记忆反查当前书稿。 */
-function dailyQuestionPlacement(state: FamilyRoomState | undefined, storyId: string, storyTitle: string, sourceId: string): string {
+/** 章节正文拼成连续文本，供「题目依据的那句原文」逐字反查。 */
+function chapterPlainText(chapter: {content?: Array<{text?: string}>}): string {
+  return (chapter.content ?? []).map(item => String(item.text ?? "")).join("\n");
+}
+
+/**
+ * 每日一问是围着哪本书、哪一章问的。
+ * 云端对章节正文出的题没有记忆 id，只给一段逐字原文（anchor），所以先用 anchor
+ * 唯一命中的章节，再用记忆归属；两者都不确定时宁可不定位，绝不猜最后一章。
+ */
+function dailyQuestionPlacement(state: FamilyRoomState | undefined, storyId: string, storyTitle: string, sourceId: string, anchor = ""): string {
   const stories = (state?.stories ?? []).filter(story => !story.deletedAt);
   const story = stories.find(item => item.id === storyId) ?? stories.find(item => item.title === storyTitle);
   if (!story) return "";
   const draft = (state?.manuscriptRevisions ?? []).find(revision => revision.id === story.currentRevisionId)?.draft;
   const chapters = draft?.chapters ?? [];
-  const chapter = chapters.find(item => item.memoryIds.includes(sourceId)) ?? chapters[chapters.length - 1];
+  const hits = anchor.length >= 4 ? chapters.filter(item => chapterPlainText(item).includes(anchor)) : [];
+  const byMemory = sourceId ? chapters.find(item => (item.memoryIds ?? []).includes(sourceId)) : undefined;
+  const chapter = (hits.length === 1 ? hits[0] : undefined) ?? byMemory;
   const query = ["storyId=" + encodeURIComponent(story.id)];
   if (chapter) query.push("chapterId=" + encodeURIComponent(chapter.id), "chapterTitle=" + encodeURIComponent(chapter.title || ""));
   return query.join("&");
@@ -324,6 +335,8 @@ Page({
   recommendationOffset: 0,
   dailyRequestId: 0,
   coverRefreshId: 0,
+  // 云端每日一问依据的逐字原文；章节正文出的题没有记忆 id，靠它反查来自哪一章。
+  dailyQuestionAnchor: "",
   roomSnapshot: undefined as FamilyRoomState | undefined,
   coverRequests: {} as Record<string, boolean>,
 
@@ -462,6 +475,8 @@ Page({
 
     if (coverRefreshId !== this.coverRefreshId) return;
     this.roomSnapshot = currentState;
+    // 本地推荐问题没有云端 anchor；刷新后由 updateDailyQuestion 重新写入当前书的 anchor。
+    this.dailyQuestionAnchor = "";
     this.coverRequests = {};
     const previousSlides = new Map((this.data.bookSlides as BookSlideView[]).map(slide => [slide.key, slide]));
     bookSlides.forEach(slide => {
@@ -618,6 +633,7 @@ Page({
     saveCurrentStoryTitle(slide.storyTitle);
     saveCurrentStoryId(slide.storyId || "");
     this.recommendationOffset = 0;
+    this.dailyQuestionAnchor = "";
     const state = this.roomSnapshot;
     const pool = state ? memoryPool(state.contributions) : [];
     const selectedStory = state?.storyMigration?.status === "active"
@@ -702,7 +718,7 @@ Page({
       ? `/pages/interview/interview?storyTitle=${encodeURIComponent(title)}&question=${encodeURIComponent(this.data.dailyQuestion)}`
       : `/pages/interview/interview?memoryType=memoir&question=${encodeURIComponent(this.data.dailyQuestion)}`;
     // 把首页这道每日一问和它所属的书、章一起带过去，成文后可直接回到原处补充。
-    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, title, this.data.recommendedSourceId);
+    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, title, this.data.recommendedSourceId, this.dailyQuestionAnchor);
     wx.navigateTo({ url: placement ? `${base}&${placement}` : base });
   },
 
@@ -819,6 +835,7 @@ Page({
       const question = await dailyQuestionCache.get(scope, version, sharedQuestionSeed(), manual, (previous,topics) =>
         generateDailyQuestion(story ? {storyId:story.id} : {memoryId}, previous, manual,topics));
       if (requestId !== this.dailyRequestId) return;
+      this.dailyQuestionAnchor = question.anchor || "";
       this.setData({dailyAi:true, hasRecommendedQuestion:true, recommendedQuestion:question.text,
         recommendedSourceId:question.sourceId, recommendedDimension:question.dimension,
         recommendedStoryTitle:this.data.currentStoryTitle, recommendedQuestionContext:`从你写的「${question.anchor}」接着聊`,
@@ -839,6 +856,7 @@ Page({
 
   /** Local question bank: no cloud dependency, so a failed AI call is never a dead end. */
   rotateLocalQuestion() {
+    this.dailyQuestionAnchor = "";
     const previous = this.data.dailyQuestion;
     this.recommendationOffset += 1;
     // 题库不大，换种子可能又挑到同一题；这个故事还没有记忆可追问时，多换几次直到换出新题。
@@ -884,7 +902,7 @@ Page({
     }
 
     // 把用户点的这个问题、以及它所属的书和章一起带过去。
-    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, this.data.recommendedStoryTitle, sourceId);
+    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, this.data.recommendedStoryTitle, sourceId, this.dailyQuestionAnchor);
     wx.navigateTo({
       url: interviewUrl(sourceId, this.data.recommendedStoryTitle || "", {
         text: this.data.recommendedQuestion || "",
