@@ -319,9 +319,10 @@ function dailyQuestionPlacement(state: FamilyRoomState | undefined, storyId: str
   if (!story) return "";
   const draft = (state?.manuscriptRevisions ?? []).find(revision => revision.id === story.currentRevisionId)?.draft;
   const chapters = draft?.chapters ?? [];
-  const hits = anchor.length >= 4 ? chapters.filter(item => chapterPlainText(item).includes(anchor)) : [];
   const byMemory = sourceId ? chapters.find(item => (item.memoryIds ?? []).includes(sourceId)) : undefined;
-  const chapter = (hits.length === 1 ? hits[0] : undefined) ?? byMemory;
+  const hits = anchor.length >= 4 ? chapters.filter(item => chapterPlainText(item).includes(anchor)) : [];
+  // 题目依据某段记忆时，显式的章级归属最可靠；章节正文出的题没有记忆 id，才靠逐字原文唯一命中反查。
+  const chapter = byMemory ?? (hits.length === 1 ? hits[0] : undefined);
   const query = ["storyId=" + encodeURIComponent(story.id)];
   if (chapter) query.push("chapterId=" + encodeURIComponent(chapter.id), "chapterTitle=" + encodeURIComponent(chapter.title || ""));
   return query.join("&");
