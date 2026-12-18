@@ -1,6 +1,6 @@
 type Order = { orderId: string; units: number; status: string };
 type Result = {
-  status: string; enabled?: boolean; orders?: Order[];
+  status: string; enabled?: boolean; iosEnabled?: boolean; orders?: Order[];
   orderId?: string; signData?: string; paySig?: string; signature?: string;
 };
 async function call(op: string, fields: Record<string, unknown> = {}): Promise<Result> {
@@ -10,10 +10,11 @@ async function call(op: string, fields: Record<string, unknown> = {}): Promise<R
   } catch { return { status: "unavailable" }; }
 }
 
-function supportsCheckout() {
+function supportsCheckout(iosEnabled = false) {
   if (typeof wx.requestVirtualPayment !== "function") return false;
   const info = wx.getSystemInfoSync();
   if (info.platform !== "ios") return true;
+  if (!iosEnabled) return false;
   const [major, minor, patch] = info.version.split(".").map(Number);
   return major > 8 || (major === 8 && (minor > 0 || (minor === 0 && patch >= 68)));
 }
@@ -61,7 +62,7 @@ Component({
         return;
       }
       const orders = (result.orders || []).map(order => ({ ...order, tail: order.orderId.slice(-6) }));
-      this.setData({ enabled: !!result.enabled && supportsCheckout(), orders });
+      this.setData({ enabled: !!result.enabled && supportsCheckout(result.iosEnabled), orders });
       const ack = wx.getStorageSync("xpayAck");
       const pending = orders.find(o => o.orderId === ack) || orders.find(o => o.status === "pending");
       if (recover && pending && !this.data.busy) await this.verify(pending.orderId, false);

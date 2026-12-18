@@ -14,7 +14,11 @@ async function handleTopUp(context, event, post = postCompute) {
     payment.orderId = event.orderId;
   } else if (event.op !== "list") return { status: "invalid" };
   try {
-    return await post(context, "topup", { payment });
+    const result = await post(context, "topup", { payment });
+    if (event.op === "list" && result.status === "ready") {
+      return { ...result, iosEnabled: process.env.SHIGUANG_XPAY_IOS_ENABLED === "true" };
+    }
+    return result;
   } catch {
     return { status: "unavailable" };
   }

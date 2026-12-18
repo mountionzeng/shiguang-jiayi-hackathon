@@ -26,12 +26,12 @@ test("cloud only forwards trusted payer, never caller credit or settlement flags
     assert.equal((await handleTopUp(context,{...event,...invalid},post)).status,"invalid");
 });
 
-function mount(outcome, status) {
+function mount(outcome, status, platform = "android", iosEnabled = false) {
   let options;
   const events=[], calls=[];
   const orderId = "12345678-1234-4567-8123-123456789012";
   const wx = {
-    getSystemInfoSync:()=>({platform:"android",version:"8.0.68"}),setStorageSync(){},
+    getSystemInfoSync:()=>({platform,version:"8.0.68"}),setStorageSync(){},
     login: async () => ({code:"login"}),
     getStorageSync(){},removeStorageSync(){},
     requestVirtualPayment(args){
@@ -40,7 +40,7 @@ function mount(outcome, status) {
     },
     cloud:{callFunction: async ({data}) => {
       calls.push(data.op);
-      if(data.op==="list") return {result:{status:"ready",enabled:true,orders:[{orderId,units:10,status:"pending"}]}};
+      if(data.op==="list") return {result:{status:"ready",enabled:true,iosEnabled,orders:[{orderId,units:10,status:"pending"}]}};
       if(data.op==="check") return {result:{status}};
       return {result:{status:"created",orderId,signature:"user",paySig:"pay",
         signData:JSON.stringify({buyQuantity:10,goodsPrice:100,currencyType:"CNY",outTradeNo:orderId.replaceAll("-","")})}};
@@ -51,6 +51,19 @@ function mount(outcome, status) {
     setData(fields){Object.assign(this.data,fields)}, triggerEvent(e){events.push(e)}};
   return {page,events,calls};
 }
+test("iOS preserves orders while IAP is disabled and only offers checkout after enablement", async()=>{
+  for (const enabled of [false,true]) {
+    const {page,calls}=mount("success","paid","ios",enabled);
+    await page.loadOrders(false);
+    assert.equal(page.data.enabled,enabled);
+    assert.equal(page.data.orders.length,1);
+    if (!enabled) {
+      await page.purchase();
+      assert.deepEqual(calls,["list"]);
+    }
+  }
+});
+
 test("double tap starts one checkout; only verified payment refreshes wallet",async()=>{
   const {page,calls,events}=mount("success","paid");
   await Promise.all([page.purchase(),page.purchase()]);
