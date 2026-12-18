@@ -260,6 +260,7 @@ Page({
   outputStoryId:"",
   outputStoryRevisionId:"",
   sourceStoryId:"",
+  sourceStoryTitle:"",
   sourceChapterId:"",
   sourceChapterTitle:"",
   sessionInitializing: false,
@@ -328,6 +329,7 @@ Page({
     }
     const sourceStoryTitle = source ? contributionStoryTitle(source) : "";
     const storyTitle = requestedStory?.title || sourceStoryTitle || requestedStoryTitle;
+    this.sourceStoryTitle = requestedStory?.title || requestedStoryTitle;
     let sourceText = source?.text || "";
     this.materialSourceMemoryId = !sharedFamilyId && source?.photoIds?.some(id=>/^photo-(?!ai-)/.test(id)) ? source.id : "";
     this.materialSourceBaseText = source?.text || "";
@@ -488,7 +490,7 @@ Page({
     if(this.data.saving || this.data.organizing || this.data.asking || this.data.tooLong || !this.data.draftText.trim())return;
     const backToSource = Boolean(this.sourceStoryId && this.sourceChapterId);
     const items = [
-      ...(backToSource ? [`放回《${this.sourceChapterTitle || "原来的书"}》这一章`] : []),
+      ...(backToSource ? [`放回《${this.sourceStoryTitle || "原来的书"}》· ${this.sourceChapterTitle || "这一章"}，作为补充`] : []),
       "放进已有的一本书 · 选章节",
       "单独生成一本新书",
       "先不放，稍后再说",

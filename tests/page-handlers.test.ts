@@ -4507,7 +4507,7 @@ test('article completion asks where the draft goes, creates no book before the c
  // 从某本书某一章聊出来的：默认提供「放回这一章」并带原书原章参数。
  page.sourceStoryId='story-origin';page.sourceChapterId='chapter-origin';page.sourceChapterTitle='第一章';
  destinations=[];choice='放回';await callPage(page,'finishArticle');
- assert.ok(destinations[0].includes('放回《第一章》这一章'));
+ assert.ok(destinations[0].includes('放回《原来的书》· 第一章，作为补充'));
  const back=last(storage.navigations) as string;
  assert.match(back,/articleSession=demo-personal-rain/);assert.match(back,/storyId=story-origin/);
  assert.match(back,/chapterId=chapter-origin/);assert.match(back,/chapterTitle=/);
