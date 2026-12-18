@@ -20,6 +20,13 @@ test("rejects missing credentials, wrong tester, tampered requests and login mis
     assert.equal((await run(ctx,{...start,...change},cfg,unused)).status,"invalid");
   assert.equal((await run(ctx,start,cfg,async()=>({openid:"other",session_key:"wrong"}))).status,"login_failed");
 });
+test("probe validates tester and configuration without making any WeChat request",async()=>{
+  const unused=()=>assert.fail("probe must not call WeChat");
+  assert.deepEqual(await run(ctx,{op:"probe"},cfg,unused),{status:"configured"});
+  assert.deepEqual(await run(ctx,{op:"probe"},{...cfg,XPAY_SANDBOX_KEY:""},unused),{status:"unconfigured"});
+  assert.equal((await run(ctx,{op:"probe"},{},unused)).status,"not_allowed");
+});
+
 async function fixture(change={}) {
   let deliveries=0;
   const calls=[];

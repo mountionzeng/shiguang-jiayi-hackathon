@@ -38,6 +38,7 @@ async function run(context, event, config, send = request) {
   const {XPAY_SANDBOX_KEY:key, WECHAT_APP_SECRET:secret, XPAY_TESTER_HASH} = config;
   if (tester !== XPAY_TESTER_HASH) return {status:"not_allowed",tester};
   if (!key || !secret) return {status:"unconfigured"};
+  if (event.op === "probe" && Object.keys(event).length === 1) return {status:"configured"};
   // Reject overrides, including env, price, product and account fields.
   const create = event.op === "create";
   if ((!create && event.op !== "check") ||
