@@ -262,7 +262,7 @@ module.exports = {status: status};
   </scroll-view>
   <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y scroll-top="{{articleScrollTop}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart" bindtouchmove="onArticleTouchMove">
     <input adjust-position="{{false}}" bindfocus="onArticleTitleFocus" bindkeyboardheightchange="onKeyboardHeight" class="article-title serif" value="{{article.title}}" bindinput="onArticleTitle" bindblur="onArticleTitleBlur" bindconfirm="onArticleTitleBlur" maxlength="40" placeholder="给这一章起个名字" />
-    <view class="article-audio-tools">
+    <view wx:if="{{!excerptText && !excerptSavedId && !articleMemoryOpen}}" class="article-audio-tools">
       <button bindtap="openArticleMediaPanel" data-kind="music" disabled="{{mediaBusy}}">全文转音乐</button>
       <button bindtap="openArticleMediaPanel" data-kind="narration" disabled="{{mediaBusy}}">全文转有声书</button>
     </view>
@@ -270,7 +270,7 @@ module.exports = {status: status};
       <button wx:for="{{article.audioModules}}" wx:key="id" data-id="{{item.id}}" bindtap="playArticleAudio" disabled="{{mediaAudioState === 'loading'}}">{{mediaAudioId === item.id && mediaAudioState === 'playing' ? 'Ⅱ' : '▶'}} {{item.kind === 'music' ? '音乐' : '有声书'}} · {{mediaAudioId !== item.id || mediaAudioState === 'idle' ? '播放' : mediaAudioState === 'loading' ? '正在加载…' : mediaAudioState === 'playing' ? '暂停' : '继续播放'}}</button>
     </view>
     <view wx:if="{{chapterAiLabelText}}" class="chapter-ai-label">{{chapterAiLabelText}}</view>
-    <view wx:if="{{!protectedCopy}}" class="article-memory-actions">
+    <view wx:if="{{!protectedCopy && !excerptText && !excerptSavedId && !articleMemoryOpen}}" class="article-memory-actions">
       <button class="article-memory-entry" bindtap="openArticleMemories" disabled="{{xiaoyiLoading || articleMemoryLoading}}">＋ 加入记忆</button>
       <button class="article-memory-entry" bindtap="enterChapterMemory" disabled="{{xiaoyiLoading || articleMemoryLoading || saving}}">进入记忆</button>
     </view>
@@ -290,7 +290,7 @@ module.exports = {status: status};
         <button class="xiaoyi-action xiaoyi-action-primary" bindtap="composeArticleMemories" disabled="{{articleMemoryLoading || xiaoyiLoading || !articleMemoryRows.length}}">用选中的记忆写一段</button>
       </view>
     </view>
-    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage">
+    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId)}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage">
 
     </article-editor>
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
@@ -303,7 +303,7 @@ module.exports = {status: status};
     <button bindtap="rejectSentenceEdit" aria-label="{{sentenceLabels.reject}}">×</button>
     <button bindtap="acceptSentenceEdit" aria-label="{{sentenceLabels.accept}}">✓</button>
   </view>
-  <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview}}" class="article-companion-dock">
+  <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !excerptText && !excerptSavedId}}" class="article-companion-dock">
       <button class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
         <image src="/assets/illustrations/xiaoyi-avatar.png" mode="aspectFit" aria-hidden="true" />
         <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
