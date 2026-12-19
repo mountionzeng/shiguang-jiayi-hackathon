@@ -63,9 +63,11 @@ async function run(context, event, config, send = request) {
       grant_type:"client_credential",appid,secret,force_refresh:false,
     }));
     if (!token.access_token) return {status:"token_failed",code:Number(token.errcode)||0};
-    const path = "/xpay/query_order";
-    const body = JSON.stringify({openid,env:1,order_id:id});
-    const result = await send(path,{access_token:token.access_token,pay_sig:mac(key,path+"&"+body)},body);
+    function postOrder(path, fields) {
+      const body = JSON.stringify({...fields,env:1,order_id:id});
+      return send(path,{access_token:token.access_token,pay_sig:mac(key,path+"&"+body)},body);
+    }
+    const result = await postOrder("/xpay/query_order",{openid});
     if (result.errcode !== 0) return {status:"query_failed",code:Number(result.errcode)||0};
     const order = result.order;
     if (!order || order.order_id !== id || order.env_type !== 2 || order.order_type !== 0)
@@ -78,8 +80,7 @@ async function run(context, event, config, send = request) {
     // Treat the verified sandbox order as a single 10-unit test entitlement.
     // No real balance, ledger, or production bridge is touched.
     if (order.status!==4) {
-      const ack = await send("/xpay/notify_provide_goods",{access_token:token.access_token},
-        JSON.stringify({order_id:id,env:1}));
+      const ack = await postOrder("/xpay/notify_provide_goods",{});
       if (ack.errcode!==0) return {status:"delivery_failed",code:Number(ack.errcode)||0};
       return {status:"confirming"};
     }

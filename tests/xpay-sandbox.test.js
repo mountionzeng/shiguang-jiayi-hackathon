@@ -29,6 +29,7 @@ test("probe validates tester and configuration without making any WeChat request
 
 async function fixture(change={}) {
   let deliveries=0;
+  let queriedId;
   const calls=[];
   async function send(path,query,raw){
     calls.push(path);
@@ -36,12 +37,15 @@ async function fixture(change={}) {
     if(path==="/cgi-bin/stable_token") return {access_token:"test-token"};
     const body=JSON.parse(raw);
     assert.equal(body.env,1);
+    assert.equal(query.access_token,"test-token");
+    assert.equal(query.pay_sig,mac(cfg.XPAY_SANDBOX_KEY,path+"&"+raw));
     if(path==="/xpay/query_order"){
-      assert.equal(query.pay_sig,mac(cfg.XPAY_SANDBOX_KEY,path+"&"+raw));
+      queriedId=body.order_id;
       return {errcode:0,order:{order_id:body.order_id,env_type:2,order_type:0,wx_order_id:"wx",
         paid_time:123,status:deliveries?4:2,order_fee:1000,paid_fee:1000,left_fee:1000,...change}};
     }
     assert.equal(path,"/xpay/notify_provide_goods");
+    assert.deepEqual(body,{env:1,order_id:queriedId});
     deliveries++;
     return {errcode:0};
   }
