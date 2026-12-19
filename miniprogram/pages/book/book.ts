@@ -140,7 +140,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
-    excerptText: "", excerptModuleId: "", excerptSavedId: "",
+    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false,
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -2067,7 +2067,7 @@ Page({
       fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
     });
   },
-  clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "" }); },
+  clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false }); },
   /** 拆出的新记忆直接去「把记忆写进故事」面板：可选书、选章或新开一章，确认后才写入。 */
   placeExcerptInBook() {
     const id = this.data.excerptSavedId;
@@ -2079,6 +2079,23 @@ Page({
   onExcerptAction() {
     if (this.data.excerptSavedId) { this.placeExcerptInBook(); return; }
     this.openMemorySelection();
+  },
+  /** 浮条第二态：收起的那几件事都还在这儿，只是不同屏摆开。 */
+  openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); },
+  keepMoreActionsOpen() {},
+  runMoreAction(event: { currentTarget: { dataset: { index?: string | number } } }) {
+    const index = Number(event.currentTarget.dataset.index);
+    this.setData({ moreActionsOpen: false });
+    switch (index) {
+      case 0: this.openMediaKind('music'); break;
+      case 1: this.openMediaKind('narration'); break;
+      case 2: void this.openArticleMemories(); break;
+      case 3: void this.enterChapterMemory(); break;
+      case 4: void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } }); break;
+      case 5: this.openMediaKind('image'); break;
+      case 6: void this.openXiaoyi(); break;
+      default: break;
+    }
   },
   /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
   excerptMemoryKey(text: string): string {
@@ -2269,7 +2286,9 @@ Page({
     this.setData({mediaReferences:this.data.mediaReferences.filter(photo=>photo.id!==event.currentTarget.dataset.id)});
   },
   openArticleMediaPanel(event:WechatMiniprogram.TouchEvent) {
-    const kind=event.currentTarget.dataset.kind as ArticleMediaKind;
+    this.openMediaKind(event.currentTarget.dataset.kind as ArticleMediaKind);
+  },
+  openMediaKind(kind:ArticleMediaKind) {
     if(!['image','music','narration'].includes(kind)||this.data.mediaBusy)return;
     const chapter=this.articlePending || this.data.article;
     const text=kind==='image' ? chapter?.content.find(block=>block.blockId===this.data.mediaSelectedBlock)?.text
@@ -2384,7 +2403,7 @@ Page({
       ? String(blocks.find(block => block.blockId === textBlock)?.text ?? "").trim()
       : "";
     this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
-      excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: ""});
+      excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: "", moreActionsOpen: false});
     // 换一段就换一层对话：key 带块 id，openXiaoyi 会按新 key 清旧聊天与草稿。
     if (!module) {
       this.articleChatModuleId = '';
