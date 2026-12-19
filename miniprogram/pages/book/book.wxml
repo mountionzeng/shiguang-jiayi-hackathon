@@ -297,7 +297,18 @@ module.exports = {status: status};
   </scroll-view>
   <view wx:if="{{(excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-action-bar">
     <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (memorizingExcerpt ? '正在拆…' : '拆成新记忆')}}</button>
+    <button class="excerpt-action-more" bindtap="openMoreActions" aria-label="其它操作">⋯</button>
     <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
+  </view>
+  <view wx:if="{{moreActionsOpen && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen">
+    <view class="excerpt-more-head">还有这些可以用</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">全文转音乐</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">全文转有声书</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="2">＋ 加入记忆</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="3">进入记忆</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="4">＋ 添加图片</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="5">转图片</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="6">小忆帮我写</view>
   </view>
   <view wx:if="{{sentenceReview && article && !panel && view === 'chapter'}}" class="sentence-review-actions">
     <button bindtap="rejectSentenceEdit" aria-label="{{sentenceLabels.reject}}">×</button>
@@ -309,9 +320,7 @@ module.exports = {status: status};
         <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
       </button>
       <view class="article-media-actions">
-        <view class="article-media-buttons {{companionToolsOpen ? 'companion-tools-visible' : ''}}" aria-hidden="{{!companionToolsOpen}}">
-          <button class="article-media-button typewriter" bindtap="openArticleMediaPanel" data-kind="image" disabled="{{mediaBusy}}">转图片</button>
-        </view>
+        <view class="article-media-more" bindtap="openMoreActions" aria-label="其它操作">⋯</view>
         <text wx:if="{{mediaStatus}}" class="article-media-status">{{mediaStatus}}</text>
       </view>
   </view>

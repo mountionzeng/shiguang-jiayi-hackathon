@@ -200,10 +200,11 @@ page { height: 100%; overflow: hidden; }
 /* 选中一段文字后浮出的操作条，位于底部小鸟上方。 */
 .excerpt-action-bar { position:absolute;left:24rpx;right:24rpx;bottom:calc(236rpx + env(safe-area-inset-bottom));z-index:22;display:flex;align-items:center;gap:12rpx;padding:12rpx 16rpx;background:#f4f7f1;border:1rpx solid #a6b8a8;border-radius:16rpx;box-shadow:0 6rpx 20rpx rgba(39,84,66,.12); }
 .excerpt-action-main { flex:1;margin:0;padding:0 20rpx;height:64rpx;min-height:64rpx;line-height:64rpx;font-size:27rpx;color:#fff;background:#416757;border-radius:12rpx; }
-.excerpt-action-main::after,.excerpt-action-close::after { border:0; }
+.excerpt-action-main::after,.excerpt-action-more::after,.excerpt-action-close::after { border:0; }
 .excerpt-action-main[disabled] { opacity:.55; }
+.excerpt-action-more { flex:none;width:64rpx;height:64rpx;min-height:64rpx;margin:0;padding:0;font-size:36rpx;line-height:64rpx;color:#527c6c;background:transparent;border-radius:12rpx; }
 .excerpt-action-close { flex:none;width:56rpx;height:56rpx;min-height:56rpx;margin:0;padding:0;font-size:34rpx;color:#527c6c;background:transparent;border-radius:50%; }
-.keyboard-open .excerpt-action-bar { display:none; }
+.keyboard-open .excerpt-action-bar,.keyboard-open .excerpt-more-sheet { display:none; }
 .memory-tag { flex:none; padding:4rpx 10rpx; border-radius:8rpx; background:#eef3ec; color:#416757; font-size:20rpx; }
 .article-companion-dock > .article-bird { position:relative;pointer-events:auto; }
 .article-companion-dock > .article-media-actions { position:relative;pointer-events:none; }
@@ -239,10 +240,13 @@ page { height: 100%; overflow: hidden; }
 .keyboard-open.companion-open .xiaoyi-actions { margin-top:6rpx; }
 
 .article-media-actions { flex:1;min-width:0; }
-.article-media-buttons { display:flex;align-items:center;justify-content:space-around;gap:8rpx;flex-wrap:nowrap; }
-.article-media-buttons .article-media-button { flex:none;min-width:0;width:132rpx;height:132rpx;min-height:132rpx;margin:0;padding:0;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-size:24rpx;line-height:1.5;background:transparent;box-shadow:none;border:0;border-radius:0;color:#416f60; }
-.article-media-buttons .article-media-button::after { border:0; }
+.article-media-more { pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;width:88rpx;height:88rpx;min-height:88rpx;font-size:40rpx;line-height:1;color:#416f60;background:transparent; }
 .article-media-status { display:block;font-size:23rpx;color:#68776c;padding:10rpx; }
+/* 选段时收起的那些功能都收在浮条上方这一层，点开才出现，一件都没删。 */
+.excerpt-more-sheet { position:absolute;left:24rpx;right:24rpx;bottom:calc(336rpx + env(safe-area-inset-bottom));z-index:23;box-sizing:border-box;padding:8rpx 20rpx;border:1rpx solid var(--line);border-radius:16rpx;background:var(--paper-card);box-shadow:0 12rpx 32rpx rgba(42,46,43,.14); }
+.excerpt-more-head { padding:14rpx 12rpx 8rpx;font-size:24rpx;color:var(--ink-soft); }
+.excerpt-more-item { min-height:76rpx;padding:14rpx 12rpx;font-size:28rpx;line-height:1.6;color:var(--jade); }
+.excerpt-more-item + .excerpt-more-item { border-top:1rpx solid var(--line); }
 
 /* Floating module preview leaves the manuscript and bird dock dimensions intact. */
 .article-media-mask { position:fixed;inset:0;z-index:90;display:flex;align-items:flex-end;padding:24rpx 24rpx calc(224rpx + env(safe-area-inset-bottom));box-sizing:border-box;background:rgba(36,49,40,.12); }
@@ -253,10 +257,6 @@ page { height: 100%; overflow: hidden; }
 .article-media-generate { width:auto;margin:0 0 0 auto;padding:12rpx 30rpx;font-size:26rpx;line-height:1.5;background:#527c6c;color:#fff;border-radius:28rpx; }
 .article-media-generate::after { border:0; }
 
-/* Reading shows only the bird; editing reveals its existing tools in place. */
-.article-media-buttons { opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8rpx);transition:opacity 200ms ease,transform 200ms ease,visibility 200ms; }
-.article-media-buttons.companion-tools-visible { opacity:1;visibility:visible;transform:translateY(0);pointer-events:auto; }
-@media (prefers-reduced-motion:reduce) { .article-media-buttons { transition:none;transform:none; } }
 
 /* A readable hint appears once on chapter entry, then leaves only the bird. */
 .article-bird.article-bird { overflow:visible; }
