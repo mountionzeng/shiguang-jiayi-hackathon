@@ -55,13 +55,12 @@ test("菜单每项都直达原来的功能，没有把功能改成说明文字",
   assert.ok(bookTs.includes("detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText }"), "添加图片带上选中那一段");
 });
 
-test("加一个 ⋯ 的同时合并掉旧的转图片展开入口，按钮数不增", () => {
+test("第二态不新增按钮，没选段时原来的转图片按钮也原位保留", () => {
   const count = (markup: string) => (markup.match(/<button/g) || []).length;
   const before = execFileSync("git", ["show", "HEAD:miniprogram/pages/book/book.wxml"], { encoding: "utf8" });
   assert.equal(count(bookWxml), count(before), "book.wxml 的按钮数不应增加");
-  assert.ok(bookWxml.includes('<button class="excerpt-action-more" bindtap="openMoreActions"'));
-  assert.ok(!bookWxml.includes("article-media-button typewriter"), "旧的转图片按钮应并入同一入口");
-  assert.ok(bookWxml.includes('<view class="article-media-more" bindtap="openMoreActions"'), "没选段时也能开同一列");
+  assert.ok(bookWxml.includes('<view class="excerpt-action-more" bindtap="openMoreActions"'), "⋯ 复用浮条第二态，不占按钮数");
+  assert.ok(bookWxml.includes("article-media-button typewriter"), "没选段时的转图片按钮没被挪走");
   assert.ok(bookTs.includes("openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); }"));
 });
 
@@ -73,9 +72,10 @@ test("从浮条到任一功能只点两下，没有再套一层菜单或确认",
 
 test("展开层按语境出现，不和小忆、句子核对、面板、键盘打架", () => {
   const expr = wxIf('class="excerpt-more-sheet"');
-  const base = { moreActionsOpen: true, article: {}, view: "chapter", panel: "", xiaoyiOpen: false, sentenceReview: null, excerptText: "", excerptSavedId: "" };
+  const base = { moreActionsOpen: true, article: {}, view: "chapter", panel: "", xiaoyiOpen: false, sentenceReview: null, excerptText: "一段选中的文字", excerptSavedId: "" };
   assert.equal(visible(expr, base), true, "点 ⋯ 后应出现");
   assert.equal(visible(expr, { ...base, moreActionsOpen: false }), false, "没点 ⋯ 时不占屏幕");
+  assert.equal(visible(expr, { ...base, excerptText: "", excerptSavedId: "" }), false, "没选段时不出现");
   assert.equal(visible(expr, { ...base, xiaoyiOpen: true }), false);
   assert.equal(visible(expr, { ...base, sentenceReview: {} }), false);
   assert.equal(visible(expr, { ...base, panel: "share-excerpt" }), false);
