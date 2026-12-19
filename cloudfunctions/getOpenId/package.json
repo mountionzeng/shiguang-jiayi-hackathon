@@ -4,7 +4,11 @@
   "private": true,
   "main": "index.js",
   "dependencies": {
-    "wx-server-sdk": "latest"
+    "wx-server-sdk": "4.0.2",
+    "sax": "1.6.1"
+  },
+  "overrides": {
+    "sax": "1.6.1"
   },
   "engines": {
     "node": ">=16"
