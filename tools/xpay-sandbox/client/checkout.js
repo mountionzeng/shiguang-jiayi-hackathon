@@ -1,5 +1,6 @@
 const storage = "sgSandboxOnly";
 const messages = {
+  invalid:"沙箱请求格式不匹配", denied:"未取得授权的小程序登录信息", unavailable:"微信服务请求未完成，请重试",
   not_allowed:"未配置本测试账号", unconfigured:"云端沙箱凭据未配置",
   login_failed:"登录校验失败", token_failed:"微信令牌获取失败", query_failed:"微信查单失败",
   delivery_failed:"沙箱发货确认失败", invalid_receipt:"订单不匹配，已停止",
@@ -14,8 +15,8 @@ function diagnostic(e) {
   return [Number(e.errCode)||"未知",...new Set(codes.concat(reason,hints))].join(" ");
 }
 
-async function call(data) {
-  const response = await wx.cloud.callFunction({name:"xpaySandbox",data});
+async function call(payment) {
+  const response = await wx.cloud.callFunction({name:"xpaySandbox",data:{payment}});
   return response.result;
 }
 function valid(result) {

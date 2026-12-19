@@ -68,6 +68,24 @@ test("no delivery for production, underpayment, refund, wrong order, closed or p
     assert.equal(f.deliveries(),0);
   }
 });
+function entry(send,context=ctx) {
+  const src=require("node:fs").readFileSync(require.resolve("../cloudfunctions/xpaySandbox/index.js"),"utf8");
+  const handler={};
+  require("node:vm").runInNewContext(src,{exports:handler,process:{env:cfg},require(name){
+    if(name==="wx-server-sdk") return {init(){},getWXContext:()=>context};
+    assert.equal(name,"./sandbox");
+    return {run:(c,event,config)=>run(c,event,config,send)};
+  }});
+  return handler.main;
+}
+test("cloud metadata cannot override sandbox identity or request fields",async()=>{
+  const main=entry(()=>assert.fail("no network"));
+  const event={payment:{op:"probe"},userInfo:{openId:"other"},extraMetadata:true};
+  assert.equal((await main(event)).status,"configured");
+  assert.equal((await main({payment:{...start,env:0}})).status,"invalid");
+  assert.equal((await main(start)).status,"denied");
+  assert.equal((await entry(null,{...ctx,OPENID:"other"})({...event,userInfo:{openId:ctx.OPENID}})).status,"not_allowed");
+});
 test("isolated client calls only sandbox function and blocks a live signed payload", async()=>{
   const src=require("node:fs").readFileSync(require.resolve("../tools/xpay-sandbox/client/checkout.js"),"utf8");
   for(const mode of ["success","wrong-env","cancel","ios"]){
@@ -78,7 +96,7 @@ test("isolated client calls only sandbox function and blocks a live signed paylo
       getStorageSync(){},setStorageSync(){},login:async()=>({code:"mock-login"}),
       cloud:{callFunction:async({name,data})=>{
         assert.equal(name,"xpaySandbox");
-        const result=await run(ctx,data,cfg,f.send);
+        const result=await entry(f.send)({...data,userInfo:{},extraMetadata:true});
         if(mode==="wrong-env" && result.signData) result.signData=JSON.stringify({...JSON.parse(result.signData),env:0});
         return {result};
       }},
@@ -90,6 +108,8 @@ test("isolated client calls only sandbox function and blocks a live signed paylo
     require("node:vm").runInNewContext(src,{wx,Page:o=>page=o,setTimeout:fn=>fn()});
     page.setData=fields=>Object.assign(page.data,fields);
     page.onLoad();
+    await page.probe();
+    assert.match(page.data.message,/已通过账号/);
     await Promise.all([page.start(),page.start()]);
     assert.equal(launched,mode==="wrong-env"||mode==="ios"?0:1);
     assert.equal(f.deliveries(),mode==="success"?1:0);
