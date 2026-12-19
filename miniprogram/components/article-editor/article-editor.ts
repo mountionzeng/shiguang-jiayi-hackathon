@@ -5,7 +5,7 @@ import { articleChapter, changeArticleText, moveArticleModule, removeArticleModu
 Component({
   options: { multipleSlots: true },
   properties: { audioAtTop: {type:Boolean,value:false}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined } },
-  data: { mergeIds: [] as string[], mergeMenu: '', focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, caretMeasureText: '', caretMeasureStyle: '', textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', focused: '', scale: 1, note: '' },
+  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, caretMeasureText: '', caretMeasureStyle: '', textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', focused: '', scale: 1, note: '' },
   lifetimes: { detached() { this.data.editingBlock = ''; this.data.caretRequest++; } },
   observers: {
     sentenceReview(review: SentenceReview | null) {
@@ -34,7 +34,7 @@ Component({
         if (current?.id !== chapter.id) {
           this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
           // Do not emit back into the parent while its chapter update is running.
-          this.setData({mergeIds:[],mergeMenu:'',selected:'',focused:'',focusRequest:'',selectionCursor:-1});
+          this.setData({mergeIds:[],mergeMenu:'',multiSelect:false,selected:'',focused:'',focusRequest:'',selectionCursor:-1});
         }
         this.data.textHeights = {};
         this.data.current = articleChapter(chapter);
@@ -68,10 +68,14 @@ Component({
     },
     render(afterRender?: () => void) {
       const pages = this.pageModels();
-      if (pages) this.setData({ pages }, () => {
-        this.revealCaret();
-        afterRender?.();
-      });
+      if (pages) {
+        const marked = pages.map((page: any) => ({ ...page,
+          modules: page.modules.map((module: any) => ({ ...module, multiSelected: (this.data.mergeIds || []).includes(module.blockId) })) }));
+        this.setData({ pages: marked }, () => {
+          this.revealCaret();
+          afterRender?.();
+        });
+      }
     },
     syncGeometry() {
       const pages = this.pageModels();
@@ -95,7 +99,7 @@ Component({
       return true;
     },
     beginEditing(event: WechatMiniprogram.TextareaFocus) {
-      if (this.data.mergeIds?.length) {this.dismissKeyboard(); wx.hideKeyboard(); return;}
+      if (this.data.multiSelect) {this.dismissKeyboard(); wx.hideKeyboard(); return;}
       if (this.data.editingBlock !== event.currentTarget.dataset.block) this.data.caretCursor = null;
       const { block, id } = event.currentTarget.dataset;
       this.data.editingBlock = block;
@@ -144,11 +148,13 @@ Component({
     playAudio(event: WechatMiniprogram.TouchEvent) { const id=event.currentTarget.dataset.id;this.setData({selected:id});this.triggerEvent('selectmodule',{id});this.triggerEvent('playaudio',{id}); },
     select(event: WechatMiniprogram.TouchEvent) {
       const { id, block } = event.currentTarget.dataset;
-      if (this.data.mergeIds?.length) {
+      if (this.data.multiSelect) {
         if (block) {
-          const ids = this.data.mergeIds.includes(block) ? this.data.mergeIds.filter(value => value !== block)
-            : [this.data.mergeIds[0], block];
-          this.setData({mergeIds:ids,mergeMenu:ids.length === 2 ? id : ''});
+          const ids = this.data.mergeIds.includes(block)
+            ? this.data.mergeIds.filter(value => value !== block)
+            : [...this.data.mergeIds, block];
+          this.setData({ mergeIds: ids }, () => this.render());
+          this.triggerEvent('multiselect', { blockIds: ids, active: true });
           return;
         }
         this.clear();
@@ -158,21 +164,48 @@ Component({
       if (block === this.data.editingBlock) this.readCaret();
       this.triggerEvent('selectmodule', { id });
     },
-    clear(options?: {preserveMerge?: boolean}) { if (options?.preserveMerge && this.data.mergeIds?.length) {this.dismissKeyboard();return;} this.triggerEvent('selectmodule',{id:''}); this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++; this.setData({ mergeIds: [], mergeMenu: '', selected: '', focused: '', focusRequest: '', selectionCursor: -1 }); },
+    clear(options?: {preserveMerge?: boolean}) {
+      if (options?.preserveMerge && this.data.multiSelect) {this.dismissKeyboard();return;}
+      this.triggerEvent('selectmodule',{id:''});
+      this.triggerEvent('multiselect',{blockIds:[],active:false});
+      this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
+      this.setData({ mergeIds: [], mergeMenu: '', multiSelect: false, selected: '', focused: '', focusRequest: '', selectionCursor: -1 });
+    },
     beginMerge(event: WechatMiniprogram.TouchEvent) {
       const {block} = event.currentTarget.dataset;
       if (!block) {this.select(event);return;}
+      this.startMultiSelect(block);
+    },
+    /** Enter multi-select from the bar's second state; the already-selected block joins first. */
+    startMultiSelect(block?: string) {
       this.dismissKeyboard();
-      this.setData({mergeIds:[block],mergeMenu:'',selected:'',note:''});
-      this.triggerEvent('selectmodule',{id:''});
+      const ids = block ? [block] : [];
+      this.setData({ mergeIds: ids, mergeMenu: '', multiSelect: true, selected: '', note: '' }, () => this.render());
+      this.triggerEvent('multiselect', { blockIds: ids, active: true });
       wx.hideKeyboard();
     },
-    mergeText() {
+    /** Merge all selected blocks into one before the lower group acts; called by the page. */
+    mergeSelected() {
+      const ids = this.data.mergeIds;
+      const ordered = (this.pageModels()?.flatMap(page => page.modules) || [])
+        .filter(module => module.kind === 'text' && ids.includes(module.blockId))
+        .map(module => module.blockId as string);
+      const keep = ordered[0] || ids[0] || '';
       try {
-        const next = mergeArticleTextModules(this.data.current!, this.data.mergeIds);
-        this.clear(); this.data.current = next; this.data.textHeights = {};
-        this.render(); this.publish();
-      } catch (error) {this.setData({note:error instanceof Error ? error.message : '没有合并，请重试'});}
+        if (ids.length >= 2) {
+          this.data.current = mergeArticleTextModules(this.data.current!, ordered);
+          this.data.textHeights = {};
+          this.publish();
+        }
+        const leave = () => {
+          this.setData({ mergeIds: [], mergeMenu: '', multiSelect: false, selected: '', focused: '' }, () => this.render());
+          this.triggerEvent('multiselect', { blockIds: [], active: false });
+        };
+        leave();
+        return { ok: true, blockId: keep, merged: ids.length >= 2 };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : '没能把几块合在一起，请重试' };
+      }
     },
     change(event: WechatMiniprogram.Input) {
       try {

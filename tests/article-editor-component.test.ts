@@ -198,20 +198,24 @@ test('keyboard Done cancels even a pending Return focus before it can reopen the
 });
 
 
-test('two-block selection exposes merge, survives scrolling, publishes once and never requests focus',async()=>{
+test('multi-select accumulates any number of blocks and merges them into one on demand',async()=>{
  const {context,events}=await caretEditor();
- context.data.current=articleChapter({id:'chapter-merge-ui',title:'',memoryIds:[],content:[{text:'甲'},{text:'乙'}]});context.render();
- const [a,b]=context.data.pages[0].modules;
+ context.data.current=articleChapter({id:'chapter-merge-ui',title:'',memoryIds:[],content:[{text:'甲'},{text:'乙'},{text:'丙'}]});context.render();
+ const [a,b,c]=context.data.pages[0].modules;
  const previous=(globalThis as any).wx;(globalThis as any).wx={hideKeyboard(){}};
  try {
   context.beginMerge({currentTarget:{dataset:{id:a.id,block:a.blockId}}});
-  assert.deepEqual(context.data.mergeIds,[a.blockId]);assert.equal(context.data.mergeMenu,'');
+  assert.deepEqual(context.data.mergeIds,[a.blockId]);assert.equal(context.data.multiSelect,true);
   context.clear({preserveMerge:true});assert.deepEqual(context.data.mergeIds,[a.blockId]);
   context.select({currentTarget:{dataset:{id:b.id,block:b.blockId}}});
-  assert.equal(context.data.mergeMenu,b.id);assert.equal(context.data.focusRequest,'');
-  context.mergeText();
-  assert.deepEqual(context.data.current.content.map((b:any)=>b.text),['甲\n乙']);
-  assert.deepEqual(context.data.mergeIds,[]);assert.equal(context.data.mergeMenu,'');
+  context.select({currentTarget:{dataset:{id:c.id,block:c.blockId}}});
+  assert.deepEqual(context.data.mergeIds,[a.blockId,b.blockId,c.blockId],'普通点击可累加任意几块');
+  assert.equal(context.data.focusRequest,'');
+  assert.ok(events.filter(e=>e.name==='multiselect').length>=2,'每次加选都报给页面');
+  const result=context.mergeSelected();
+  assert.equal(result.ok,true);assert.equal(result.blockId,a.blockId);assert.equal(result.merged,true);
+  assert.deepEqual(context.data.current.content.map((x:any)=>x.text),['甲\n乙\n丙']);
+  assert.deepEqual(context.data.mergeIds,[]);assert.equal(context.data.multiSelect,false);
   assert.equal(context.data.focusRequest,'');assert.equal(context.data.editingBlock,'');
   assert.equal(events.filter(e=>e.name==='change').length,1);
  } finally {(globalThis as any).wx=previous;}

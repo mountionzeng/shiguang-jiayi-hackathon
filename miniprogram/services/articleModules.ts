@@ -100,23 +100,29 @@ export function replaceArticleBlockText(chapter: ArticleChapter, blockId: string
 }
 /** Combine text at its first reading position; retain media and server-resolved ancestry. */
 export function mergeArticleTextModules(input: ArticleChapter, blockIds: string[]): ArticleChapter {
-  if (blockIds.length !== 2 || new Set(blockIds).size !== 2) throw new Error('请选择两个文字模块');
+  const unique = [...new Set(blockIds)];
+  if (unique.length < 2) throw new Error('请至少选择两个文字模块');
   const modules = input.layout.pages.flatMap(page => [...page.modules].sort((a,b) => a.rect.y-b.rect.y || a.rect.x-b.rect.x));
-  const targets = modules.filter(m => m.kind === 'text' && 'blockId' in m.bind && blockIds.includes(m.bind.blockId));
+  const targets = modules.filter(m => m.kind === 'text' && 'blockId' in m.bind && unique.includes(m.bind.blockId));
   const blocks = targets.map(m => input.content.find(b => m.kind === 'text' && 'blockId' in m.bind && b.blockId === m.bind.blockId));
-  if (blocks.length !== 2 || blocks.some(b => typeof b?.text !== 'string')) throw new Error('所选文字已改变，请重新选择');
-  const [first, second] = blocks as ArticleBlock[];
-  const text = first.text! + '\n' + second.text!;
-  if (text.length > 20000) throw new Error('合并后超过两万字，请保留为两个模块');
-  const origins = [...new Set(blocks.flatMap(b => [b!.blockId, ...(b!.parentBlockId ? [b!.parentBlockId] : []), ...(b!.mergeSourceBlockIds || [])]))];
+  if (blocks.length !== unique.length || blocks.some(b => typeof b?.text !== 'string')) throw new Error('所选文字已改变，请重新选择');
+  // Layout order decides which block survives, so multi-select order never matters.
+  const ordered = blocks as ArticleBlock[];
+  const [first, ...rest] = ordered;
+  const text = ordered.map(b => b.text!).join('\n');
+  if (text.length > 20000) throw new Error('合并后超过两万字，请少选几块');
+  const origins = [...new Set(ordered.flatMap(b => [b.blockId, ...(b.parentBlockId ? [b.parentBlockId] : []), ...(b.mergeSourceBlockIds || [])]))];
   if (origins.length > 512) throw new Error('请保存并重新打开后再合并');
+  const sourceIds = [...new Set(ordered.flatMap(b => b.sourceIds || []))];
+  const dropIds = new Set(rest.map(b => b.blockId));
+  const dropModuleIds = new Set(targets.slice(1).map(m => m.id));
   const next = clone(input);
-  next.content = next.content.filter(b => b.blockId !== second.blockId).map(b => b.blockId === first.blockId && typeof b.text === 'string' ? {
+  next.content = next.content.filter(b => !dropIds.has(b.blockId)).map(b => b.blockId === first.blockId && typeof b.text === 'string' ? {
     ...b, text, mergeSourceBlockIds: origins,
-    ...(first.sourceIds || second.sourceIds ? {sourceIds:[...new Set([...(first.sourceIds || []), ...(second.sourceIds || [])])]} : {}),
+    ...(sourceIds.length ? {sourceIds} : {}),
   } : b);
-  for (const page of next.layout.pages) page.modules = page.modules.filter(m => m.id !== targets[1].id);
-  if (next.audioModules) next.audioModules = next.audioModules.map(m => m.afterBlockId === second.blockId ? {...m,afterBlockId:first.blockId} : m);
+  for (const page of next.layout.pages) page.modules = page.modules.filter(m => !dropModuleIds.has(m.id));
+  if (next.audioModules) next.audioModules = next.audioModules.map(m => dropIds.has(m.afterBlockId) ? {...m,afterBlockId:first.blockId} : m);
   next.layout.pages = next.layout.pages.filter(p => p.modules.length);
   fitArticleText(next, first.blockId);
   next.layout.pages.forEach((p,i) => {p.label=String(i+1);});

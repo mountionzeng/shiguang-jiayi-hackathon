@@ -20,7 +20,8 @@ function wxIf(marker: string): string {
 const visible = (expr: string, data: Record<string, unknown>) =>
   Boolean(vm.runInNewContext(expr, { ...data, article: data.article ?? {} }));
 
-const labels = ["全文转音乐", "全文转有声书", "＋ 加入记忆", "进入记忆", "＋ 添加图片", "转图片", "小忆帮我写"];
+const chapterGroup = ["全文转音乐", "全文转有声书", "＋ 加入记忆", "进入记忆", "小忆帮我写"];
+const selectedGroup = ["拆成新记忆", "＋ 添加图片", "转图片", "再选几块"];
 const runMoreBody = (() => {
   const start = bookTs.indexOf("runMoreAction(event:");
   assert.ok(start >= 0, "runMoreAction 应存在");
@@ -29,28 +30,32 @@ const runMoreBody = (() => {
   return bookTs.slice(start, end);
 })();
 
-test("选段时收起的功能一件不少，全在浮条第二态里", () => {
+test("展开层分成两组：上组对整章，下组对选中的这一块或几块", () => {
   const items = [...bookWxml.matchAll(/<view class="excerpt-more-item" bindtap="runMoreAction" data-index="(\d+)">([^<]+)<\/view>/g)]
     .map(match => ({ index: Number(match[1]), label: match[2] }));
-  assert.deepEqual(items.map(item => item.label), labels, "七件事都要在展开层里");
-  assert.deepEqual(items.map(item => item.index), [0, 1, 2, 3, 4, 5, 6], "每项都有独立序号");
-  assert.ok(bookWxml.includes('<view class="excerpt-more-head">还有这些可以用</view>'));
+  assert.deepEqual(items.map(item => item.label), [...chapterGroup, ...selectedGroup], "九件事按两组排好");
+  assert.deepEqual(items.map(item => item.index), [0, 1, 2, 3, 4, 5, 6, 7, 8], "每项都有独立序号");
+  assert.ok(bookWxml.includes('<view class="excerpt-more-head">对整章</view>'));
+  assert.ok(bookWxml.includes("对选中的这一块文字"));
+  assert.ok(bookWxml.includes("会先合成一块"), "多选时下组标题说明会先合成一块");
+  assert.ok(bookWxss.includes(".excerpt-more-head-group"), "两组视觉分开");
+  const lowerHead = bookWxml.indexOf('class="excerpt-more-head excerpt-more-head-group"');
+  assert.ok(lowerHead > bookWxml.indexOf('data-index="4"'), "下组标题在上组之后");
+  for (const index of [5, 6, 7]) {
+    assert.ok(bookWxml.indexOf(`data-index="${index}"`) > lowerHead, `第 ${index} 项应在下组`);
+  }
+  assert.ok(bookWxml.indexOf('data-index="5"') < bookWxml.indexOf('data-index="6"')
+    && bookWxml.indexOf('data-index="6"') < bookWxml.indexOf('data-index="7"'), "拆成新记忆、添加图片、转图片三项相邻");
 });
 
-test("菜单每项都直达原来的功能，没有把功能改成说明文字", () => {
-  const calls = [
-    "this.openMediaKind('music')",
-    "this.openMediaKind('narration')",
-    "void this.openArticleMemories()",
-    "void this.enterChapterMemory()",
-    "void this.addArticleImage(",
-    "this.openMediaKind('image')",
-    "void this.openXiaoyi()",
-  ];
-  for (let index = 0; index < calls.length; index++) {
-    assert.ok(runMoreBody.includes(`case ${index}:`), `缺少 case ${index}`);
-    assert.ok(runMoreBody.includes(calls[index]), `第 ${index} 项应调用 ${calls[index]}`);
-  }
+test("上组直达整章功能，下组三项先合成再直达，再选几块进入多选", () => {
+  for (let index = 0; index <= 8; index++) assert.ok(runMoreBody.includes(`case ${index}:`), `缺少 case ${index}`);
+  for (const call of [
+    "this.openMediaKind('music')", "this.openMediaKind('narration')",
+    "void this.openArticleMemories()", "void this.enterChapterMemory()", "void this.openXiaoyi()",
+    "this.openMemorySelection()", "void this.addArticleImage(", "this.openMediaKind('image')", "this.beginMultiSelect()",
+  ]) assert.ok(runMoreBody.includes(call), `应调用 ${call}`);
+  assert.ok(runMoreBody.includes("if (!this.prepareSelectedBlocks()) return;"), "下组三项执行前先合成");
   assert.ok(bookTs.includes("openMediaKind(kind:ArticleMediaKind)"), "媒体面板入口应可复用");
   assert.ok(bookTs.includes("detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText }"), "添加图片带上选中那一段");
 });
@@ -85,9 +90,10 @@ test("展开层按语境出现，不和小忆、句子核对、面板、键盘�
 test("拆成新记忆 → 放进别的书的一章 这个连续动作没被动过", () => {
   assert.ok(bookWxml.includes("{{excerptSavedId ? '放进别的书的一章'"));
   assert.ok(bookTs.includes("if (this.data.excerptSavedId) { this.placeExcerptInBook(); return; }"));
-  assert.ok(bookTs.includes('clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false }); }'));
+  assert.ok(bookTs.includes("if (!this.prepareSelectedBlocks()) return;"), "主按钮拆记忆也会先合成所选块");
+  assert.ok(bookTs.includes('multiSelect: false, multiSelectIds: []'), "取消选中会一并退出多选态");
   const bar = wxIf('class="excerpt-action-bar"');
   const saved = { excerptText: "", excerptSavedId: "memory-1", article: {}, view: "chapter", panel: "", xiaoyiOpen: false, sentenceReview: null, moreActionsOpen: true };
   assert.equal(visible(bar, saved), true, "存成功后浮条仍在，第二态还在");
-  assert.equal(visible(wxIf('class="excerpt-more-sheet"'), saved), true, "第二态期间那七件事照样能开");
+  assert.equal(visible(wxIf('class="excerpt-more-sheet"'), saved), true, "第二态期间那一列照样能开");
 });
