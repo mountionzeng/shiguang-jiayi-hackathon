@@ -290,7 +290,7 @@ module.exports = {status: status};
         <button class="xiaoyi-action xiaoyi-action-primary" bindtap="composeArticleMemories" disabled="{{articleMemoryLoading || xiaoyiLoading || !articleMemoryRows.length}}">用选中的记忆写一段</button>
       </view>
     </view>
-    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId)}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage">
+    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId)}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage" bindmultiselect="onMultiSelectChange">
 
     </article-editor>
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
@@ -301,14 +301,17 @@ module.exports = {status: status};
     <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
   </view>
   <view wx:if="{{moreActionsOpen && (excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen">
-    <view class="excerpt-more-head">还有这些可以用</view>
+    <view class="excerpt-more-head">对整章</view>
     <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">全文转音乐</view>
     <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">全文转有声书</view>
     <view class="excerpt-more-item" bindtap="runMoreAction" data-index="2">＋ 加入记忆</view>
     <view class="excerpt-more-item" bindtap="runMoreAction" data-index="3">进入记忆</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="4">＋ 添加图片</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="5">转图片</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="6">小忆帮我写</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="4">小忆帮我写</view>
+    <view class="excerpt-more-head excerpt-more-head-group">{{multiSelectIds.length > 1 ? '选中的 ' + multiSelectIds.length + ' 块，会先合成一块' : '对选中的这一块文字'}}</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="5">拆成新记忆</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="6">＋ 添加图片</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="7">转图片</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="8">再选几块</view>
   </view>
   <view wx:if="{{sentenceReview && article && !panel && view === 'chapter'}}" class="sentence-review-actions">
     <button bindtap="rejectSentenceEdit" aria-label="{{sentenceLabels.reject}}">×</button>

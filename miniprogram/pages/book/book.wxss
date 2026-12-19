@@ -247,6 +247,7 @@ page { height: 100%; overflow: hidden; }
 /* 选段时收起的那些功能都收在浮条上方这一层，点开才出现，一件都没删。 */
 .excerpt-more-sheet { position:absolute;left:24rpx;right:24rpx;bottom:calc(336rpx + env(safe-area-inset-bottom));z-index:23;box-sizing:border-box;padding:8rpx 20rpx;border:1rpx solid var(--line);border-radius:16rpx;background:var(--paper-card);box-shadow:0 12rpx 32rpx rgba(42,46,43,.14); }
 .excerpt-more-head { padding:14rpx 12rpx 8rpx;font-size:24rpx;color:var(--ink-soft); }
+.excerpt-more-head-group { margin-top:8rpx;padding-top:18rpx;border-top:1rpx solid var(--line);color:var(--jade); }
 .excerpt-more-item { min-height:76rpx;padding:14rpx 12rpx;font-size:28rpx;line-height:1.6;color:var(--jade); }
 .excerpt-more-item + .excerpt-more-item { border-top:1rpx solid var(--line); }
 

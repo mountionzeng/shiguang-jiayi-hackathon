@@ -140,7 +140,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
-    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false,
+    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[],
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -2067,7 +2067,10 @@ Page({
       fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
     });
   },
-  clearExcerptSelection() { this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false }); },
+  clearExcerptSelection() {
+    this.selectComponent?.('#article-editor')?.clear();
+    this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] });
+  },
   /** 拆出的新记忆直接去「把记忆写进故事」面板：可选书、选章或新开一章，确认后才写入。 */
   placeExcerptInBook() {
     const id = this.data.excerptSavedId;
@@ -2078,11 +2081,34 @@ Page({
   },
   onExcerptAction() {
     if (this.data.excerptSavedId) { this.placeExcerptInBook(); return; }
+    if (!this.prepareSelectedBlocks()) return;
     this.openMemorySelection();
   },
-  /** 浮条第二态：收起的那几件事都还在这儿，只是不同屏摆开。 */
+  /** 浮条第二态：上组对整章，下组对选中的这一块或几块。 */
   openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); },
   keepMoreActionsOpen() {},
+  /** 编辑器报告多选态，页面只记状态，不清掉浮条与选段文字。 */
+  onMultiSelectChange(event: { detail: { blockIds?: string[]; active?: boolean } }) {
+    const ids = (event.detail.blockIds || []).filter(Boolean);
+    this.setData({ multiSelect: !!event.detail.active, multiSelectIds: ids });
+  },
+  /** 下组三项执行前，把多选的几块自动合成一个文字模块，不用再点「合并」。 */
+  prepareSelectedBlocks(): boolean {
+    const ids = this.data.multiSelectIds;
+    if (ids.length < 2) return true;
+    const editor = this.selectComponent?.('#article-editor') as { mergeSelected?: () => { ok: boolean; blockId?: string; error?: string } } | undefined;
+    const result = editor?.mergeSelected?.();
+    if (!result?.ok) { wx.showToast({ title: result?.error || '没能把几块合在一起，请重试', icon: 'none', duration: 2500 }); return false; }
+    const chapter = this.articlePending || this.data.article;
+    const text = chapter?.content.find(block => block.blockId === result.blockId)?.text || '';
+    this.setData({ mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
+    return true;
+  },
+  beginMultiSelect() {
+    this.setData({ moreActionsOpen: false });
+    const editor = this.selectComponent?.('#article-editor') as { startMultiSelect?: (block?: string) => void } | undefined;
+    editor?.startMultiSelect?.(this.data.mediaSelectedBlock);
+  },
   runMoreAction(event: { currentTarget: { dataset: { index?: string | number } } }) {
     const index = Number(event.currentTarget.dataset.index);
     this.setData({ moreActionsOpen: false });
@@ -2091,9 +2117,16 @@ Page({
       case 1: this.openMediaKind('narration'); break;
       case 2: void this.openArticleMemories(); break;
       case 3: void this.enterChapterMemory(); break;
-      case 4: void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } }); break;
-      case 5: this.openMediaKind('image'); break;
-      case 6: void this.openXiaoyi(); break;
+      case 4: void this.openXiaoyi(); break;
+      case 5:
+      case 6:
+      case 7:
+        if (!this.prepareSelectedBlocks()) return;
+        if (index === 5) this.openMemorySelection();
+        else if (index === 6) void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } });
+        else this.openMediaKind('image');
+        break;
+      case 8: this.beginMultiSelect(); break;
       default: break;
     }
   },
@@ -2289,12 +2322,13 @@ Page({
     this.openMediaKind(event.currentTarget.dataset.kind as ArticleMediaKind);
   },
   openMediaKind(kind:ArticleMediaKind) {
-    if(!['image','music','narration'].includes(kind)||this.data.mediaBusy)return;
+    if(this.data.mediaBusy){ wx.showToast({title:'上一次生成还没完成，请稍等一下',icon:'none',duration:2500}); return; }
+    if(!['image','music','narration'].includes(kind))return;
     const chapter=this.articlePending || this.data.article;
     const text=kind==='image' ? chapter?.content.find(block=>block.blockId===this.data.mediaSelectedBlock)?.text
       : chapter?.content.filter(block=>typeof block.text==='string').map(block=>block.text).join('\n\n');
-    if(!text?.trim()) { wx.showToast({title:kind==='image'?'请先选中一段文字':'当前文章还没有正文',icon:'none'}); return; }
-    this.selectComponent('#article-editor')?.dismissKeyboard();
+    if(!text?.trim()) { wx.showToast({title:kind==='image'?'请先选中一段文字，再转图片':'当前文章还没有正文',icon:'none',duration:2500}); return; }
+    this.selectComponent?.('#article-editor')?.dismissKeyboard();
     if(this.data.keyboardHeight)wx.hideKeyboard();
     const scope=[this.articleKey(),kind,kind==='image'?this.data.mediaSelectedBlock:'chapter'].join(':');
     if(scope!==this.mediaPanelScope)this.setData({mediaArtDirection:'',mediaReferences:[]});
@@ -2403,7 +2437,7 @@ Page({
       ? String(blocks.find(block => block.blockId === textBlock)?.text ?? "").trim()
       : "";
     this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
-      excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: "", moreActionsOpen: false});
+      excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: []});
     // 换一段就换一层对话：key 带块 id，openXiaoyi 会按新 key 清旧聊天与草稿。
     if (!module) {
       this.articleChatModuleId = '';
