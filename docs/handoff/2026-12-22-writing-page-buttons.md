@@ -2,6 +2,8 @@
 
 基线：main `b7d0d79`（0.1.1217j）。分支：`fix/writing-page-buttons-1222`，独立 worktree `.worktrees/writing-page-buttons`。方案来源：`docs/handoff/2026-12-22-interaction-audit.md`（在 `interaction-audit-cleanup` worktree，待确认稿）。
 
+本轮提交：`3fc9cea`（15 个文件，362 插入 / 201 删除；工作树干净）。未合入 main，未上传，未部署。
+
 ## 一、本轮改了什么
 
 ### 顶栏（chapter 视图）
