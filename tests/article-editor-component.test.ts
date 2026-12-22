@@ -228,8 +228,12 @@ test('deselecting, background tap and chapter switch cancel merge without modify
  try {
   context.beginMerge({currentTarget:{dataset:{id:a.id,block:a.blockId}}});
   context.select({currentTarget:{dataset:{id:b.id,block:b.blockId}}});
+  assert.deepEqual(context.data.mergeIds,[a.blockId,b.blockId]);
   context.select({currentTarget:{dataset:{id:b.id,block:b.blockId}}});
-  assert.equal(context.data.mergeMenu,'');assert.deepEqual(context.data.mergeIds,[a.blockId]);
+  assert.equal(context.data.mergeMenu,'');
+  assert.deepEqual(context.data.mergeIds,[],'从两块减到一块自动退出多选');
+  assert.equal(context.data.multiSelect,false);
+  assert.equal(context.data.selected,a.id,'回到留下的那一块单选态');
   context.clear();assert.deepEqual(context.data.mergeIds,[]);
   context.beginMerge({currentTarget:{dataset:{id:a.id,block:a.blockId}}});
   events.length=0;

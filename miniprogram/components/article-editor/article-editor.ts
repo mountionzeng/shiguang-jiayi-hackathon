@@ -150,9 +150,12 @@ Component({
       const { id, block } = event.currentTarget.dataset;
       if (this.data.multiSelect) {
         if (block) {
+          const before = this.data.mergeIds.length;
           const ids = this.data.mergeIds.includes(block)
             ? this.data.mergeIds.filter(value => value !== block)
             : [...this.data.mergeIds, block];
+          if (!ids.length) { this.clear(); return; }
+          if (ids.length === 1 && before > 1) { this.finishMultiSelect(ids[0]); return; }
           this.setData({ mergeIds: ids }, () => this.render());
           this.triggerEvent('multiselect', { blockIds: ids, active: true });
           return;
@@ -174,15 +177,30 @@ Component({
     beginMerge(event: WechatMiniprogram.TouchEvent) {
       const {block} = event.currentTarget.dataset;
       if (!block) {this.select(event);return;}
-      this.startMultiSelect(block);
+      const selected = this.data.selected
+        ? (this.pageModels()?.flatMap(page => page.modules) || []).find(module => module.id === this.data.selected)
+        : undefined;
+      const also = selected?.kind === 'text' && selected.blockId ? selected.blockId as string : '';
+      this.startMultiSelect(block, also === block ? '' : also);
     },
-    /** Enter multi-select from the bar's second state; the already-selected block joins first. */
-    startMultiSelect(block?: string) {
+    /** Enter multi-select from the top bar; the current single block joins first so 单选→多选 is one tap. */
+    startMultiSelect(block?: string, alsoBlock?: string) {
       this.dismissKeyboard();
-      const ids = block ? [block] : [];
+      const ids = [alsoBlock, block].filter((value, index, all): value is string => !!value && all.indexOf(value) === index);
       this.setData({ mergeIds: ids, mergeMenu: '', multiSelect: true, selected: '', note: '' }, () => this.render());
       this.triggerEvent('multiselect', { blockIds: ids, active: true });
       wx.hideKeyboard();
+    },
+    /** Leave multi-select and return to single-select on the first picked block; no block means nothing stays selected. */
+    finishMultiSelect(block?: string) {
+      const target = block || this.data.mergeIds[0] || '';
+      const module = target
+        ? (this.pageModels()?.flatMap(page => page.modules) || []).find(item => item.blockId === target)
+        : undefined;
+      this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
+      this.setData({ mergeIds: [], mergeMenu: '', multiSelect: false, selected: module?.id || '', focused: '' }, () => this.render());
+      this.triggerEvent('multiselect', { blockIds: [], active: false });
+      this.triggerEvent('selectmodule', { id: module?.id || '' });
     },
     /** Merge all selected blocks into one before the lower group acts; called by the page. */
     mergeSelected() {

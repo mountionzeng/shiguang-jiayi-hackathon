@@ -697,7 +697,7 @@ test('更多、发送与图片菜单互斥，选择工具后不留遮罩', async
   const page = await bookPage();
   (globalThis as any).wx = { hideKeyboard() {}, showActionSheet() {} };
   page.data.photoMenu = 'main';
-  page.showMore(); assert.equal(page.data.moreOpen, false); assert.equal(page.data.photoMenu, '');
+  page.showMore(); assert.equal(page.data.moreOpen, true); assert.equal(page.data.photoMenu, '');
   page.toggleSend(); assert.equal(page.data.sendOpen, true); assert.equal(page.data.moreOpen, false);
   page.canLeaveEditor = () => true; page.openImages = () => {};
   page.data.photoMenu = 'main';
@@ -716,34 +716,40 @@ test('合并后的公开故事卡入口先保存再跳转，保存失败不跳�
 });
 
 
-test('文章历史使用原生菜单，避免浮层与正文输入框争抢点击', async () => {
+test('文章历史在自定义 ⋯ 菜单里保留，选历史才打开历史面板', async () => {
   const page = await bookPage();
   page.data.article = { id: 'chapter-one' }; page.data.view = 'chapter'; page.data.writingMode = 'creative';
-  let sheet: any, historyLoads = 0;
-  (globalThis as any).wx = { hideKeyboard() {}, showActionSheet(options: any) { sheet = options; } };
+  let historyLoads = 0;
+  (globalThis as any).wx = { hideKeyboard() {} };
   page.loadHistory = async () => { historyLoads++; };
   page.showMore();
-  assert.deepEqual(sheet.itemList, ['AI 帮我写', '新建章节', '历史版本']);
-  assert.equal(page.data.moreOpen, false);
-  sheet.success({ tapIndex: sheet.itemList.indexOf('历史版本') });
-  await Promise.resolve();
+  const labels = (page.data.moreActions as Array<{label:string}>).map(item => item.label);
+  assert.ok(labels.includes('AI 帮我写') && labels.includes('历史版本'), '整章菜单保留 AI 与历史');
+  assert.equal(page.data.moreOpen, true);
+  page.runMoreMenu({ currentTarget: { dataset: { action: 'history' } } });
+  await Promise.resolve(); await Promise.resolve();
   assert.equal(page.data.panel, 'history');
   assert.equal(historyLoads, 1);
+  assert.equal(page.data.moreOpen, false, '选完就收起');
   page.closePanel();
-  page.showMore(); sheet.fail({ errMsg: 'cancel' });
-  assert.equal(page.data.panel, '');assert.equal(historyLoads, 1);
-  page.unloaded = true; sheet.success({ tapIndex: sheet.itemList.indexOf('历史版本') });
+  page.showMore(); page.closeMore();
+  assert.equal(page.data.panel, ''); assert.equal(historyLoads, 1);
+  page.unloaded = true;
+  page.runMoreMenu({ currentTarget: { dataset: { action: 'history' } } });
   assert.equal(historyLoads, 1);
 });
 
 test('旧文章和新文章菜单都保留AI与历史，旧编辑先保存再打开历史', async () => {
-  const page = await bookPage();let sheet:any,loads=0,saved=0;
-  (globalThis as any).wx={hideKeyboard(){},showActionSheet(options:any){sheet=options;}};
+  const page = await bookPage();let loads=0,saved=0;
+  (globalThis as any).wx={hideKeyboard(){}};
   page.data.article=null;page.data.view='chapter';page.data.editing=true;page.data.writingMode='creative';
   page.finishEditing=async()=>{saved++;page.data.editing=false;return true;};
   page.loadHistory=async()=>{loads++;};
-  page.showMore();assert.deepEqual(sheet.itemList,['AI 帮我写','添加图片','历史版本']);
-  sheet.success({tapIndex:2});await Promise.resolve();await Promise.resolve();
+  page.showMore();
+  const labels=(page.data.moreActions as Array<{label:string}>).map(item=>item.label);
+  assert.deepEqual(labels,['AI 帮我写','添加图片','历史版本']);
+  page.runMoreMenu({currentTarget:{dataset:{action:'history'}}});
+  await Promise.resolve();await Promise.resolve();
   assert.equal(saved,1);assert.equal(loads,1);assert.equal(page.data.panel,'history');
 });
 

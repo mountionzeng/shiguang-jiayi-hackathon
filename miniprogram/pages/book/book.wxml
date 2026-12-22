@@ -162,8 +162,9 @@ module.exports = {status: status};
     <button wx:else class="book-nav-title" bindtap="showBookStatus">{{header.status(loadError, article && view === 'chapter' ? articleStatus : '', saveNotice, saving, editing && !article) || editTitle || '人生之书'}}</button>
     <block wx:if="{{!openingChapter && !panel && !bookFilmOpen}}">
       <button wx:if="{{!article && storyImageSelected}}" catchtouchstart="placeSelectedStoryImage" disabled="{{!editorReady || saving || refreshingStoryImage}}">插入</button>
-      <button wx:if="{{draft && (!protectedCopy || article) && !storyImageSelected}}" bindtap="sendCurrentArticle" disabled="{{pickingPhoto || articleSending || saving}}">发送</button>
-      <button bindtap="showMore" aria-label="更多操作">操作</button>
+      <button wx:if="{{article && view === 'chapter'}}" bindtap="toggleMultiSelect" aria-label="{{multiSelect ? '完成多选' : '多选文字块'}}">{{multiSelect ? '完成(' + multiSelectIds.length + ')' : '多选'}}</button>
+      <button wx:if="{{draft && (!protectedCopy || article) && !storyImageSelected && !multiSelect}}" bindtap="sendCurrentArticle" disabled="{{pickingPhoto || articleSending || saving}}">发送</button>
+      <button wx:if="{{!multiSelect}}" bindtap="showMore" aria-label="更多操作">⋯</button>
     </block>
   </view>
   <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice, canGenerate: bookFilmCanGenerate, updateJob: filmUpdateJob, updateStage: filmUpdateStage, updateRunning: filmUpdateRunning}}" />
@@ -203,6 +204,10 @@ module.exports = {status: status};
     <button wx:if="{{storyId && savedRevisionId && !editing}}" class="send-option" data-action="invite" bindtap="selectTool">亲友阅读与权限<text>›</text></button>
     <button wx:if="{{view === 'chapter'}}" class="send-option" catchtouchstart="openShareSelection">发送选中的文字<text>›</text></button>
     <button wx:if="{{view === 'chapter'}}" class="send-option" catchtouchstart="openMemorySelection">拆成新记忆<text>›</text></button>
+  </view>
+  <view wx:if="{{moreOpen}}" class="send-dismiss" bindtap="closeMore" aria-label="收起操作菜单"></view>
+  <view wx:if="{{moreOpen}}" class="more-menu">
+    <button wx:for="{{moreActions}}" wx:key="action" class="more-option {{item.danger ? 'more-danger' : ''}}" data-action="{{item.action}}" bindtap="runMoreMenu">{{item.label}}</button>
   </view>
   <view class="panel-actions" wx:if="{{canUndo && !panel && !editing}}">
     <button class="tool-button" bindtap="undoOrganize" disabled="{{saving || generating}}"><view class="action-icon icon-undo" aria-hidden="true"></view>撤回这次整理</button>
@@ -262,18 +267,10 @@ module.exports = {status: status};
   </scroll-view>
   <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y scroll-top="{{articleScrollTop}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart" bindtouchmove="onArticleTouchMove">
     <input adjust-position="{{false}}" bindfocus="onArticleTitleFocus" bindkeyboardheightchange="onKeyboardHeight" class="article-title serif" value="{{article.title}}" bindinput="onArticleTitle" bindblur="onArticleTitleBlur" bindconfirm="onArticleTitleBlur" maxlength="40" placeholder="给这一章起个名字" />
-    <view wx:if="{{!excerptText && !excerptSavedId && !articleMemoryOpen}}" class="article-audio-tools">
-      <button bindtap="openArticleMediaPanel" data-kind="music" disabled="{{mediaBusy}}">全文转音乐</button>
-      <button bindtap="openArticleMediaPanel" data-kind="narration" disabled="{{mediaBusy}}">全文转有声书</button>
-    </view>
     <view wx:if="{{article.audioModules.length}}" class="article-audio-players">
       <button wx:for="{{article.audioModules}}" wx:key="id" data-id="{{item.id}}" bindtap="playArticleAudio" disabled="{{mediaAudioState === 'loading'}}">{{mediaAudioId === item.id && mediaAudioState === 'playing' ? 'Ⅱ' : '▶'}} {{item.kind === 'music' ? '音乐' : '有声书'}} · {{mediaAudioId !== item.id || mediaAudioState === 'idle' ? '播放' : mediaAudioState === 'loading' ? '正在加载…' : mediaAudioState === 'playing' ? '暂停' : '继续播放'}}</button>
     </view>
     <view wx:if="{{chapterAiLabelText}}" class="chapter-ai-label">{{chapterAiLabelText}}</view>
-    <view wx:if="{{!protectedCopy && !excerptText && !excerptSavedId && !articleMemoryOpen}}" class="article-memory-actions">
-      <button class="article-memory-entry" bindtap="openArticleMemories" disabled="{{xiaoyiLoading || articleMemoryLoading}}">＋ 加入记忆</button>
-      <button class="article-memory-entry" bindtap="enterChapterMemory" disabled="{{xiaoyiLoading || articleMemoryLoading || saving}}">进入记忆</button>
-    </view>
     <view wx:if="{{articleMemoryOpen}}" class="article-memory-picker">
       <view class="field-label">想把哪些记忆写进来？</view>
       <view class="panel-note">结合当前文章生成一段草稿，你可以边改边聊。</view>
@@ -290,44 +287,36 @@ module.exports = {status: status};
         <button class="xiaoyi-action xiaoyi-action-primary" bindtap="composeArticleMemories" disabled="{{articleMemoryLoading || xiaoyiLoading || !articleMemoryRows.length}}">用选中的记忆写一段</button>
       </view>
     </view>
-    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId)}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage" bindmultiselect="onMultiSelectChange">
+    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId) || multiSelect}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage" bindmultiselect="onMultiSelectChange">
 
     </article-editor>
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
-  <view wx:if="{{(excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-action-bar">
-    <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (memorizingExcerpt ? '正在拆…' : '拆成新记忆')}}</button>
-    <view class="excerpt-action-more" bindtap="openMoreActions" role="button" aria-label="其它操作">⋯</view>
-    <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
+  <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !bookFilmOpen}}" class="article-companion-dock {{multiSelect || excerptText || excerptSavedId ? 'companion-dock-active' : ''}}">
+    <button wx:if="{{!multiSelect}}" class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
+      <image src="/assets/illustrations/xiaoyi-avatar.png" mode="aspectFit" aria-hidden="true" />
+      <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
+    </button>
+    <view class="article-dock-tools">
+      <block wx:if="{{multiSelect || excerptText || excerptSavedId}}">
+        <block wx:if="{{!multiSelect || multiSelectIds.length}}">
+          <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (memorizingExcerpt ? '正在拆…' : (multiSelect && multiSelectIds.length > 1 ? '拆成新记忆（' + multiSelectIds.length + ' 块）' : '拆成新记忆'))}}</button>
+          <view class="excerpt-action-more" bindtap="openMoreActions" role="button" aria-label="其它操作">⋯</view>
+        </block>
+        <text wx:elif="{{multiSelect}}" class="article-dock-hint">点选正文里的文字块</text>
+        <button class="excerpt-action-close" bindtap="clearExcerptSelection" aria-label="取消选中">×</button>
+      </block>
+      <text wx:if="{{mediaStatus}}" class="article-media-status">{{mediaStatus}}</text>
+    </view>
   </view>
-  <view wx:if="{{moreActionsOpen && (excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen">
-    <view class="excerpt-more-head">对整章</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">全文转音乐</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">全文转有声书</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="2">＋ 加入记忆</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="3">进入记忆</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="4">小忆帮我写</view>
-    <view class="excerpt-more-head excerpt-more-head-group">{{multiSelectIds.length > 1 ? '选中的 ' + multiSelectIds.length + ' 块，会先合成一块' : '对选中的这一块文字'}}</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="5">拆成新记忆</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="6">＋ 添加图片</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="7">转图片</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="8">再选几块</view>
+  <view wx:if="{{moreActionsOpen && (multiSelect || excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen">
+    <view class="excerpt-more-head">{{multiSelect && multiSelectIds.length > 1 ? '选中的 ' + multiSelectIds.length + ' 块，会先合成一块' : '对选中的这一块文字'}}</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">转图片</view>
+    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">＋ 添加图片</view>
   </view>
   <view wx:if="{{sentenceReview && article && !panel && view === 'chapter'}}" class="sentence-review-actions">
     <button bindtap="rejectSentenceEdit" aria-label="{{sentenceLabels.reject}}">×</button>
     <button bindtap="acceptSentenceEdit" aria-label="{{sentenceLabels.accept}}">✓</button>
-  </view>
-  <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !excerptText && !excerptSavedId}}" class="article-companion-dock">
-      <button class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
-        <image src="/assets/illustrations/xiaoyi-avatar.png" mode="aspectFit" aria-hidden="true" />
-        <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
-      </button>
-      <view class="article-media-actions">
-        <view class="article-media-buttons {{companionToolsOpen ? 'companion-tools-visible' : ''}}" aria-hidden="{{!companionToolsOpen}}">
-          <button class="article-media-button typewriter" bindtap="openArticleMediaPanel" data-kind="image" disabled="{{mediaBusy}}">转图片</button>
-        </view>
-        <text wx:if="{{mediaStatus}}" class="article-media-status">{{mediaStatus}}</text>
-      </view>
   </view>
   <view wx:if="{{mediaPanelKind && article && view === 'chapter' && !panel && !xiaoyiOpen}}" class="article-media-mask {{keyboardHeight ? 'article-media-keyboard' : ''}}" style="{{keyboardHeight ? 'bottom:' + keyboardHeight + 'px;' : ''}}" bindtap="closeArticleMediaPanel">
     <view class="article-media-panel" catchtap="keepArticleMediaPanelOpen">

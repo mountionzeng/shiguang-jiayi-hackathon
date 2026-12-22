@@ -103,10 +103,10 @@ test("选段后「拆成新记忆」可见且有反馈：点选文字模块即�
   assert.ok(toasts.some(title => title.includes("正在保存")));
 
   const wxml = readFileSync("miniprogram/pages/book/book.wxml", "utf8");
-  assert.match(wxml, /excerpt-action-bar/);
+  assert.match(wxml, /article-companion-dock/);
   assert.match(wxml, /catchtouchstart="onExcerptAction"/);
   const wxss = readFileSync("miniprogram/pages/book/book.wxss", "utf8");
-  assert.match(wxss, /\.excerpt-action-bar/);
+  assert.match(wxss, /\.article-dock-tools/);
 });
 
 test("从某一章发起访谈会带上原书与原章，成文去向由用户选择", () => {

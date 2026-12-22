@@ -89,14 +89,18 @@ test("拆成新记忆后浮条变成「放进别的书的一章」，直达可�
   assert.equal(opened, 1);
 });
 
-test("正文页「操作」里也能新建章节，只有一章的书不必先找到目录", () => {
-  const { page, actionSheets } = setup();
+test("正文页 ⋯ 里也能新建章节，只有一章的书不必先找到目录", () => {
+  const { page } = setup();
   const actions: string[] = [];
   page.selectTool = (event: any) => { actions.push(event.currentTarget.dataset.action); };
   page.data.article = { title: "章", content: [] };
   page.data.view = "chapter";
   page.showMore();
-  assert.ok(actionSheets[0].includes("新建章节"));
+  assert.equal(page.data.moreOpen, true, "打开自定义菜单而不是系统选项单");
+  const labels = (page.data.moreActions as Array<{ label: string }>).map(item => item.label);
+  assert.ok(labels.includes("新建章节"));
+  page.runMoreMenu({ currentTarget: { dataset: { action: "new-chapter" } } });
+  assert.equal(page.data.moreOpen, false, "选完就收起");
   assert.equal(actions[0], "new-chapter");
 });
 

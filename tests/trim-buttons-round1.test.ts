@@ -51,33 +51,21 @@ test("三张 PNG 缩到真机 3x 所需分辨率，体积仍在上限内", () =>
   assert.ok(pngTotal - webpTotal < 6 * 1024, "换回 PNG 后只多几 KB，主包仍有余量");
 });
 
-test("选段时只留一条浮条，其余常驻入口按语境收起", () => {
-  const selectionActive = { excerptText: "一段选中的文字", excerptSavedId: "" };
-  const idle = { excerptText: "", excerptSavedId: "" };
+test("选段后还是同一条浮条：小忆常驻，标题下两排按钮已撤掉", () => {
+  const idle = { excerptText: "", excerptSavedId: "", multiSelect: false, multiSelectIds: [] as string[] };
+  const selectionActive = { ...idle, excerptText: "一段选中的文字" };
   const base = {
-    article: { audioModules: [] }, view: "chapter", panel: "", openingChapter: false,
+    article: { audioModules: [] }, view: "chapter", panel: "", openingChapter: false, bookFilmOpen: false,
     xiaoyiOpen: false, sentenceReview: null, protectedCopy: false, articleMemoryOpen: false,
-    mediaPanelKind: "", ...selectionActive,
+    mediaPanelKind: "",
   };
-  const markers = [
-    ['class="article-audio-tools"', true],
-    ['class="article-memory-actions"', true],
-    ['class="article-companion-dock"', true],
-    ['class="excerpt-action-bar"', false],
-  ] as const;
-  for (const [marker, hiddenOnSelection] of markers) {
-    const expr = wxIf(bookWxml, marker);
-    const onSelection = conditionOf(marker, expr, { ...base, ...selectionActive });
-    const onIdle = conditionOf(marker, expr, { ...base, ...idle });
-    if (hiddenOnSelection) {
-      assert.equal(onSelection, false, `${marker} 选段时应收起`);
-      assert.equal(onIdle, true, `${marker} 没选文字时应照常出现`);
-    } else {
-      assert.equal(onSelection, true, "选段时应只有浮条出现");
-      assert.equal(onIdle, false, "没选文字时不应出现浮条");
-    }
-  }
-  assert.ok(bookWxml.includes('compact="{{!!(excerptText || excerptSavedId)}}"'), "应把选段态传给编辑器");
+  const dock = wxIf(bookWxml, 'class="article-companion-dock');
+  assert.equal(conditionOf("dock", dock, { ...base, ...selectionActive }), true, "选段时浮条在");
+  assert.equal(conditionOf("dock", dock, { ...base, ...idle }), true, "没选段时同一条浮条也在（只有小忆）");
+  assert.ok(!bookWxml.includes('class="article-audio-tools"'), "标题下转音乐/有声书已移入顶栏 ⋯");
+  assert.ok(!bookWxml.includes('class="article-memory-actions"'), "加入记忆/进入记忆已移入顶栏 ⋯");
+  assert.ok(bookWxml.includes('class="article-dock-tools"'), "浮条右侧工具区同时承载小忆与选中操作");
+  assert.ok(bookWxml.includes('compact="{{!!(excerptText || excerptSavedId) || multiSelect}}"'), "应把选段态与多选态都传给编辑器，多选时底部「＋ 添加图片」也收起");
   assert.ok(editorWxml.includes('<button wx:if="{{!compact}}" class="article-add"'), "＋添加图片按选段态收起");
   assert.ok(editorTs.includes("compact: {type:Boolean,value:false}"), "编辑器应声明 compact 属性");
 });
@@ -92,6 +80,6 @@ test("没有为这轮精简新增任何按钮", () => {
     let before: string;
     try { before = execFileSync("git", ["show", `HEAD:${path}`], { encoding: "utf8" }); }
     catch { continue; }
-    assert.equal(count(read(path)), count(before), `${path} 的按钮数不应增加`);
+    assert.ok(count(read(path)) <= count(before), `${path} 的按钮数不应增加`);
   }
 });

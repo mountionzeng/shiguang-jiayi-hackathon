@@ -140,7 +140,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
-    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[],
+    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[], moreActions: [] as Array<{label:string;action:string;danger?:boolean}>,
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -1859,29 +1859,44 @@ Page({
     wx.hideKeyboard();
     this.closePhotoMenu();
     this.setData({ moreOpen: false, moreSection: "", sendOpen: false });
-    const actions: Array<{label:string;action:string}> = [];
+    const chapter = this.data.view === "chapter" && !!this.data.article;
+    const actions: Array<{label:string;action:string;danger?:boolean}> = [];
+    if (chapter) {
+      actions.push({label:"全文转音乐",action:"music"});
+      actions.push({label:"全文转有声书",action:"narration"});
+      if (!this.data.protectedCopy) {
+        actions.push({label:"加入记忆",action:"memories"});
+        actions.push({label:"进入记忆",action:"enter-memory"});
+      }
+      actions.push({label:"小忆帮我写",action:"xiaoyi"});
+    }
     if (!this.data.protectedCopy) {
       if (this.data.writingMode === "creative") actions.push({label:"AI 帮我写",action:"generate"});
-      if (this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
       if (this.data.view === "contents" || this.data.article) actions.push({label:"新建章节",action:"new-chapter"});
       else if (!this.data.article) actions.push({label:"添加图片",action:"photo-menu"});
     }
     if (this.data.draft) actions.push({label:"历史版本",action:"history"});
+    if (!this.data.protectedCopy && this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
     if (this.data.view === "contents" && this.data.isReceivedBook)
       actions.push({label:"收到的素材",action:"received-materials"});
     if (this.story && this.data.storyId)
-      actions.push({label:"删除本书",action:"delete-story"});
+      actions.push({label:"删除本书",action:"delete-story",danger:true});
     if (!actions.length) { wx.showToast({title:"先写下你的故事",icon:"none"});return; }
-    wx.showActionSheet({
-      itemList: actions.map(item=>item.label),
-      success: result => {
-        const choice=actions[result.tapIndex];
-        if (!this.unloaded && choice) void this.selectTool({currentTarget:{dataset:{action:choice.action}}});
-      },
-      fail: () => {},
-    });
+    this.setData({ moreOpen: true, moreActions: actions });
   },
   closeMore() { this.setData({ moreOpen: false, moreSection: "" }); },
+  /** 顶栏 ⋯ 的自定义菜单：整章级动作走原入口，「操作」原有的项目继续走 selectTool。 */
+  runMoreMenu(event: { currentTarget: { dataset: { action?: string } } }) {
+    const action = String(event.currentTarget.dataset.action || "");
+    this.setData({ moreOpen: false, moreSection: "" });
+    if (!action || this.unloaded) return;
+    if (action === "music") { this.openMediaKind("music"); return; }
+    if (action === "narration") { this.openMediaKind("narration"); return; }
+    if (action === "memories") { void this.openArticleMemories(); return; }
+    if (action === "enter-memory") { void this.enterChapterMemory(); return; }
+    if (action === "xiaoyi") { void this.openXiaoyi(); return; }
+    void this.selectTool({ currentTarget: { dataset: { action } } });
+  },
   deleteCurrentStory() {
     const story = this.story;
     if (!story || !this.data.storyId || this.data.editing || this.data.saving || this.data.generating) return;
@@ -2081,6 +2096,10 @@ Page({
   },
   onExcerptAction() {
     if (this.data.excerptSavedId) { this.placeExcerptInBook(); return; }
+    if (this.data.multiSelect && !this.data.multiSelectIds.length) {
+      wx.showToast({ title: "先点选要一起处理的文字块", icon: "none" });
+      return;
+    }
     if (!this.prepareSelectedBlocks()) return;
     this.openMemorySelection();
   },
@@ -2095,7 +2114,7 @@ Page({
   /** 下组三项执行前，把多选的几块自动合成一个文字模块，不用再点「合并」。 */
   prepareSelectedBlocks(): boolean {
     const ids = this.data.multiSelectIds;
-    if (ids.length < 2) return true;
+    if (!ids.length) return true;
     const editor = this.selectComponent?.('#article-editor') as { mergeSelected?: () => { ok: boolean; blockId?: string; error?: string } } | undefined;
     const result = editor?.mergeSelected?.();
     if (!result?.ok) { wx.showToast({ title: result?.error || '没能把几块合在一起，请重试', icon: 'none', duration: 2500 }); return false; }
@@ -2104,31 +2123,28 @@ Page({
     this.setData({ mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
     return true;
   },
+  /** 顶栏「多选／完成(n)」：单选态点一下带着当前块进多选，多选态点一下回到第一块单选。 */
+  toggleMultiSelect() {
+    if (this.data.multiSelect) {
+      const editor = this.selectComponent?.('#article-editor') as { finishMultiSelect?: (block?: string) => void } | undefined;
+      editor?.finishMultiSelect?.();
+      return;
+    }
+    this.beginMultiSelect();
+  },
   beginMultiSelect() {
-    this.setData({ moreActionsOpen: false });
+    this.setData({ moreActionsOpen: false, moreOpen: false, moreSection: "", sendOpen: false, photoMenu: "" });
     const editor = this.selectComponent?.('#article-editor') as { startMultiSelect?: (block?: string) => void } | undefined;
     editor?.startMultiSelect?.(this.data.mediaSelectedBlock);
   },
+  /** 浮条 ⋯ 第二态只有两项：转图片、＋ 添加图片；多块先合一块再执行。 */
   runMoreAction(event: { currentTarget: { dataset: { index?: string | number } } }) {
     const index = Number(event.currentTarget.dataset.index);
     this.setData({ moreActionsOpen: false });
-    switch (index) {
-      case 0: this.openMediaKind('music'); break;
-      case 1: this.openMediaKind('narration'); break;
-      case 2: void this.openArticleMemories(); break;
-      case 3: void this.enterChapterMemory(); break;
-      case 4: void this.openXiaoyi(); break;
-      case 5:
-      case 6:
-      case 7:
-        if (!this.prepareSelectedBlocks()) return;
-        if (index === 5) this.openMemorySelection();
-        else if (index === 6) void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } });
-        else this.openMediaKind('image');
-        break;
-      case 8: this.beginMultiSelect(); break;
-      default: break;
-    }
+    if (index !== 0 && index !== 1) return;
+    if (!this.prepareSelectedBlocks()) return;
+    if (index === 0) this.openMediaKind('image');
+    else void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } });
   },
   /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
   excerptMemoryKey(text: string): string {

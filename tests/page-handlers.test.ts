@@ -4679,12 +4679,13 @@ test('article more menu exposes recoverable whole-book deletion and cancel prese
   const page=instantiate(await pageDefinition('book'));
   page.story=story;
   page.setData({storyId:story.id,savedRevisionId:'r1',draft:{title:'新书名'},view:'chapter',article:{title:'这一章'},protectedCopy:false});
-  let actions:string[]=[];let dialog:any;
+  let dialog:any;
+  const labels=()=>((page.data.moreActions as Array<{label:string}>|undefined)||[]).map(item=>item.label);
   (wx as any).hideKeyboard=()=>{};
-  (wx as any).showActionSheet=({itemList}:any)=>{actions=itemList;};
   (wx as any).showModal=(options:any)=>{dialog=options;};
   callPage(page,'showMore');
-  assert.ok(actions.includes('删除本书'));
+  assert.equal(page.data.moreOpen,true,'⋯ 打开自定义菜单');
+  assert.ok(labels().includes('删除本书'));
   const first=callPage(page,'selectTool',{currentTarget:{dataset:{action:'delete-story'}}});
   assert.equal(dialog.title,'删除「新书名」？');
   assert.match(dialog.content,/整本书（包括所有章节）/);
@@ -4696,11 +4697,11 @@ test('article more menu exposes recoverable whole-book deletion and cancel prese
   assert.equal(storage.roomState().stories?.length,1);
   assert.deepEqual(storage.relaunches,[]);
   for (const protectedCopy of [false,true]) {
-    page.setData({protectedCopy,savedRevisionId:''});actions=[];callPage(page,'showMore');
-    assert.ok(actions.includes('删除本书'),'empty books and received copies both offer deletion');
+    page.setData({protectedCopy,savedRevisionId:''});callPage(page,'showMore');
+    assert.ok(labels().includes('删除本书'),'empty books and received copies both offer deletion');
   }
-  page.story=undefined;page.setData({storyId:''});actions=[];callPage(page,'showMore');
-  assert.equal(actions.includes('删除本书'),false);
+  page.story=undefined;page.setData({storyId:''});callPage(page,'showMore');
+  assert.equal(labels().includes('删除本书'),false);
 });
 
 test('whole-book delete waits for article save and refuses an unsaved failure', async context => {

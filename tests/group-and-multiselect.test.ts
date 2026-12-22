@@ -33,13 +33,25 @@ test("多选态可累加任意几个块，起步时不清掉浮条", () => {
   assert.ok(editorTs.includes("[...this.data.mergeIds, block]"), "普通点击累加，不再限两块");
   assert.ok(!editorTs.includes("[this.data.mergeIds[0], block]"));
   assert.ok(editorTs.includes("this.triggerEvent('multiselect', { blockIds: ids, active: true });"));
-  assert.ok(editorTs.includes("startMultiSelect(block?: string)"));
-  const start = editorTs.slice(editorTs.indexOf("startMultiSelect(block?: string)"), editorTs.indexOf("mergeSelected()"));
+  assert.ok(editorTs.includes("startMultiSelect(block?: string, alsoBlock?: string)"));
+  const start = editorTs.slice(editorTs.indexOf("startMultiSelect(block?: string, alsoBlock?: string)"), editorTs.indexOf("finishMultiSelect(block?: string)"));
   assert.ok(!start.includes("triggerEvent('selectmodule'"), "起步多选不触发 selectmodule，浮条与选段文字保持");
   assert.ok(bookWxml.includes('bindmultiselect="onMultiSelectChange"'), "页面接收多选态");
   assert.ok(editorWxml.includes('wx:if="{{multiSelect && module.blockId}}"'));
   assert.ok(!editorWxml.includes("merge-action"), "不再需要显式的「合并」按钮");
   assert.ok(!editorWxss.includes(".merge-action"));
+});
+
+test("单选和多选一键互换：顶栏带入当前块，完成回到第一块", () => {
+  assert.ok(bookTs.includes("toggleMultiSelect()"), "顶栏按钮读当前状态决定进多选还是完成");
+  assert.ok(bookTs.includes("editor?.finishMultiSelect?.()"), "完成时交回编辑器回到单选");
+  assert.ok(editorTs.includes("finishMultiSelect(block?: string)"));
+  assert.ok(editorTs.includes("ids.length === 1 && before > 1"), "勾选从多块减到一块时自动回到单选");
+  assert.ok(editorTs.includes("this.startMultiSelect(block, also === block ? '' : also)"), "长按另一块时把当前单选块一起带入");
+  assert.ok(editorTs.includes("this.triggerEvent('selectmodule', { id: module?.id || '' });"), "完成或减到一块后选中第一块");
+  assert.ok(bookWxml.includes("{{multiSelect ? '完成(' + multiSelectIds.length + ')' : '多选'}}"));
+  assert.ok(editorWxml.includes("merge-check"), "多选有独立勾选标记");
+  assert.ok(editorTs.includes("if (!ids.length) { this.clear(); return; }"), "取消到 0 块退出多选");
 });
 
 test("下组动作前自动合成一块，并把合并后的块与文字交给原功能", () => {
@@ -68,9 +80,9 @@ test("没有新增按钮，也没有多一次菜单或确认", () => {
   const count = (markup: string) => (markup.match(/<button/g) || []).length;
   for (const path of ["miniprogram/pages/book/book.wxml", "miniprogram/components/article-editor/article-editor.wxml"]) {
     const before = execFileSync("git", ["show", `HEAD:${path}`], { encoding: "utf8" });
-    assert.equal(count(read(path)), count(before), `${path} 按钮数不应增加`);
+    assert.ok(count(read(path)) <= count(before), `${path} 按钮数不应增加`);
   }
   const start = bookTs.indexOf("runMoreAction(event:");
-  const runMore = bookTs.slice(start, bookTs.indexOf("default: break;", start));
+  const runMore = bookTs.slice(start, bookTs.indexOf("  },", bookTs.indexOf("this.addArticleImage(", start)));
   assert.ok(!runMore.includes("showActionSheet") && !runMore.includes("showModal"), "仍是点开就到功能，两下");
 });

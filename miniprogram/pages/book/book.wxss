@@ -16,7 +16,8 @@ page { height: 100%; overflow: hidden; }
 .send-menu { position: absolute; z-index: 9; top: var(--book-nav-bottom, 96rpx); right: 22%; width: 370rpx; padding: 8rpx 16rpx; border: 1rpx solid var(--line); border-radius: 16rpx; background: var(--paper-card); box-shadow: 0 12rpx 32rpx rgba(42,46,43,.14); }
 .send-menu .send-option { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 100rpx; padding: 20rpx 14rpx; margin: 0; font-size: 30rpx; color: var(--jade); text-align: left; }
 .send-option + .send-option { border-top: 1rpx solid var(--line); }
-.more-menu { position: absolute; z-index: 9; top: var(--book-nav-bottom, 96rpx); right: 24rpx; width: 440rpx; max-width: 88%; max-height: 65%; box-sizing: border-box; padding: 8rpx 20rpx; border: 1rpx solid var(--line); border-radius: 16rpx; background: var(--paper-card); box-shadow: 0 12rpx 32rpx rgba(42,46,43,.14); }
+.more-menu { position: absolute; z-index: 9; top: var(--book-nav-bottom, 96rpx); right: 24rpx; width: 440rpx; max-width: 88%; max-height: 65%; overflow-y: auto; box-sizing: border-box; padding: 8rpx 20rpx; border: 1rpx solid var(--line); border-radius: 16rpx; background: var(--paper-card); box-shadow: 0 12rpx 32rpx rgba(42,46,43,.14); }
+.more-menu .more-option::after { border: 0; }
 .more-menu .more-option { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 92rpx; padding: 20rpx 12rpx; margin: 0; text-align: left; font-size: 29rpx; line-height: 1.5; color: var(--jade); }
 .more-option + .more-option { border-top: 1rpx solid var(--line); }
 .more-menu .more-back { color: var(--ink-soft); font-size: 26rpx; }
@@ -197,17 +198,19 @@ page { height: 100%; overflow: hidden; }
 .sentence-passage-choice { width:100%;margin:12rpx 0 0;padding:12rpx 16rpx;line-height:1.5;text-align:left;font-size:inherit;color:#275442;background:#eef3eb;white-space:pre-wrap;overflow-wrap:anywhere; }
 .sentence-passage-choice::after { border:none; }
 .article-companion-dock::before { content:"";position:absolute;inset:-56rpx 0 0;pointer-events:none;background:linear-gradient(to top,rgba(240,239,228,.88),rgba(240,239,228,.48) 55%,rgba(240,239,228,0));-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);-webkit-mask-image:linear-gradient(to top,#000 35%,transparent);mask-image:linear-gradient(to top,#000 35%,transparent); }
-/* 选中一段文字后浮出的操作条，位于底部小鸟上方。 */
-.excerpt-action-bar { position:absolute;left:24rpx;right:24rpx;bottom:calc(236rpx + env(safe-area-inset-bottom));z-index:22;display:flex;align-items:center;gap:12rpx;padding:12rpx 16rpx;background:#f4f7f1;border:1rpx solid #a6b8a8;border-radius:16rpx;box-shadow:0 6rpx 20rpx rgba(39,84,66,.12); }
-.excerpt-action-main { flex:1;margin:0;padding:0 20rpx;height:64rpx;min-height:64rpx;line-height:64rpx;font-size:27rpx;color:#fff;background:#416757;border-radius:12rpx; }
+/* 一条底部浮条：左边小忆，右边按没选中／单选／多选换内容。 */
+.article-dock-tools { position:relative;flex:1;min-width:0;display:flex;align-items:center;gap:12rpx;pointer-events:none; }
+.article-dock-tools > button,.article-dock-tools > view { pointer-events:auto; }
+.article-dock-hint { flex:1;min-width:0;padding:0 12rpx;font-size:24rpx;line-height:1.5;color:#527c6c; }
+.article-dock-tools button.excerpt-action-main { flex:1;min-width:0;margin:0;padding:0 16rpx;height:64rpx;min-height:64rpx;line-height:64rpx;font-size:27rpx;color:#fff;background:#416757;border-radius:12rpx;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .excerpt-action-main::after,.excerpt-action-close::after { border:0; }
 .excerpt-action-main[disabled] { opacity:.55; }
 .excerpt-action-more { flex:none;display:flex;align-items:center;justify-content:center;width:64rpx;height:64rpx;min-height:64rpx;margin:0;padding:0;font-size:36rpx;line-height:1;color:#527c6c;background:transparent;border-radius:12rpx; }
-.excerpt-action-close { flex:none;width:56rpx;height:56rpx;min-height:56rpx;margin:0;padding:0;font-size:34rpx;color:#527c6c;background:transparent;border-radius:50%; }
-.keyboard-open .excerpt-action-bar,.keyboard-open .excerpt-more-sheet { display:none; }
+.article-dock-tools button.excerpt-action-close { flex:none;width:56rpx;min-width:56rpx;height:56rpx;min-height:56rpx;margin:0;padding:0;font-size:34rpx;color:#527c6c;background:transparent;border-radius:50%; }
+.keyboard-open .article-companion-dock,.keyboard-open .excerpt-more-sheet { display:none; }
 .memory-tag { flex:none; padding:4rpx 10rpx; border-radius:8rpx; background:#eef3ec; color:#416757; font-size:20rpx; }
 .article-companion-dock > .article-bird { position:relative;pointer-events:auto; }
-.article-companion-dock > .article-media-actions { position:relative;pointer-events:none; }
+.article-companion-dock > .article-dock-tools { position:relative;pointer-events:none; }
 .article-scroll { padding:12rpx 24rpx 0; }
 .article-dock-clearance { height:calc(248rpx + env(safe-area-inset-bottom));pointer-events:none; }
 .article-bird.article-bird { position:relative;flex:none;width:224rpx;height:224rpx;min-height:224rpx;margin:0;padding:0;background:transparent;border-radius:50%;color:#527c6c; }
@@ -224,9 +227,6 @@ page { height: 100%; overflow: hidden; }
 .xiaoyi-materials image { width:100rpx;height:100rpx;border-radius:8rpx; }
 .xiaoyi-materials button { width:auto;margin:0;padding:8rpx 12rpx;font-size:25rpx;background:#f2f3ec;color:#527c6c; }
 
-.article-memory-actions { display: flex; justify-content: center; gap: 24rpx; margin: 8rpx 24rpx 16rpx; }
-.article-memory-entry { margin: 0; padding: 8rpx 16rpx; width: fit-content; font-size: 26rpx; color: #617e70; background: transparent; }
-.article-memory-entry::after { border: 0; }
 .article-memory-picker { margin: 12rpx 24rpx; padding: 20rpx; background: #faf8f1; border-radius: 16rpx; }
 .article-memory-list { max-height: 360rpx; }
 
@@ -239,10 +239,6 @@ page { height: 100%; overflow: hidden; }
 .keyboard-open.companion-open .xiaoyi-composer { margin-top:8rpx; }
 .keyboard-open.companion-open .xiaoyi-actions { margin-top:6rpx; }
 
-.article-media-actions { flex:1;min-width:0; }
-.article-media-buttons { display:flex;align-items:center;justify-content:space-around;gap:8rpx;flex-wrap:nowrap; }
-.article-media-buttons .article-media-button { flex:none;min-width:0;width:132rpx;height:132rpx;min-height:132rpx;margin:0;padding:0;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-size:24rpx;line-height:1.5;background:transparent;box-shadow:none;border:0;border-radius:0;color:#416f60; }
-.article-media-buttons .article-media-button::after { border:0; }
 .article-media-status { display:block;font-size:23rpx;color:#68776c;padding:10rpx; }
 /* 选段时收起的那些功能都收在浮条上方这一层，点开才出现，一件都没删。 */
 .excerpt-more-sheet { position:absolute;left:24rpx;right:24rpx;bottom:calc(336rpx + env(safe-area-inset-bottom));z-index:23;box-sizing:border-box;padding:8rpx 20rpx;border:1rpx solid var(--line);border-radius:16rpx;background:var(--paper-card);box-shadow:0 12rpx 32rpx rgba(42,46,43,.14); }
@@ -259,11 +255,6 @@ page { height: 100%; overflow: hidden; }
 .article-media-preview { max-height:180rpx;margin:16rpx 0;font-size:27rpx;line-height:1.6;white-space:pre-wrap; }
 .article-media-generate { width:auto;margin:0 0 0 auto;padding:12rpx 30rpx;font-size:26rpx;line-height:1.5;background:#527c6c;color:#fff;border-radius:28rpx; }
 .article-media-generate::after { border:0; }
-
-/* Reading shows only the bird; editing reveals its existing tools in place. */
-.article-media-buttons { opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8rpx);transition:opacity 200ms ease,transform 200ms ease,visibility 200ms; }
-.article-media-buttons.companion-tools-visible { opacity:1;visibility:visible;transform:translateY(0);pointer-events:auto; }
-@media (prefers-reduced-motion:reduce) { .article-media-buttons { transition:none;transform:none; } }
 
 /* A readable hint appears once on chapter entry, then leaves only the bird. */
 .article-bird.article-bird { overflow:visible; }
@@ -286,9 +277,7 @@ page { height: 100%; overflow: hidden; }
 
 .xiaoyi-welcome { padding: 10rpx 0 14rpx; font-size: 25rpx; line-height: 1.65; color: #5d645d; }
 
-.article-audio-tools { display:flex; gap:12rpx; margin:4rpx 24rpx 12rpx; }
-.article-audio-tools button { margin:0; padding:8rpx 16rpx; font-size:24rpx; line-height:1.5; color:#416f60; background:transparent; }
-.article-audio-tools button::after, .article-reference-add::after { border:0; }
+.article-reference-add::after { border:0; }
 .article-audio-players { margin:0 24rpx 14rpx; }
 .article-audio-players button { font-size:25rpx; color:#416f60; background:#f1f3ed; margin-bottom:8rpx; }
 .article-image-direction { box-sizing:border-box; width:100%; height:108rpx; padding:12rpx; border:1rpx solid #d9ddd3; border-radius:10rpx; font-size:25rpx; line-height:1.5; background:#fffefa; }
