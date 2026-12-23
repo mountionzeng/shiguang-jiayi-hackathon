@@ -3970,13 +3970,16 @@ test('article opening is local, reads live selection and clears cancelled target
   callPage(page, 'onXiaoyiAnswerInput', {detail:{value:'未发送的想法'}});
   await callPage(page, 'onArticleModuleSelected', {detail:{id:'t1'}});
   await callPage(page, 'openXiaoyi');
-  // 开场是两条对话气泡（接住情绪 + 贴文每日一问），不是面板上一行写死的字，也不联网造一轮对话。
+  // 开场是一条对话气泡、一句话，题面贴着这段文字，不是面板上一行写死的字，也不联网造一轮对话。
   assert.equal(page.data.xiaoyiWelcome, '');
   const opening = page.data.xiaoyiMessages as any[];
-  assert.equal(opening.length, 2);
+  assert.equal(opening.length, 1, '一句话说完，不再分共情+题目两句');
   assert.equal(opening[0].label, '小忆');
-  assert.equal(opening[1].label, '每日一问');
-  assert.equal(opening.some((item: any) => item.text.includes('灯塔下放纸船')), false, '不复述选中原文');
+  assert.equal(opening.some((item: any) => item.label === '每日一问'), false, '不挂与文本无关的标题');
+  assert.ok(opening[0].text.includes('灯塔下放纸船'), '题面引用这段文字里的原话，和文本有关');
+  assert.notEqual(opening[0].text, '灯塔下放纸船', '不是把整段原文照搬一遍');
+  assert.equal((String(opening[0].text).match(/[？?]/g) || []).length, 1, '只问一句');
+  assert.equal(opening.some((item: any) => /这段文字已带进来了|能写下来就不容易/.test(item.text)), false);
   assert.equal(callPage(page, 'xiaoyiContextText'), '灯塔下放纸船');
   assert.equal(page.data.xiaoyiAnswer, '未发送的想法');
   (page.data.article as any).content[0].text = '新写的灯塔';
@@ -4281,12 +4284,14 @@ test('article Logo never calls AI on open, reopen, selection or edited text', as
   assert.equal(calls,0);
   assert.equal(page.data.xiaoyiWelcome,'','开场不写死一行欢迎语');
   const opening=page.data.xiaoyiMessages as any[];
-  assert.equal(opening.length,2,'反复打开也只留两条开场气泡');
+  assert.equal(opening.length,1,'反复打开也只留一条开场气泡，一句话说完');
   assert.equal(opening[0].label,'小忆');
-  assert.equal(opening[1].label,'每日一问');
+  assert.equal(opening.some((item:any)=>item.label==='每日一问'),false,'不挂与文本无关的标题');
   assert.equal(opening.some((item:any)=>/Fictional red paper boat|这段文字已带进来了/.test(item.text)),false,'打开面板不再复述选中原文');
-  assert.match(opening[0].text,/小忆在这儿听着|小忆陪你慢慢说|小忆听着/,'先接住情绪');
-  assert.ok(opening[1].text.length>0,'接着触发每日一问');
+  assert.equal(opening.some((item:any)=>/小忆在这儿听着|小忆陪你慢慢说|小忆听着|能写下来就不容易/.test(item.text)),false,'不说空泛共情套话');
+  assert.match(opening[0].text,/写到这里，/, '认不出中文意象时也贴着刚写下的这段');
+  assert.equal((String(opening[0].text).match(/[？?]/g)||[]).length,1,'只问一句');
+  assert.ok(opening[0].text.length>0,'接着触发每日一问');
   assert.equal(opening.some((item:any)=>/每日一问 · /.test(item.text)),false,'不把标签写成字冒充对话');
   assert.equal(page.data.xiaoyiAnswer,'unsent thought');
   assert.equal(callPage(page,'xiaoyiContextText'),'Fictional red paper boat');

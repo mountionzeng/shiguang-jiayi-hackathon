@@ -5,30 +5,36 @@ import { articleChapter, insertArticleTextAfter } from '../miniprogram/services/
 import { PERSONAL_QUESTIONS, SHARED_QUESTIONS } from '../miniprogram/domain/interview';
 import {
   dailyCompanionOpening, dailyOpeningMessages,
-  dailyAnswerKind, empathyFor, organizeFeeling, questionFor,
+  dailyAnswerKind, anchorFor, organizeFeeling, questionFor,
 } from '../miniprogram/services/xiaoyiDailyCompanion';
 
 const FICTIONAL = '【虚构】珂是我从小到大的朋友，其实我从小到大都非常羡慕她，现在觉得我们只是面对的课题不一样。';
 const FIXED_DAY = new Date('2026-12-23T10:00:00+08:00');
+/** 模拟在线 AI：读这一轮传上来的文字，顺着原话接一句，不写死通用题。不是真实模型、不产生费用。 */
+const mockReply = (sourceText: string) => `${anchorFor(sourceText)}，那时候最希望谁在旁边？`;
 
-test('开场：先接住情绪，再抛出贴着这段文字的每日一问，绝不复述原文', () => {
+test('开场：一句话接住情绪并贴着这段文字往下问，不再分两句、不挂标题', () => {
   const opening = dailyCompanionOpening(FICTIONAL, FIXED_DAY);
   const homeQuestions = PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).map(item => item.text);
   assert.equal(homeQuestions.includes(opening.question), false, '不再拿首页无关的通用题当每日一问');
   assert.equal(opening.question, questionFor(FICTIONAL, FIXED_DAY).text);
   assert.equal(opening.questionId, questionFor(FICTIONAL, FIXED_DAY).id);
-  assert.match(opening.question, /羡慕|比|自己|那个人/, '题面顺着选中文字的情绪往下问');
-  // 开场不是面板上一行写死的字，而是两条对话消息，跟「每日一问」的问答格式一样。
+  assert.ok(opening.anchor && FICTIONAL.includes(opening.anchor), '题面引用的一小段原话必须来自选中文字');
+  assert.ok(opening.question.includes(opening.anchor), '题目跟这段文字真的有关系');
+  assert.match(opening.question, /羡慕|比|自己/, '题面顺着选中文字的情绪往下问');
+  assert.equal((opening.question.match(/[？?]/g) || []).length, 1, '只问一句，不分成好几句');
+  // 开场不是面板上一行写死的字，而是一条对话气泡，跟「每日一问」的一问一答同一个格式。
   const messages = dailyOpeningMessages(opening);
-  assert.equal(messages.length, 2);
-  assert.equal(messages[0].text, opening.empathy);
-  assert.equal(messages[1].text, opening.question);
-  assert.equal(messages[1].label, '每日一问');
-  assert.equal(messages.some(item => item.text.includes(FICTIONAL)), false, '不复述原文');
+  assert.equal(messages.length, 1, '一句话说完，不再拆成共情+题目两个气泡');
+  assert.equal(messages[0].text, opening.question);
+  assert.equal(messages[0].label, '小忆');
+  assert.equal(messages.some(item => item.label === '每日一问'), false, '不挂与文本无关的标题');
+  assert.equal(messages.some(item => item.text.includes(FICTIONAL)), false, '不复述整段原文');
   assert.equal(messages.some(item => item.text.includes('这段文字已带进来了')), false);
-  assert.equal(messages.some(item => /每日一问 · /.test(item.text)), false, '不把标签写进字里冒充对话');
-  assert.match(empathyFor(FICTIONAL), /羡慕/);
-  assert.equal(empathyFor('【虚构】一张蓝色的纸船'), '能写下来就不容易，小忆在这儿听着，慢慢说。');
+  assert.equal(messages.some(item => /每日一问 · |能写下来就不容易|小忆在这儿听着/.test(item.text)), false,
+    '不把标签或空泛共情套话冒充对话');
+  assert.match(anchorFor(FICTIONAL), /羡慕/, '情绪接在这段文字的原话里，不另说一句套话');
+  assert.equal(anchorFor('【虚构】一张蓝色的纸船'), '一张蓝色的纸船');
 });
 
 test('出题：只认字面主题，不同文字换题、同一天同一段文字稳定、兜底也贴着刚写的这段', () => {
@@ -43,16 +49,28 @@ test('出题：只认字面主题，不同文字换题、同一天同一段文�
   assert.match(envy.text, /羡慕|比|自己|那个人/);
   assert.equal(/你最早记得的那个家|最常走的是哪一条路|哪一道菜/.test(envy.text + missing.text + hurt.text), false,
     '再也不问与这段文字无关的家、路、菜');
+  for (const [source, picked] of [
+    ['【虚构】我其实很羡慕她，也会刻意模仿她', envy],
+    ['【虚构】后来她搬走了，我一直很想念她，舍不得那间屋子', missing],
+    ['【虚构】那几年很辛苦，现在想起来有点心疼那时候的自己', hurt],
+  ] as const) {
+    assert.ok(picked.anchor && source.includes(picked.anchor), `题面引用的是这段文字的原话：${source}`);
+    assert.ok(picked.text.includes(picked.anchor), '题目不能跟文本无关');
+    assert.equal((picked.text.match(/[？?]/g) || []).length, 1, '一句话问完');
+  }
 
   const here = questionFor('【虚构】一张蓝色的纸船', FIXED_DAY);
   assert.equal(here.topic, 'here');
-  assert.match(here.text, /写到这里|这段里|顺着这段/, '认不出主题时也不跳去问别的经历');
+  assert.ok(here.text.includes(here.anchor) && '【虚构】一张蓝色的纸船'.includes(here.anchor),
+    '认不出主题时也贴着刚写下的这段，不跳去问别的经历');
+  assert.equal(/你最早记得的那个家|最常走的是哪一条路|哪一道菜/.test(here.text), false);
   const homeQuestions = PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).map(item => item.text);
   for (const source of ['【虚构】羡慕', '【虚构】想念', '【虚构】担心', '【虚构】开心', '【虚构】成长与教育',
     '【虚构】温柔又强悍', '【虚构】小时候那年', '【虚构】家门口', '【虚构】蓝色的纸船']) {
     const picked = questionFor(source, FIXED_DAY);
     assert.equal(homeQuestions.includes(picked.text), false, `首页通用题不再出现：${source}`);
     assert.equal(picked.text.length > 0, true);
+    assert.equal((picked.text.match(/[？?]/g) || []).length, 1, `一句话问完：${source}`);
   }
 });
 
@@ -64,10 +82,12 @@ test('截图场景：选中一段写「羡慕她能在好环境里成长」的�
   assert.match(picked.text, /羡慕|比|自己|那个人/);
   const openingText = dailyOpeningMessages(opening).map(item => item.text).join('\n');
   assert.doesNotMatch(openingText, /你最早记得的那个家|最常走的是哪一条路/);
-  assert.doesNotMatch(openingText, /这段文字已带进来了/);
-  assert.equal(openingText.includes(source), false, '不复述原文');
-  assert.equal(dailyOpeningMessages(opening)[1].label, '每日一问');
-  assert.match(opening.empathy, /羡慕/, '先接住情绪');
+  assert.doesNotMatch(openingText, /这段文字已带进来了|能写下来就不容易/);
+  assert.equal(openingText.includes(source), false, '不复述整段原文');
+  assert.ok(openingText.includes(opening.anchor) && source.includes(opening.anchor), '题目贴着这段文字的原话');
+  assert.equal(dailyOpeningMessages(opening).length, 1, '一句话说完，不分几句');
+  assert.equal(dailyOpeningMessages(opening)[0].label, '小忆', '不挂「每日一问」标题');
+  assert.match(opening.anchor, /羡慕/, '情绪就接在这段原话里');
 });
 
 test('判别：新感受本地回填，写作改稿指令与长笔记仍走原有链路，敷衍只接住', () => {
@@ -145,7 +165,7 @@ async function setup() {
       if (name === 'storyBooks') return { result: { revisionId: 'revision-saved', version: 3 } };
       if (name === 'chatInterview' && data?.action === 'articleTurn') {
         return { result: { turnId: data.turnId, status: 'ready',
-          reply: '【模拟】小忆接着问：那时候你最希望谁在旁边？' } };
+          reply: mockReply(String(data.input?.sourceText || '')) } };
       }
       throw new Error('unexpected cloud call');
     } },
@@ -171,21 +191,23 @@ async function setup() {
   return { p, cloudCalls, stored };
 }
 
-test('完整对话模拟：打开→两条开场气泡→在线 AI 接话→新感受整理回填选中页', async () => {
+test('完整对话模拟：打开→一条贴文开场→在线 AI 接话→新感受整理回填选中页', async () => {
   const { p, cloudCalls } = await setup();
   await p.openXiaoyi();
-  // 开场是聊天里的两条气泡，与「每日一问」的问答格式一致；
-  // 不再把「每日一问 · 」写成面板上一行固定的字，也不复述原文。
+  // 开场是聊天里的一条气泡、一句话，与「每日一问」的一问一答同一个格式；
+  // 题面带着这段文字的原话，不挂标题、不分成共情+题目两句，也不复述整段原文。
   assert.equal(p.data.xiaoyiWelcome, '');
   const opening = dailyOpeningMessages(dailyCompanionOpening(FICTIONAL));
-  assert.equal(p.data.xiaoyiMessages.length, 2);
+  assert.equal(p.data.xiaoyiMessages.length, 1);
   assert.equal(p.data.xiaoyiMessages[0].text, opening[0].text);
   assert.equal(p.data.xiaoyiMessages[0].label, '小忆');
-  assert.equal(p.data.xiaoyiMessages[1].text, opening[1].text);
-  assert.equal(p.data.xiaoyiMessages[1].label, '每日一问');
+  assert.equal(p.data.xiaoyiMessages.some((item: any) => item.label === '每日一问'), false, '不挂无关标题');
+  const anchor = anchorFor(FICTIONAL);
+  assert.ok(anchor && p.data.xiaoyiMessages[0].text.includes(anchor), '题目真的和这段文字有关');
+  assert.equal((p.data.xiaoyiMessages[0].text.match(/[？?]/g) || []).length, 1, '一句话说完');
   assert.equal(p.xiaoyiDailyQuestion, questionFor(FICTIONAL).text, '出题贴着当前选中的这段文字');
   assert.equal(PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).some(item => item.text === p.xiaoyiDailyQuestion), false);
-  assert.equal(p.data.xiaoyiMessages.some((item: any) => /每日一问 · |这段文字已带进来了|最早记得的那个家/.test(item.text)), false);
+  assert.equal(p.data.xiaoyiMessages.some((item: any) => /每日一问 · |这段文字已带进来了|最早记得的那个家|能写下来就不容易/.test(item.text)), false);
   assert.equal(cloudCalls.filter(call => call.name === 'chatInterview').length, 0, '开场纯本地，不花在线额度');
 
   const feeling = '嗯，其实我有点心疼那时候的自己，也不想再跟谁比了';
@@ -194,12 +216,16 @@ test('完整对话模拟：打开→两条开场气泡→在线 AI 接话→新�
   const turns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn');
   assert.equal(turns.length, 1, '这一句真的交给在线 AI 接话，不是本地模板');
   assert.equal(turns[0].data.input.answer, feeling);
+  assert.ok(String(turns[0].data.input.sourceText || '').includes(FICTIONAL), '这一轮把选中文字交给在线 AI 了');
   assert.equal(p.data.xiaoyiAnswer, '', '发送后输入框清空');
+  const reply = mockReply(String(turns[0].data.input.sourceText || ''));
   const messages: any[] = p.data.xiaoyiMessages;
   assert.equal(messages[messages.length - 2].text, feeling);
-  assert.equal(messages[messages.length - 1].text, '【模拟】小忆接着问：那时候你最希望谁在旁边？', 'AI 真的接住话并往下问');
-  assert.equal(messages.some(item => /接住了|没能确认|尚未完成|请稍后|在线对话暂不可用/.test(item.text)), false,
-    '不再用假「接住了」冒充回复，也不以失败收尾');
+  assert.equal(messages[messages.length - 1].text, reply, 'AI 真的接住话并顺着这段文字往下问');
+  assert.ok(reply.includes(anchorFor(String(turns[0].data.input.sourceText || ''))), 'AI 接的话也和文本有关，不是通用题');
+  assert.equal((reply.match(/[？?]/g) || []).length, 1, 'AI 也是一句话接完，不分几句');
+  assert.equal(messages.some(item => /接住了|没能确认|尚未完成|请稍后|在线对话暂不可用|【模拟】|【虚构】/.test(item.text)), false,
+    '不再用假「接住了」或测试标记冒充回复，也不以失败收尾');
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.match(String(p.data.xiaoyiStatus), /已把这句放到选中的那一页|本机草稿/);
   const texts: string[] = p.data.article.content.map((block: any) => String(block.text || ''));
@@ -208,10 +234,13 @@ test('完整对话模拟：打开→两条开场气泡→在线 AI 接话→新�
   assert.equal(texts[2], '【虚构】第二段，写灯塔。');
   assert.equal(p.data.article.layout.pages[0].modules.length, 3, '同一页里多出一段');
 
-  // 敷衍的一句：AI 照常接话，但不往正文塞东西，也不报错
+  // 敷衍的一句：AI 照常接话（仍贴着当前文字），但不往正文塞东西，也不报错
   p.onXiaoyiAnswerInput({ detail: { value: '没什么耶' } });
   await p.askXiaoyiQuestion();
-  assert.equal(p.data.xiaoyiMessages.at(-1).text, '【模拟】小忆接着问：那时候你最希望谁在旁边？');
+  const secondTurns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn');
+  assert.equal(secondTurns.length, 2);
+  assert.equal(p.data.xiaoyiMessages.at(-1).text,
+    mockReply(String(secondTurns[secondTurns.length - 1].data.input.sourceText || '')), 'AI 仍顺着文字接话，不说空话');
   assert.equal(p.data.article.content.length, 3);
   assert.equal(String(p.data.xiaoyiStatus).includes('没能确认'), false);
 
@@ -230,8 +259,13 @@ test('完整对话模拟：打开→两条开场气泡→在线 AI 接话→新�
 test('契约：开场进聊天流、对话走在线 AI、只在真写进正文后回填，且没有新增按钮', () => {
   const book = readFileSync('miniprogram/pages/book/book.ts', 'utf8');
   const wxml = readFileSync('miniprogram/pages/book/book.wxml', 'utf8');
+  const service = readFileSync('miniprogram/services/xiaoyiDailyCompanion.ts', 'utf8');
   assert.match(book, /dailyCompanionOpening\(text\)/);
-  assert.match(book, /dailyOpeningMessages\(opening\)/, '开场是两条对话消息，不是一行写死的欢迎语');
+  assert.match(book, /dailyOpeningMessages\(opening\)/, '开场是一条贴文对话消息，不是一行写死的欢迎语');
+  assert.match(service, /anchorFor\(text\)/, '题面引用选中文字里的一小段原话');
+  assert.match(service, /return \[\{ id: 'daily-opening-question'/, '一句话、一条气泡说完');
+  assert.equal(/label: '每日一问'/.test(service), false, '不挂和文本无关的「每日一问」标题');
+  assert.equal(/daily-opening-empathy|empathyFor/.test(service + book), false, '不再单独说一句空泛共情套话');
   assert.match(book, /dailyAnswerKind\(text\)/);
   assert.match(book, /insertArticleTextAfter\(chapter, anchor, organized\)/);
   assert.match(book, /landDailyFeeling/, 'AI 接话成功后才回填');

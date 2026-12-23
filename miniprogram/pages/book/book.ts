@@ -255,7 +255,7 @@ Page({
   xiaoyiCapturedSequence: -1,
   xiaoyiCaptureId: 0,
   xiaoyiCapturePending: undefined as Promise<void> | undefined,
-  /** 本次「AI 帮我写」抛出的每日一问；开场作为两条对话气泡进聊天流。 */
+  /** 本次「AI 帮我写」贴着选中文字出的那一句问话；开场作为一条对话气泡进聊天流。 */
   xiaoyiDailyQuestion: '',
   /** 这一轮在线 AI 接话成功后要放回正文的新感受，只有真的说了新感受才有值。 */
   xiaoyiDailyPendingFeeling: '',
@@ -2876,14 +2876,14 @@ Page({
     if (this.data.article && this.articleChatModuleId && !module) {
       this.setData({ xiaoyiSelectionLabel: "没定位到，会按整章聊" });
     }
-    // 打开「AI 帮我写」不复述选中原文：先接住情绪，再顺着这段文字出「每日一问」。
+    // 打开「AI 帮我写」不复述选中原文：一句话贴着这段文字接住情绪并往下问。
     // 出题只读当前文字、纯本地，不联网、不花在线额度，也不会问一段无关的经历。
     const opening = text && !this.data.protectedCopy && module?.kind !== 'image'
       ? dailyCompanionOpening(text) : undefined;
     this.xiaoyiDailyQuestion = opening?.question || '';
     if (opening) {
-      // 开场就是两条对话气泡，跟「每日一问」的一问一答同一个格式；
-      // 不再把「每日一问 · …」写成面板上一行固定的字，也不复述原文。
+      // 开场就是一条对话气泡、一句话，跟「每日一问」的一问一答同一个格式：
+      // 题面带着这段文字的原话，不挂「每日一问」标题，不分成共情+题目两句。
       const existing = this.data.xiaoyiMessages;
       const merged: XiaoyiMessage[] = [...existing];
       for (const item of dailyOpeningMessages(opening)) {
