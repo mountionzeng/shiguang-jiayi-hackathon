@@ -131,6 +131,8 @@ Component({
       if (!chapter || !module || module.kind !== 'text') return;
       const request = ++this.data.caretRequest;
       const cursor = Math.max(0, Math.min(module.text.length, this.data.caretCursor));
+      // The hidden prefix measure is only trustworthy at the end of the text; mid-paragraph it overshoots and flung the page to the bottom.
+      if (cursor < module.text.length) return;
       this.setData({ caretMeasureText: module.text.slice(0, cursor) + '\u200b',
         caretMeasureStyle: `width:${module.width - 2}px;${module.fontStyle}` }, () => {
         if (request !== this.data.caretRequest) return;

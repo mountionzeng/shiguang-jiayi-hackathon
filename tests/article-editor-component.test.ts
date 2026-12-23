@@ -93,28 +93,22 @@ async function caretEditor() {
   return {context,chapter,queries,events,definition};
 }
 
-test('focused article measures the prefix at the native cursor, not the end of a long paragraph', async () => {
+test('typing or tapping mid-paragraph never measures or scrolls the page', async () => {
   const {context,chapter,queries,events}=await caretEditor();
   const previous=(globalThis as any).wx;
   (globalThis as any).wx={getSelectedTextRange:({success}:any)=>success({start:3,end:3})};
   try {context.beginEditing({currentTarget:{dataset:{block:chapter.content[0].blockId}}});}
   finally {(globalThis as any).wx=previous;}
-  assert.equal(context.data.caretMeasureText,'开头，\u200b');
-  const query=queries[queries.length - 1];
-  assert.match(query.selectors[0],/^#article-input-text-/);
-  query.callback([{top:400,height:120},{height:30.72}]);
-  const event=events.find(item=>item.name==='caret');
-  assert.equal(event.detail.chapterId,chapter.id);
-  assert.equal(event.detail.top,400);
-  assert.equal(event.detail.bottom,430.72);
+  assert.equal(queries.length,0);
+  assert.equal(events.filter(item=>item.name==='caret').length,0);
 });
 
 test('Return measures the actual caret prefix, including earlier newlines', async () => {
   const {context,chapter,queries,events}=await caretEditor();
   const block=chapter.content[0].blockId;
-  context.change({currentTarget:{dataset:{block}},detail:{value:'first\n\nlast',cursor:7}});
+  context.change({currentTarget:{dataset:{block}},detail:{value:'first\n\nlast',cursor:11}});
   assert.equal(context.data.editingBlock,block);
-  assert.equal(context.data.caretMeasureText,'first\n\n\u200b');
+  assert.equal(context.data.caretMeasureText,'first\n\nlast\u200b');
   queries[queries.length-1].callback([{top:480,height:90},{height:61.44}]);
   assert.equal(events.filter(e=>e.name==='caret').slice(-1)[0].detail.bottom,541.44);
 });
