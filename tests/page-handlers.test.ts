@@ -5188,52 +5188,21 @@ test("a native story card opens only its authorized receipt and an editable shar
   assert.equal((await books({ OPENID: "author" }, { action: "state" })).stories.length, 0);
 });
 
-test('article swipe keeps keyboard and selection while a paragraph is focused, and still dismisses when it is not', async context => {
+test('touching or swiping the article never clears the selection or hides the keyboard', async context => {
   const storage = installWxMock(createInitialRoomState());
   context.after(storage.restore);
   const page = instantiate(await pageDefinition('book'));
   let hidden = 0;
   let cleared = 0;
   (wx as any).hideKeyboard = () => { hidden += 1; };
-  const attachEditor = (focused: string) => {
-    page.selectComponent = () => ({
-      data: { editingBlock: focused, focused },
-      clear() { cleared += 1; },
-    });
-  };
-
-  attachEditor('block-a');
-  page.setData({ keyboardHeight: 300 });
-  callPage(page, 'onArticleTouchStart', { touches: [{ clientX: 10, clientY: 20 }] });
-  callPage(page, 'onArticleTouchMove', { touches: [{ clientX: 10, clientY: 50 }] });
-  assert.equal(hidden, 0, 'selection-handle movement must not dismiss the keyboard');
-  assert.equal(cleared, 0, 'selection-handle movement must not clear the focused paragraph');
-
-  attachEditor('');
-  page.articleTouch = null;
-  callPage(page, 'onArticleTouchStart', { touches: [{ clientX: 10, clientY: 20 }] });
-  callPage(page, 'onArticleTouchMove', { touches: [{ clientX: 10, clientY: 50 }] });
-  assert.equal(hidden, 1, 'an unfocused swipe still dismisses the keyboard');
-  assert.equal(cleared, 1, 'an unfocused swipe still clears the article selection');
-
-  hidden = 0;
-  cleared = 0;
-  attachEditor('block-a');
-  page.setData({ keyboardHeight: 0 });
-  page.articleTouch = null;
-  callPage(page, 'onArticleTouchStart', { touches: [{ clientX: 10, clientY: 20 }] });
-  callPage(page, 'onArticleTouchMove', { touches: [{ clientX: 10, clientY: 50 }] });
+  page.selectComponent = () => ({ data: { editingBlock: '', focused: '' }, clear() { cleared += 1; } });
+  for (const keyboardHeight of [0, 300]) {
+    page.setData({ keyboardHeight });
+    callPage(page, 'onArticleTouchStart', { touches: [{ clientX: 10, clientY: 20 }] });
+    assert.equal(typeof page.onArticleTouchMove, 'undefined', 'no swipe handler remains to clear focus on a jittery tap');
+  }
   assert.equal(hidden, 0);
-  assert.equal(cleared, 1, 'without the keyboard, a swipe still returns to reading');
-
-  cleared = 0;
-  attachEditor('');
-  page.setData({ keyboardHeight: 300 });
-  page.articleTouch = null;
-  callPage(page, 'onArticleTouchStart', { touches: [{ clientX: 10, clientY: 20 }] });
-  callPage(page, 'onArticleTouchMove', { touches: [{ clientX: 12, clientY: 24 }] });
-  assert.equal(hidden, 0);
-  assert.equal(cleared, 0, 'movements under 8px stay ignored');
+  assert.equal(cleared, 0);
 });
 
 test('declining the daily AI consent dialog shows a clear status and makes no billed cloud request',async context=>{

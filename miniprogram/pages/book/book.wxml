@@ -266,7 +266,7 @@ module.exports = {status: status};
       </block>
     </view>
   </scroll-view>
-  <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y scroll-top="{{articleScrollTarget}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart" bindtouchmove="onArticleTouchMove">
+  <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y scroll-top="{{articleScrollTarget}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart">
     <input adjust-position="{{false}}" bindfocus="onArticleTitleFocus" bindkeyboardheightchange="onKeyboardHeight" class="article-title serif" value="{{article.title}}" bindinput="onArticleTitle" bindblur="onArticleTitleBlur" bindconfirm="onArticleTitleBlur" maxlength="40" placeholder="给这一章起个名字" />
     <view wx:if="{{article.audioModules.length}}" class="article-audio-players">
       <button wx:for="{{article.audioModules}}" wx:key="id" data-id="{{item.id}}" bindtap="playArticleAudio" disabled="{{mediaAudioState === 'loading'}}">{{mediaAudioId === item.id && mediaAudioState === 'playing' ? 'Ⅱ' : '▶'}} {{item.kind === 'music' ? '音乐' : '有声书'}} · {{mediaAudioId !== item.id || mediaAudioState === 'idle' ? '播放' : mediaAudioState === 'loading' ? '正在加载…' : mediaAudioState === 'playing' ? '暂停' : '继续播放'}}</button>

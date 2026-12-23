@@ -216,8 +216,6 @@ Page({
   lastWindowHeight: 0,
   articleCaretEpoch: 0,
   selectionEpoch: 0,
-  scrollOwner: 'idle' as 'idle' | 'user' | 'caret' | 'explicit',
-  articleTouchAt: 0,
   windowWidth: 0,
   refreshId: 0,
   historyRequestId: 0,
@@ -976,48 +974,19 @@ Page({
     this.setData(patch);
   },
   /** 滚动位置的唯一写入口：只有显式定位才下发 scroll-top，无关 setData 不能把正文拉走。 */
-  setArticleScrollTop(value: number, owner: 'user'|'caret'|'explicit') {
-    this.scrollOwner = owner;
+  setArticleScrollTop(value: number) {
     const next = Math.max(0, value);
     this.setData({ articleScrollTop: next, articleScrollTarget: next });
   },
-  articleTouch: null as {x:number;y:number;dismissed:boolean} | null,
-  onArticleTouchStart(event: WechatMiniprogram.TouchEvent) {
-    this.closeArticleMediaPanel();
-    this.articleTouchAt = Date.now();
-    const touch=event.touches[0];
-    // 触摸所有权：浮条覆盖的底部区域属于浮条，不交给正文的阅读手势去清选中。
-    const dockHeightPx = 224 * (this.windowWidth || 375) / 750 + 16;
-    if (touch && touch.clientY >= (this.data.viewportHeight || 844) - dockHeightPx) {
-      this.articleTouch = null;
-      return;
-    }
-    this.articleTouch=touch ? {x:touch.clientX,y:touch.clientY,dismissed:false} : null;
-  },
-  onArticleTouchMove(event: WechatMiniprogram.TouchEvent) {
-    const touch=event.touches[0], start=this.articleTouch;
-    if (!touch || !start || start.dismissed || Math.hypot(touch.clientX-start.x,touch.clientY-start.y)<8) return;
-    const editor=this.selectComponent('#article-editor') as {data?:{editingBlock?:string;focused?:string};clear?:(options?:{preserveMerge?:boolean})=>void}|undefined;
-    // Keep the system selection menu: a focused paragraph with the keyboard open
-    // must not treat selection-handle jitter as a reading swipe.
-    if (this.data.keyboardHeight && (editor?.data?.editingBlock || editor?.data?.focused)) {
-      start.dismissed=true;
-      return;
-    }
-    start.dismissed=true; this.articleCaretEpoch++;
-    editor?.clear?.({preserveMerge:true});
-    if (this.data.keyboardHeight) wx.hideKeyboard();
-  },
+  /** 触摸正文只关媒体面板；滑动不碰选中和键盘，点按时的轻微抖动不会清掉刚要聚焦的输入框。 */
+  onArticleTouchStart() { this.closeArticleMediaPanel(); },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {
     this.articleCaretEpoch++;
-    this.scrollOwner = 'user';
     this.data.articleScrollTop = event.detail.scrollTop;
   },
-  onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0, 'explicit'); },
+  onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0); },
   onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number; reason?: 'input'|'caret'|'keyboard'|'layout' } }) {
     const caret = event.detail;
-    // 用户刚按过正文：键盘弹起这一瞬间不许自动跟随把视口拉到别处。
-    if (Date.now() - this.articleTouchAt < 400) return;
     // 滚动归属不靠时间猜：只有打字引起的光标移动能接管视线，点选/键盘弹起/排版重算都不行。
     if (caret.reason && caret.reason !== 'input') return;
     if (this.unloaded || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
@@ -1033,7 +1002,7 @@ Page({
       const gap = 16;
       const delta = caret.bottom > visibleBottom - gap ? caret.bottom - (visibleBottom - gap)
         : caret.top < viewport.top + gap ? caret.top - (viewport.top + gap) : 0;
-      if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta, 'caret');
+      if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta);
     });
   },
   onHide() {
@@ -1463,7 +1432,6 @@ Page({
     if (article?.id !== this.data.article?.id) {
       this.selectionEpoch++;
       this.articleCaretEpoch++;
-      this.scrollOwner = 'explicit';
     }
     return {
       ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0, articleScrollTarget: 0 } : {}),
@@ -3042,7 +3010,7 @@ Page({
     if (!Number.isFinite(top) || blockId !== this.xiaoyiDailyLastBlockId) return;
     this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(([viewport]) => {
       if (this.unloaded || !viewport) return;
-      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24, 'explicit');
+      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24);
     });
   },
   onSentenceReviewPosition(event: { detail: { id: string; top: number } }) {
@@ -3050,7 +3018,7 @@ Page({
     if (this.data.sentenceReview?.id !== id || !Number.isFinite(top)) return;
     this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(([viewport]) => {
       if (this.unloaded || this.data.sentenceReview?.id !== id || !viewport) return;
-      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24, 'explicit');
+      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24);
     });
   },
   rejectSentenceEdit() {

@@ -178,17 +178,15 @@ test("架构一：选中态只有 setSelection 一个写入口，手势/键盘/�
 });
 
 test("架构二：滚动位置只有 setArticleScrollTop 一个写入口，自动跟随不能抢用户视线", () => {
-  assert.ok(bookTs.includes("setArticleScrollTop(value: number, owner: 'user'|'caret'|'explicit')"), "写入口记录是谁在移动正文");
-  assert.ok(bookTs.includes("if (Date.now() - this.articleTouchAt < 400) return;"), "用户刚按过正文时键盘弹起不自动接管滚动");
+  assert.ok(bookTs.includes("setArticleScrollTop(value: number)"), "滚动只有一个写入口");
   assert.ok(bookTs.includes("selectionEpoch !== this.selectionEpoch"), "选区变了就作废挂起的光标测量");
-  assert.ok(bookTs.includes("this.setArticleScrollTop(viewport.scrollTop + delta, 'caret')"), "光标跟随也走唯一入口");
+  assert.ok(bookTs.includes("this.setArticleScrollTop(viewport.scrollTop + delta)"), "光标跟随也走唯一入口");
   assert.ok(!/this\.setData\(\{\s*articleScrollTop/.test(bookTs.replace("this.setData({ articleScrollTop: next, articleScrollTarget: next });", "")), "没有绕过写入口直接 setData 滚动位置");
-  assert.ok(bookTs.includes("this.scrollOwner = 'user';"), "用户滚动记下所有权");
+  assert.ok(!bookTs.includes("scrollOwner") && !bookTs.includes("articleTouchAt"), "不再靠所有权标记和时间窗猜是谁在滚");
 });
 
 test("架构三：触摸按区域归属，浮层显隐不改变正文高度", () => {
-  assert.ok(bookTs.includes("const dockHeightPx = 224 * (this.windowWidth || 375) / 750 + 16;"), "浮条覆盖区算出边界");
-  assert.ok(bookTs.includes("this.articleTouch = null;\n      return;"), "浮条区域的触摸不交给正文阅读手势");
+  assert.ok(!bookWxml.includes('bindtouchmove="onArticleTouchMove"'), "正文滑动不再清选中或收键盘，点按的轻微抖动不会打断聚焦");
   assert.ok(bookWxml.includes('catchtouchmove="keepDockTouch"'), "浮条上的手指位移不冒泡");
   assert.ok(bookWxml.includes('catchtouchmove="keepMoreActionsOpen"'), "第二态浮层同样不冒泡");
   assert.ok(bookWxss.includes(".keyboard-open .article-dock-clearance { height:0; }"), "键盘弹起不留一整块空白");
@@ -203,10 +201,9 @@ test("架构四：光标跟随按来源归属，键盘弹起/点选/排版重算
   assert.ok(editorTs.includes("this.syncGeometry('input')"), "打字才标为 input");
   assert.ok(editorTs.includes("render(afterRender?: () => void, reason: 'input'|'caret'|'keyboard'|'layout' = 'layout')"), "排版重算默认标为 layout");
   assert.ok(bookTs.includes("if (caret.reason && caret.reason !== 'input') return;"), "页面只让打字的光标移动接管滚动，没标来源的旧事件保持原行为");
-  const touchGuard = bookTs.indexOf("if (Date.now() - this.articleTouchAt < 400) return;");
   const reasonGuard = bookTs.indexOf("if (caret.reason && caret.reason !== 'input') return;");
-  const follow = bookTs.indexOf("this.setArticleScrollTop(viewport.scrollTop + delta, 'caret')");
-  assert.ok(touchGuard >= 0 && reasonGuard > touchGuard && follow > reasonGuard, "来源判定挡在跟随写入口之前，时间窗只是第一道保护");
+  const follow = bookTs.indexOf("this.setArticleScrollTop(viewport.scrollTop + delta)");
+  assert.ok(reasonGuard >= 0 && follow > reasonGuard, "来源判定挡在跟随写入口之前");
 });
 
 test("架构五：布局状态与滚动下发彻底解耦，无关 setData 不再把正文拉走", () => {
