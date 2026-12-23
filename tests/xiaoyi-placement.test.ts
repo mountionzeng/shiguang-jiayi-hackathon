@@ -118,7 +118,8 @@ test("选中的块已失效时如实写「没定位到」，并按整章正文�
   page.data.view = "chapter";
   await page.captureXiaoyiContext();
   assert.equal(page.data.xiaoyiSelectionLabel, "没定位到，会按整章聊");
-  assert.match(page.data.xiaoyiWelcome, /第一段/);
+  assert.doesNotMatch(page.data.xiaoyiWelcome, /第一段/, '开场不再复读正文原句');
+  assert.match(page.data.xiaoyiWelcome, /每日一问 · /, '开场直接给出每日一问');
 });
 
 test("「存为记忆」补上精确溯源，且读写都走窄视图", async () => {

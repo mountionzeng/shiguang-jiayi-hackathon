@@ -4276,8 +4276,10 @@ test('article Logo never calls AI on open, reopen, selection or edited text', as
   assert.deepEqual(page.data.xiaoyiMessages,[]);
   assert.equal(page.data.xiaoyiAnswer,'unsent thought');
   assert.equal(callPage(page,'xiaoyiContextText'),'Fictional red paper boat');
-  assert.match(String(page.data.xiaoyiWelcome),/Fictional red paper boat/);
-  assert.match(String(page.data.xiaoyiWelcome),/写顺/);
+  assert.doesNotMatch(String(page.data.xiaoyiWelcome),/Fictional red paper boat/,'打开面板不再复述选中原文');
+  assert.doesNotMatch(String(page.data.xiaoyiWelcome),/这段文字已带进来了/,'不再把用户的问题重复说一遍');
+  assert.match(String(page.data.xiaoyiWelcome),/小忆在这儿听着|小忆陪你慢慢说|小忆听着/,'先接住情绪');
+  assert.match(String(page.data.xiaoyiWelcome),/每日一问 · /,'接着触发每日一问');
 });
 
 test('book management deletes the chosen shelf row and cancel keeps all books and memories', async context => {

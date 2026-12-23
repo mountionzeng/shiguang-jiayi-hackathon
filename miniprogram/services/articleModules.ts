@@ -234,6 +234,54 @@ export function appendArticleText(input: ArticleChapter, text: string): ArticleC
   return next;
 }
 
+/** 逐页把超出画布的模块顺延到下一页，与回车分块的重排规则一致。 */
+function reflowArticlePages(chapter: ArticleChapter) {
+  for (let i = 0; i < chapter.layout.pages.length; i++) {
+    const current = chapter.layout.pages[i];
+    const overflow = current.modules.findIndex(module => module.rect.y + module.rect.height > 1200);
+    if (overflow < 0) continue;
+    if (chapter.layout.pages.length >= 9) throw new Error('最多九页，请另开一章');
+    const tail = current.modules.splice(overflow);
+    // 新页从顶部重新堆叠，不保留绝对 y；下一轮循环继续拆，直到每页都放得下。
+    tail.sort((a, b) => a.rect.y - b.rect.y);
+    let y = 48;
+    for (const item of tail) { item.rect.y = y; y += item.rect.height + 24; }
+    chapter.layout.pages.splice(i + 1, 0, { label: '', modules: tail });
+  }
+  chapter.layout.pages.forEach((page, index) => { page.label = String(index + 1); });
+}
+
+/**
+ * 把新文字放到选中文字块的正后方、同一页里，原来的文字一字不改。
+ * 小忆对话里产生的「新的感受」用这条回填，而不是追加到整章末尾。
+ */
+export function insertArticleTextAfter(input: ArticleChapter, blockId: string, text: string): ArticleChapter {
+  const body = text.replace(/\r\n?/g, '\n').trim();
+  if (!body) return input;
+  const next = clone(input);
+  const contentIndex = next.content.findIndex(block => block.blockId === blockId && typeof block.text === 'string');
+  const pageIndex = next.layout.pages.findIndex(page => page.modules.some(
+    module => module.kind === 'text' && 'blockId' in module.bind && module.bind.blockId === blockId));
+  // 块已失效：如实退回章末，不假装放回了选中的那一页。
+  if (contentIndex < 0 || pageIndex < 0) return appendArticleText(next, body);
+  let anchor = blockId;
+  for (const line of body.split('\n')) {
+    const id = freshId();
+    next.content.splice(next.content.findIndex(block => block.blockId === anchor) + 1, 0, { blockId: id, text: line });
+    const page = next.layout.pages.find(item => item.modules.some(
+      module => module.kind === 'text' && 'blockId' in module.bind && module.bind.blockId === anchor))!;
+    const position = page.modules.findIndex(module => module.kind === 'text' && 'blockId' in module.bind && module.bind.blockId === anchor);
+    const source = page.modules[position];
+    const height = Math.min(1000, Math.max(110, Math.ceil(line.length / 16) * 77 + 16));
+    const rect = { ...source.rect, y: source.rect.y + source.rect.height + 24, height };
+    for (const item of page.modules.slice(position + 1)) if (item.rect.y >= rect.y) item.rect.y += height + 24;
+    page.modules.splice(position + 1, 0, textModule(id, rect));
+    anchor = id;
+  }
+  reflowArticlePages(next);
+  return next;
+}
+
 export function insertArticleAudioAfter(input: ArticleChapter, blockId: string, operationId: string, kind: 'music'|'narration'): ArticleChapter {
   if(input.audioModules?.some(m=>m.operationId===operationId))return input;
   if(!input.content.some(b=>b.blockId===blockId))throw new Error('原文字模块已删除，生成结果已保留');
