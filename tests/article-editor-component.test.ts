@@ -295,6 +295,7 @@ test('typing and the delayed save acknowledgement never rewrite a flowing textar
   const saved=prepareArticleForSave(context.data.current,chapter);
   definition.observers['chapter, paths, width, audioAtTop'].call(context,saved,{},360);
   assert.equal(context.data.current.content[0].text,value);
+  assert.equal(events.find(e=>e.name==='change').detail.typingBlock,block);
   assert.deepEqual(patches,[]);
   assert.equal(queries.length,0);
   assert.equal(events.filter(e=>e.name==='selectmodule').length,1);

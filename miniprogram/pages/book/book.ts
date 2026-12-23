@@ -215,6 +215,7 @@ Page({
   fullWindowHeight: 0,
   lastWindowHeight: 0,
   articleCaretEpoch: 0,
+  typingPosition: null as { block: string; top: number; node?: WechatMiniprogram.ScrollViewContext } | null,
   selectionEpoch: 0,
   windowWidth: 0,
   refreshId: 0,
@@ -340,7 +341,11 @@ Page({
     return true;
   },
   articleKey(chapterId?: string) { return `article-draft:${cachedAccountScope()}:${this.story?.id || this.data.storyId}:${chapterId ?? this.activeChapterId}`; },
-  onArticleChange(event: { detail: { chapter: ArticleChapter; titleChanged?: boolean } }) {
+  onArticleChange(event: { detail: { chapter: ArticleChapter; titleChanged?: boolean; typingBlock?: string } }) {
+    const typingBlock = event.detail.typingBlock;
+    if (typingBlock && this.data.keyboardHeight && this.data.article?.id === event.detail.chapter.id) {
+      this.keepTypingPosition(typingBlock);
+    } else this.releaseTypingPosition();
     this.setData({ articleShareUrl: '', ...(this.data.sentenceReview ? { sentenceReview: null } : {}) });
     const incoming = event.detail.chapter;
     const latest = this.articlePending || this.data.article;
@@ -976,6 +981,7 @@ Page({
       ? Math.max(180, this.fullWindowHeight - keyboardHeight) : this.data.viewportHeight;
     if (keyboardHeight === this.data.keyboardHeight && viewportHeight === this.data.viewportHeight) return;
     this.articleCaretEpoch++;
+    if (!keyboardHeight) this.releaseTypingPosition();
     this.setData({keyboardHeight, viewportHeight});
   },
   /** 选中态的唯一写入口：手势、键盘、面板都不许顺手改选区；改一次就作废挂起的自动滚动。 */
@@ -985,16 +991,44 @@ Page({
     this.articleCaretEpoch++;
     this.setData(patch);
   },
-  /** 滚动位置的唯一写入口：只有显式定位才下发 scroll-top，无关 setData 不能把正文拉走。 */
+  // A programmatic jump (review, title or a new line) supersedes the old line.
   setArticleScrollTop(value: number) {
+    this.releaseTypingPosition();
     const next = Math.max(0, value);
     this.setData({ articleScrollTop: next, articleScrollTarget: next });
   },
-  /** 触摸正文只关媒体面板；滑动不碰选中和键盘，点按时的轻微抖动不会清掉刚要聚焦的输入框。 */
-  onArticleTouchStart() { this.closeArticleMediaPanel(); },
+  releaseTypingPosition() { this.typingPosition = null; },
+  keepTypingPosition(block: string) {
+    if (this.typingPosition?.block === block) return;
+    const position = {block, top: Math.max(0, this.data.articleScrollTop)};
+    this.typingPosition = position;
+    this.createSelectorQuery().select('.article-scroll').node().exec(results => {
+      if (this.typingPosition !== position) return;
+      const node = results[0]?.node;
+      if (!node?.scrollTo) { this.releaseTypingPosition(); return; }
+      this.typingPosition.node = node;
+      this.correctTypingScroll();
+    });
+  },
+  correctTypingScroll() {
+    const position = this.typingPosition;
+    if (!position?.node || this.data.articleScrollTop <= position.top + 2 ||
+        this.unloaded || this.data.panel || this.data.xiaoyiOpen || this.data.view !== 'chapter') return;
+    // The native textarea may pan again after the save acknowledgement.
+    // scrollTo also works when the last requested scroll-top has not changed.
+    position.node.scrollTo({top:position.top, animated:false});
+    // An enhanced scrollTo does not always echo bindscroll (including DevTools).
+    this.data.articleScrollTop = position.top;
+  },
+  onArticleTouchStart() {
+    this.releaseTypingPosition();
+    this.articleCaretEpoch++;
+    this.closeArticleMediaPanel();
+  },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {
     this.articleCaretEpoch++;
     this.data.articleScrollTop = event.detail.scrollTop;
+    this.correctTypingScroll();
   },
   onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0); },
   onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number; reason?: 'input'|'caret'|'keyboard'|'layout' } }) {
@@ -1024,6 +1058,7 @@ Page({
     });
   },
   onHide() {
+    this.releaseTypingPosition();
     this.clearFilmPoll();
     if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
     if (this.data.mailboxBookMode) {
@@ -1048,6 +1083,7 @@ Page({
     }
   },
   onUnload() {
+    this.releaseTypingPosition();
     this.clearFilmPoll();
     ++this.bookFilmEpoch;
     ++this.mailboxBookEpoch;
@@ -1448,6 +1484,7 @@ Page({
     if (article && this.articlePending) article = this.articlePending;
     // 切章是显式定位：作废挂起的自动跟随，并记下这次滚动的来源。
     if (article?.id !== this.data.article?.id) {
+      this.releaseTypingPosition();
       this.selectionEpoch++;
       this.articleCaretEpoch++;
     }

@@ -840,3 +840,41 @@ test('opening and closing the keyboard resize the scroll area and clearance in o
   p.onKeyboardHeight({detail:{height:0}});
   assert.deepEqual(changes,[{keyboardHeight:330,viewportHeight:514},{keyboardHeight:0,viewportHeight:844}]);
 });
+
+test('typing keeps the same line through repeated native pans, even after cloud save, until the next gesture',async()=>{
+  const {p}=await setup();await open(p,'a');
+  p.data.keyboardHeight=320;
+  const moves:any[]=[];
+  const node={scrollTo:(options:any)=>moves.push(options)};
+  p.createSelectorQuery=()=>({select(){return this;},node(){return this;},exec(done:any){done([{node}]);}});
+  const scroll=(scrollTop:number)=>p.onArticleScroll({detail:{scrollTop}});
+  scroll(650);
+  const chapter=structuredClone(p.data.article);
+  chapter.content[0].text+='字';
+  (wx as any).cloud.callFunction=async()=>({result:{revisionId:'saved',version:3}});
+  p.onArticleChange({detail:{chapter,typingBlock:chapter.content[0].blockId}});
+  scroll(880);
+  assert.equal(p.data.articleScrollTop,650,'the node need not echo a scroll event');
+  assert.equal(await p.flushArticle(),true);
+  scroll(920);
+  assert.deepEqual(moves,[{top:650,animated:false},{top:650,animated:false}]);
+  assert.equal(p.data.articleScrollTop,650);
+  p.onArticleTouchStart();scroll(925);
+  assert.equal(p.data.articleScrollTop,925);
+  assert.equal(moves.length,2);
+});
+
+test('a late scroll node cannot pull the editor back after touch, explicit navigation or keyboard dismissal',async()=>{
+  const {p}=await setup();await open(p,'a');
+  let ready:any;
+  p.createSelectorQuery=()=>({select(){return this;},node(){return this;},exec(done:any){ready=done;}});
+  for(const leave of [()=>p.onArticleTouchStart(),()=>p.setArticleScrollTop(200),()=>p.onKeyboardHeight({detail:{height:0}})]){
+    p.data.keyboardHeight=320;
+    p.onArticleScroll({detail:{scrollTop:100}});
+    p.keepTypingPosition('paragraph');
+    p.onArticleScroll({detail:{scrollTop:400}});
+    leave();
+    ready([{node:{scrollTo:()=>assert.fail('stale position')}}]);
+    assert.equal(p.typingPosition,null);
+  }
+});

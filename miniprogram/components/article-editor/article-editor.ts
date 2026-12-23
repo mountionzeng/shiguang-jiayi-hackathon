@@ -250,7 +250,7 @@ Component({
           if (this.data.selectionCursor !== -1) this.setData({ selectionCursor: -1 });
           if (!this.data.pages[0]?.flow) this.syncGeometry();
         }
-        this.publish();
+        this.publish(changed.split ? '' : changed.focused);
         if (selectionChanged) this.triggerEvent('selectmodule',{id:module?.id || ''});
       } catch (error) { this.setData({ note: error instanceof Error ? error.message : '没有写入，请重试' }); }
     },
@@ -262,10 +262,14 @@ Component({
       // Done may precede blur, including while Return is waiting for nextTick.
       // Cancel our focus intent immediately; the native Done action closes the IME.
       this.dismissKeyboard();
+      this.triggerEvent('editingend');
     },
     finishEditing(event: WechatMiniprogram.TouchEvent) {
       const blockId = event.currentTarget.dataset.block;
-      if (blockId === this.data.editingBlock) this.dismissKeyboard();
+      if (blockId === this.data.editingBlock) {
+        this.dismissKeyboard();
+        this.triggerEvent('editingend');
+      }
       // A late blur from the previous block must not rewrite the newly focused input.
       const text = this.data.current?.content.find(item => item.blockId === blockId)?.text;
       if (text === undefined) return;
@@ -278,7 +282,7 @@ Component({
       });
       if (Object.keys(patch).length) this.setData(patch);
     },
-    publish() { this.triggerEvent('change', { chapter: this.data.current! }); },
+    publish(typingBlock = '') { this.triggerEvent('change', { chapter: this.data.current!, typingBlock }); },
     start(event: WechatMiniprogram.TouchEvent) {
       const touch = event.touches[0]; if (!touch) return;
       this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
