@@ -182,7 +182,7 @@ test("架构二：滚动位置只有 setArticleScrollTop 一个写入口，自�
   assert.ok(bookTs.includes("if (Date.now() - this.articleTouchAt < 400) return;"), "用户刚按过正文时键盘弹起不自动接管滚动");
   assert.ok(bookTs.includes("selectionEpoch !== this.selectionEpoch"), "选区变了就作废挂起的光标测量");
   assert.ok(bookTs.includes("this.setArticleScrollTop(viewport.scrollTop + delta, 'caret')"), "光标跟随也走唯一入口");
-  assert.ok(!/this\.setData\(\{\s*articleScrollTop/.test(bookTs.replace("this.setData({ articleScrollTop: Math.max(0, value) });", "")), "没有绕过写入口直接 setData 滚动位置");
+  assert.ok(!/this\.setData\(\{\s*articleScrollTop/.test(bookTs.replace("this.setData({ articleScrollTop: next, articleScrollTarget: next });", "")), "没有绕过写入口直接 setData 滚动位置");
   assert.ok(bookTs.includes("this.scrollOwner = 'user';"), "用户滚动记下所有权");
 });
 
@@ -207,4 +207,16 @@ test("架构四：光标跟随按来源归属，键盘弹起/点选/排版重算
   const reasonGuard = bookTs.indexOf("if (caret.reason && caret.reason !== 'input') return;");
   const follow = bookTs.indexOf("this.setArticleScrollTop(viewport.scrollTop + delta, 'caret')");
   assert.ok(touchGuard >= 0 && reasonGuard > touchGuard && follow > reasonGuard, "来源判定挡在跟随写入口之前，时间窗只是第一道保护");
+});
+
+test("架构五：布局状态与滚动下发彻底解耦，无关 setData 不再把正文拉走", () => {
+  assert.ok(bookWxml.includes('scroll-top="{{articleScrollTarget}}"'), "scroll-top 只绑显式定位目标");
+  assert.ok(!bookWxml.includes('scroll-top="{{articleScrollTop}}"'), "不再绑定会被随手改的当前滚动位置");
+  assert.ok(bookTs.includes("this.data.articleScrollTop = event.detail.scrollTop;"), "用户滚动只写真值，不下发到视图");
+  assert.ok(bookTs.includes("this.setData({ articleScrollTop: next, articleScrollTarget: next });"), "唯一写入口同时写真值与下发目标");
+  const uses = bookTs.match(/articleScrollTarget/g) || [];
+  assert.equal(uses.length, 3, "下发目标只允许出现在 data 声明、唯一写入口、切章归零三处");
+  assert.ok(bookTs.includes("...(article?.id !== this.data.article?.id ? { articleScrollTop: 0, articleScrollTarget: 0 } : {})"), "切章显式定位同步归零，不会带着旧章的位置");
+  assert.ok(bookWxml.includes('<view class="article-dock-clearance" aria-hidden="true"></view>'), "浮层占位节点常驻，不随面板显隐销毁重建");
+  assert.ok(bookWxss.includes(".companion-open .article-dock-clearance { height:0; }"), "小忆面板态只改高度，与键盘态同一套规则");
 });

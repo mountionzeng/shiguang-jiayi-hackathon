@@ -120,7 +120,7 @@ Page({
     sentenceLabels: sentenceEditLabels(),
     mediaSelectedBlock: '', companionToolsOpen: false, birdHintActive: false, mediaBusy: false, mediaStatus: '', mediaAudioId:'', mediaAudioState:'idle' as 'idle'|'loading'|'playing'|'paused',
     mediaPanelKind: '' as ArticleMediaKind | '', mediaPanelText: '', mediaArtDirection: '', mediaReferences: [] as PhoneReferencePhoto[], mediaPickingReference:false, mediaPanelNotice:'',
-    article: null as ArticleChapter | null, articleScrollTop: 0, articleWidth: 320, articlePaths: {} as Record<string,string>, articleStatus: "", articleDirty: false,
+    article: null as ArticleChapter | null, articleScrollTop: 0, articleScrollTarget: 0, articleWidth: 320, articlePaths: {} as Record<string,string>, articleStatus: "", articleDirty: false,
     openingChapter: null as { title: string; text: string } | null,
     photoMenu: "", photoAction: "", preparingPhoto: false, bookIntroduction: "", editIntroduction: "",
     coverUrl: "", coverImageId: "", sendOpen: false, preparingSend: false,
@@ -967,10 +967,11 @@ Page({
     this.articleCaretEpoch++;
     this.setData(patch);
   },
-  /** 滚动位置的唯一写入口：记录是谁在移动正文，自动跟随不能抢用户视线。 */
+  /** 滚动位置的唯一写入口：只有显式定位才下发 scroll-top，无关 setData 不能把正文拉走。 */
   setArticleScrollTop(value: number, owner: 'user'|'caret'|'explicit') {
     this.scrollOwner = owner;
-    this.setData({ articleScrollTop: Math.max(0, value) });
+    const next = Math.max(0, value);
+    this.setData({ articleScrollTop: next, articleScrollTarget: next });
   },
   articleTouch: null as {x:number;y:number;dismissed:boolean} | null,
   onArticleTouchStart(event: WechatMiniprogram.TouchEvent) {
@@ -1454,7 +1455,7 @@ Page({
       this.scrollOwner = 'explicit';
     }
     return {
-      ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0 } : {}),
+      ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0, articleScrollTarget: 0 } : {}),
       ...(article?.id !== this.data.article?.id ? {mediaSelectedBlock:'',companionToolsOpen:false,birdHintActive:!!article,mediaStatus:'',mediaPanelKind:'' as const,mediaPanelText:''} : {}),
       article, articleWidth: Math.max(180, (this.windowWidth || 375) - 32), articlePaths: {...this.photoPaths},
       articleDirty: Boolean(this.articlePending), articleStatus:this.articleConflict?'已恢复本机修改，正在核对最新版本…':this.articlePending?'已恢复本机修改，正在自动保存…':'',

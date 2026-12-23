@@ -265,7 +265,7 @@ module.exports = {status: status};
       </block>
     </view>
   </scroll-view>
-  <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y scroll-top="{{articleScrollTop}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart" bindtouchmove="onArticleTouchMove">
+  <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y scroll-top="{{articleScrollTarget}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart" bindtouchmove="onArticleTouchMove">
     <input adjust-position="{{false}}" bindfocus="onArticleTitleFocus" bindkeyboardheightchange="onKeyboardHeight" class="article-title serif" value="{{article.title}}" bindinput="onArticleTitle" bindblur="onArticleTitleBlur" bindconfirm="onArticleTitleBlur" maxlength="40" placeholder="给这一章起个名字" />
     <view wx:if="{{article.audioModules.length}}" class="article-audio-players">
       <button wx:for="{{article.audioModules}}" wx:key="id" data-id="{{item.id}}" bindtap="playArticleAudio" disabled="{{mediaAudioState === 'loading'}}">{{mediaAudioId === item.id && mediaAudioState === 'playing' ? 'Ⅱ' : '▶'}} {{item.kind === 'music' ? '音乐' : '有声书'}} · {{mediaAudioId !== item.id || mediaAudioState === 'idle' ? '播放' : mediaAudioState === 'loading' ? '正在加载…' : mediaAudioState === 'playing' ? '暂停' : '继续播放'}}</button>
@@ -290,7 +290,7 @@ module.exports = {status: status};
     <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId) || multiSelect}}" sentence-review="{{sentenceReview}}" bindreviewposition="onSentenceReviewPosition" bindchange="onArticleChange" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindaddimage="addArticleImage" bindmultiselect="onMultiSelectChange">
 
     </article-editor>
-    <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
+    <view class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
   <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !bookFilmOpen}}" class="article-companion-dock {{multiSelect || excerptText || excerptSavedId ? 'companion-dock-active' : ''}}" catchtouchmove="keepDockTouch">
     <button class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
