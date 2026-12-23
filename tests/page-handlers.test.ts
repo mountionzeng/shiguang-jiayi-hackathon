@@ -5205,6 +5205,23 @@ test('touching or swiping the article never clears the selection or hides the ke
   assert.equal(cleared, 0);
 });
 
+test('a hidden floating dock (keyboard open) is not treated as covering the whole article, so typing never jumps to the bottom', async context => {
+  const storage = installWxMock(createInitialRoomState());
+  context.after(storage.restore);
+  const page = instantiate(await pageDefinition('book'));
+  page.setData({ keyboardHeight: 360, view: 'chapter', article: { id: 'c1', content: [], layout: { pages: [] } } });
+  let scrollTop: number | undefined;
+  page.setArticleScrollTop = (value: number) => { scrollTop = value; };
+  (page as any).createSelectorQuery = () => ({
+    select() { return this; }, fields() { return this; }, boundingClientRect() { return this; },
+    exec(callback: (results: unknown[]) => void) {
+      callback([{ top: 100, bottom: 500, scrollTop: 300 }, { top: 0, bottom: 0, height: 0, width: 0 }]);
+    },
+  });
+  callPage(page, 'onArticleCaret', { detail: { chapterId: 'c1', top: 250, bottom: 280, reason: 'input' } });
+  assert.equal(scrollTop, undefined, 'a caret already inside the visible article is left alone');
+});
+
 test('declining the daily AI consent dialog shows a clear status and makes no billed cloud request',async context=>{
  const initial=createInitialRoomState();const storage=installWxMock(initial);context.after(storage.restore);
  const priorApp=Object.getOwnPropertyDescriptor(globalThis,'getApp');

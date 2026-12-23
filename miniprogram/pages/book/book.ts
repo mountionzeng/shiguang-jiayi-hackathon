@@ -997,8 +997,10 @@ Page({
       if (this.unloaded || epoch !== this.articleCaretEpoch || selectionEpoch !== this.selectionEpoch || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
       const viewport = results[0] as { top: number; bottom: number; scrollTop: number } | null;
       if (!viewport || ![viewport.top, viewport.bottom, viewport.scrollTop, caret.top, caret.bottom].every(Number.isFinite)) return;
-      const dock = results[1] as {top:number} | null;
-      const visibleBottom = dock && Number.isFinite(dock.top) ? Math.min(viewport.bottom, dock.top) : viewport.bottom;
+      // 浮条被隐藏时（键盘弹起）量到的是 top=0、高度 0；把它当成遮挡会把可见区域算成零，打字就被一路拉到页面最底。只认真正显示出来的浮条。
+      const dock = results[1] as {top:number;height?:number} | null;
+      const dockShown = !!dock && Number.isFinite(dock.top) && (dock.height === undefined || dock.height > 0);
+      const visibleBottom = dockShown ? Math.min(viewport.bottom, dock!.top) : viewport.bottom;
       const gap = 16;
       const delta = caret.bottom > visibleBottom - gap ? caret.bottom - (visibleBottom - gap)
         : caret.top < viewport.top + gap ? caret.top - (viewport.top + gap) : 0;
