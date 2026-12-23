@@ -10,6 +10,7 @@ const bookTs = read("miniprogram/pages/book/book.ts");
 const bookWxss = read("miniprogram/pages/book/book.wxss");
 const editorWxml = read("miniprogram/components/article-editor/article-editor.wxml");
 const editorWxss = read("miniprogram/components/article-editor/article-editor.wxss");
+const editorTs = read("miniprogram/components/article-editor/article-editor.ts");
 
 function wxIf(marker: string): string {
   const at = bookWxml.indexOf(marker);
@@ -192,4 +193,18 @@ test("架构三：触摸按区域归属，浮层显隐不改变正文高度", ()
   assert.ok(bookWxml.includes('catchtouchmove="keepMoreActionsOpen"'), "第二态浮层同样不冒泡");
   assert.ok(bookWxss.includes(".keyboard-open .article-dock-clearance { height:0; }"), "键盘弹起不留一整块空白");
   assert.ok(editorWxss.includes("height:76rpx;box-sizing:border-box;"), "编辑器底部固定占位，按钮显隐不带动正文高度");
+});
+
+test("架构四：光标跟随按来源归属，键盘弹起/点选/排版重算不许把正文往上弹", () => {
+  assert.ok(editorTs.includes("revealCaret(reason: 'input'|'caret'|'keyboard'|'layout' = 'input')"), "光标测量带明确的来源标签");
+  assert.ok(editorTs.includes("top:bottom-lineHeight, bottom, reason"), "caret 事件把来源带给页面");
+  assert.ok(editorTs.includes("this.revealCaret('keyboard')"), "键盘弹起标为 keyboard");
+  assert.ok(editorTs.includes("this.revealCaret('caret')"), "点击定位光标标为 caret");
+  assert.ok(editorTs.includes("this.syncGeometry('input')"), "打字才标为 input");
+  assert.ok(editorTs.includes("render(afterRender?: () => void, reason: 'input'|'caret'|'keyboard'|'layout' = 'layout')"), "排版重算默认标为 layout");
+  assert.ok(bookTs.includes("if (caret.reason && caret.reason !== 'input') return;"), "页面只让打字的光标移动接管滚动，没标来源的旧事件保持原行为");
+  const touchGuard = bookTs.indexOf("if (Date.now() - this.articleTouchAt < 400) return;");
+  const reasonGuard = bookTs.indexOf("if (caret.reason && caret.reason !== 'input') return;");
+  const follow = bookTs.indexOf("this.setArticleScrollTop(viewport.scrollTop + delta, 'caret')");
+  assert.ok(touchGuard >= 0 && reasonGuard > touchGuard && follow > reasonGuard, "来源判定挡在跟随写入口之前，时间窗只是第一道保护");
 });

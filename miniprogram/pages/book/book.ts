@@ -1005,10 +1005,12 @@ Page({
     this.data.articleScrollTop = event.detail.scrollTop;
   },
   onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0, 'explicit'); },
-  onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number } }) {
+  onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number; reason?: 'input'|'caret'|'keyboard'|'layout' } }) {
     const caret = event.detail;
     // 用户刚按过正文：键盘弹起这一瞬间不许自动跟随把视口拉到别处。
     if (Date.now() - this.articleTouchAt < 400) return;
+    // 滚动归属不靠时间猜：只有打字引起的光标移动能接管视线，点选/键盘弹起/排版重算都不行。
+    if (caret.reason && caret.reason !== 'input') return;
     if (this.unloaded || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
     const selectionEpoch = this.selectionEpoch;
     const epoch = ++this.articleCaretEpoch;

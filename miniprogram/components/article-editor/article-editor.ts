@@ -19,7 +19,8 @@ Component({
       });
     },
     keyboardHeight(height: number) {
-      if (height > 0) this.revealCaret(); else this.data.caretRequest++;
+      // 键盘弹起只是布局变化，不是用户在打字：明确标注来源，页面不会因此接管滚动。
+      if (height > 0) this.revealCaret('keyboard'); else this.data.caretRequest++;
     },
     'chapter, paths, width, audioAtTop': function(chapter: ManuscriptChapter, _paths: Record<string, string>, width: number) {
       if (!Array.isArray(chapter?.content)) return;
@@ -66,18 +67,18 @@ Component({
       this.data.textHeights[id] = { key: measure, height };
       this.syncGeometry();
     },
-    render(afterRender?: () => void) {
+    render(afterRender?: () => void, reason: 'input'|'caret'|'keyboard'|'layout' = 'layout') {
       const pages = this.pageModels();
       if (pages) {
         const marked = pages.map((page: any) => ({ ...page,
           modules: page.modules.map((module: any) => ({ ...module, multiSelected: (this.data.mergeIds || []).includes(module.blockId) })) }));
         this.setData({ pages: marked }, () => {
-          this.revealCaret();
+          this.revealCaret(reason);
           afterRender?.();
         });
       }
     },
-    syncGeometry() {
+    syncGeometry(reason: 'input'|'caret'|'keyboard'|'layout' = 'layout') {
       const pages = this.pageModels();
       if (!pages || pages.length !== this.data.pages.length || pages.some((page: any, index: number) =>
         page.modules.map((module: any) => module.id).join('|') !== this.data.pages[index].modules.map((module: any) => module.id).join('|'))) {
@@ -94,8 +95,8 @@ Component({
           if (module.path !== previous.path) patch[`pages[${pageIndex}].modules[${moduleIndex}].path`] = module.path;
         });
       });
-      if (Object.keys(patch).length) this.setData(patch, () => this.revealCaret());
-      else this.revealCaret();
+      if (Object.keys(patch).length) this.setData(patch, () => this.revealCaret(reason));
+      else this.revealCaret(reason);
       return true;
     },
     beginEditing(event: WechatMiniprogram.TextareaFocus) {
@@ -116,12 +117,13 @@ Component({
       const request = ++this.data.caretRequest;
       const apply = (cursor: number) => {
         if (request !== this.data.caretRequest || blockId !== this.data.editingBlock) return;
-        this.data.caretCursor = cursor; this.revealCaret();
+        this.data.caretCursor = cursor; this.revealCaret('caret');
       };
       // Reading the native range preserves a tap in the middle of a long paragraph.
       if (wx.getSelectedTextRange) wx.getSelectedTextRange({success: range => apply(range.end)});
     },
-    revealCaret() {
+    /** 只有打字引起的光标移动才允许页面跟着滚；键盘弹起、点选、排版重算一律不抢用户视线。 */
+    revealCaret(reason: 'input'|'caret'|'keyboard'|'layout' = 'input') {
       const blockId = this.data.editingBlock;
       if (!this.properties.keyboardHeight || !blockId || this.data.caretCursor === null) return;
       const chapter = this.data.current as ArticleChapter | null;
@@ -141,7 +143,7 @@ Component({
           if (!input || !prefix || !Number.isFinite(input.top) || !Number.isFinite(prefix.height)) return;
           const lineHeight = Math.max(12, module.fontSize * this.data.scale) * 1.6;
           const bottom = input.top + Math.max(lineHeight, prefix.height);
-          this.triggerEvent('caret', {chapterId:chapter.id, top:bottom-lineHeight, bottom});
+          this.triggerEvent('caret', {chapterId:chapter.id, top:bottom-lineHeight, bottom, reason});
         });
       });
     },
@@ -247,7 +249,7 @@ Component({
           });
         } else {
           if (this.data.selectionCursor !== -1) this.setData({ selectionCursor: -1 });
-          this.syncGeometry();
+          this.syncGeometry('input');
         }
         this.publish();
         this.triggerEvent('selectmodule',{id:module?.id || ''});
