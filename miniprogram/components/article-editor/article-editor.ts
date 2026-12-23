@@ -164,9 +164,9 @@ Component({
         }
         this.clear();
       }
-      // Tapping keeps the native selection; only splitting requests a new focus.
       this.setData({ selected: id, focused: block || '' });
       if (block === this.data.editingBlock) this.readCaret();
+      else if (block && !this.data.sentenceReview) this.requestFocus(block);
       this.triggerEvent('selectmodule', { id });
     },
     clear(options?: {preserveMerge?: boolean}) {
@@ -264,6 +264,15 @@ Component({
         this.publish();
         this.triggerEvent('selectmodule',{id:module?.id || ''});
       } catch (error) { this.setData({ note: error instanceof Error ? error.message : '没有写入，请重试' }); }
+    },
+    /** 点到段落框里输入框之外的地方也要能写：先放下再给，保证 focus 属性发生一次真正的变化。 */
+    requestFocus(block: string) {
+      this.setData({ focusRequest: '', selectionCursor: -1 }, () => {
+        wx.nextTick(() => {
+          if (this.data.focused !== block || this.data.multiSelect) return;
+          this.setData({ focusRequest: block });
+        });
+      });
     },
     dismissKeyboard() {
       this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;

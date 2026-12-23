@@ -257,3 +257,19 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
 });
+
+test('tapping a paragraph box outside its input still requests native focus, so the keyboard opens', async () => {
+  const { context } = await caretEditor();
+  context.data.current = articleChapter({ id: 'chapter-tap-focus', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }] });
+  context.render();
+  const [a] = context.data.pages[0].modules;
+  const previous = (globalThis as any).wx;
+  let later: (() => void) | undefined;
+  (globalThis as any).wx = { nextTick: (callback: () => void) => { later = callback; } };
+  try {
+    context.select({ currentTarget: { dataset: { id: a.id, block: a.blockId } } });
+    assert.equal(context.data.focusRequest, '', 'focus is released first so the property really changes');
+    later!();
+    assert.equal(context.data.focusRequest, a.blockId, 'then handed to the tapped paragraph');
+  } finally { (globalThis as any).wx = previous; }
+});
