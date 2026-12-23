@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { loadComponentDefinition } from './helpers/article-editor';
 import { articleChapter } from '../miniprogram/services/articleModules';
 import { clearAiConsent } from '../miniprogram/services/aiConsent';
 import { createDemoRoomStateForTests } from './fixtures';
@@ -841,27 +843,90 @@ test('opening and closing the keyboard resize the scroll area and clearance in o
   assert.deepEqual(changes,[{keyboardHeight:330,viewportHeight:514},{keyboardHeight:0,viewportHeight:844}]);
 });
 
-test('typing keeps the same line through repeated native pans, even after cloud save, until the next gesture',async()=>{
-  const {p}=await setup();await open(p,'a');
-  p.data.keyboardHeight=320;
-  const moves:any[]=[];
-  const node={scrollTo:(options:any)=>moves.push(options)};
-  p.createSelectorQuery=()=>({select(){return this;},node(){return this;},exec(done:any){done([{node}]);}});
-  const scroll=(scrollTop:number)=>p.onArticleScroll({detail:{scrollTop}});
+// Replay the accepted 0.1.1224b interaction through the handlers wired in WXML.
+// Only the device, native scroll node and cloud transport are simulated.
+test('continuous chapter keeps the typed line in place across native pans and save, then yields to touch', async t => {
+  const {p} = await setup();
+  t.after(() => clearTimeout(p.articleTimer));
+  p.chapters[0] = articleChapter({
+    id:'a', title:'连续编辑', memoryIds:[],
+    content:Array.from({length:22}, (_,i) => ({text:`第${i+1}段` + '长文'.repeat(40)})),
+  });
+  assert.ok(p.chapters[0].layout.pages.length > 1);
+  await open(p,'a');
+  const book = readFileSync('miniprogram/pages/book/book.wxml','utf8');
+  const editor = readFileSync('miniprogram/components/article-editor/article-editor.wxml','utf8');
+  const scrollView = book.match(/<scroll-view\b[^>]*class="article-scroll"[^>]*>/)?.[0] || '';
+  const host = book.match(/<article-editor\b[^>]*>/)?.[0] || '';
+  const input = editor.match(/<textarea\b[^>]*class="article-text"[^>]*>/)?.[0] || '';
+  assert.match(scrollView,/\senhanced(?:\s|>)/,'the native scroll node requires enhanced mode');
+  assert.match(host,/adjust-position="{{false}}"/);
+  assert.match(input,/\sauto-height\b/);
+  assert.match(input,/adjust-position="{{adjustPosition}}"/);
+  assert.match(editor,/page\.flow\s*\?\s*'article-flow'/);
+  const css = readFileSync('miniprogram/components/article-editor/article-editor.wxss','utf8');
+  assert.match(css,/\.article-flow\s+\.article-module\s*\{[^}]*position:\s*relative\b/);
+  function handler(tag:string, event:string) {
+    const name = tag.match(new RegExp('\\sbind:?' + event + '="([^"]+)"'))?.[1];
+    assert.ok(name, `Missing ${event} binding on ${tag}`);
+    return name;
+  }
+  const moves: Array<{top:number;animated:boolean}> = [];
+  const node = {scrollTo:(options:typeof moves[number]) => moves.push(options)};
+  p.createSelectorQuery = () => ({select(){return this;},node(){return this;},exec(done:any){done([{node}]);}});
+  const scroll = (scrollTop:number) => p[handler(scrollView,'scroll')]({detail:{scrollTop}});
+  const definition = await loadComponentDefinition();
+  const patches: string[] = [];
+  const component:any = {
+    ...definition.methods, data:structuredClone(definition.data),
+    properties:{paths:{}, audioAtTop:true, keyboardHeight:0},
+    setData(update:object, done?:()=>void) {
+      patches.push(...Object.keys(update));
+      Object.assign(this.data,update);
+      done?.();
+    },
+    triggerEvent(name:string, detail:unknown) { return p[handler(host,name)]({detail}); },
+  };
+  const deliverChapter = () => definition.observers['chapter, paths, width, audioAtTop']
+    .call(component,structuredClone(p.data.article),{},360);
+  deliverChapter();
+  assert.equal(component.data.pages.length,1);
+  const [flow] = component.data.pages;
+  assert.equal(flow.flow,true);
+  assert.equal(flow.modules.length,22);
+  const {id,blockId:block,text} = flow.modules[5];
+  const currentTarget = {dataset:{id,block}};
   scroll(650);
-  const chapter=structuredClone(p.data.article);
-  chapter.content[0].text+='字';
-  (wx as any).cloud.callFunction=async()=>({result:{revisionId:'saved',version:3}});
-  p.onArticleChange({detail:{chapter,typingBlock:chapter.content[0].blockId}});
-  scroll(880);
-  assert.equal(p.data.articleScrollTop,650,'the node need not echo a scroll event');
+  component[handler(input,'focus')]({currentTarget});
+  assert.equal(component.data.editingBlock,block);
+  assert.equal(component.data.focusRequest,'');
+  p.fullWindowHeight = 844;
+  p.onKeyboardHeight({detail:{height:320}});
+  component.properties.keyboardHeight = p.data.keyboardHeight;
+  definition.observers.keyboardHeight.call(component);
+  assert.equal(p.data.articleScrollTop,650);
+  patches.length = 0;
+  const value = text.slice(0,4)+'测试'+text.slice(4);
+  component[handler(input,'input')]({currentTarget,detail:{value,cursor:6}});
+  assert.equal(p.articlePending.content[5].text,value);
+  assert.deepEqual(moves,[],'visible text needs no scripted scroll');
+  scroll(895);
+  assert.equal(p.data.articleScrollTop,650,'native correction need not echo a scroll event');
+  (wx as any).cloud.callFunction = async () => ({result:{revisionId:'saved',version:3}});
   assert.equal(await p.flushArticle(),true);
-  scroll(920);
+  assert.equal(p.data.article.content[5].text,value);
+  deliverChapter();
+  assert.equal(component.data.caretCursor,6);
+  assert.deepEqual(patches.filter(key => /^(pages|focusRequest|selectionCursor)/.test(key)),[],
+    'ordinary typing and save must not replace the paragraph or reset its cursor');
+  scroll(970);
   assert.deepEqual(moves,[{top:650,animated:false},{top:650,animated:false}]);
   assert.equal(p.data.articleScrollTop,650);
-  p.onArticleTouchStart();scroll(925);
-  assert.equal(p.data.articleScrollTop,925);
+  p[handler(scrollView,'touchstart')]();
+  scroll(850);
+  assert.equal(p.data.articleScrollTop,850);
   assert.equal(moves.length,2);
+  assert.equal(component.data.editingBlock,block);
 });
 
 test('a late scroll node cannot pull the editor back after touch, explicit navigation or keyboard dismissal',async()=>{

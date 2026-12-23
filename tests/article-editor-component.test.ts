@@ -2,16 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { articleChapter } from '../miniprogram/services/articleModules';
-
-let componentDefinition: any;
-async function loadComponentDefinition() {
-  if (componentDefinition) return componentDefinition;
-  const previous = (globalThis as any).Component;
-  (globalThis as any).Component = (value: unknown) => { componentDefinition = value; };
-  try { await import('../miniprogram/components/article-editor/article-editor'); }
-  finally { (globalThis as any).Component = previous; }
-  return componentDefinition;
-}
+import { loadComponentDefinition } from './helpers/article-editor';
 
 test('typing updates layout geometry without resetting the native textarea value or caret', async () => {
   const definition = await loadComponentDefinition();

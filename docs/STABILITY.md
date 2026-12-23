@@ -28,7 +28,7 @@
 
 ## 回归与视觉验收
 
-`npm run check` 执行类型检查与全部测试，GitHub 的 **Typecheck and regression tests** 使用同一命令。`npm run test:regressions -- cover|images|questions|storage` 可跑专项，省略分组跑全部登记回归。登记文件缺失会报错，不能悄悄少跑。
+`npm run check` 执行类型检查与全部测试，GitHub 的 **Typecheck and regression tests** 使用同一命令。`npm run test:regressions -- editor|cover|images|questions|storage` 可跑专项，省略分组跑全部登记回归。登记文件缺失会报错，不能悄悄少跑。
 
 | 用户曾遇到的问题 | 回归位置 | 实际页面验证 |
 | --- | --- | --- |
@@ -38,6 +38,17 @@
 | 保存后误报失败、刷新丢历史 | story-command-recovery、cloud-save-regression、story-state-transport、page-handlers | 保存→重开→恢复版本；清理测试增量，不能覆盖他人期间新增内容。 |
 
 单元测试不证明生成图片的美观和物理合理性；实际视觉验收仍按 AGENTS.md 执行。CI 不调用付费模型、不连接云数据库，不持有生产密钥。
+
+### 正文编辑验收
+
+开发版 `0.1.1224b` 对应本机标签 `editor-stable-0.1.1224b`。用户在 2026-12-24 确认输入后的跳动已经解决。改动前后分别核对整章连续排版和光标位置。
+
+1. 打开有多个历史印刷页的长章，滚到中间。检查空白页不会隔开段落、最后一行可见，图片和声音入口仍可用。
+2. 点中屏幕内可见段落的中间，确认键盘弹出、光标落在点按处。连续输入几个字，停笔等到云端保存完成。原行可见时，点选、普通输入、保存回执都不应把它顶走。
+3. 立刻手动滑动，确认不会被拉回。再试换段、段尾换行、收键盘和切章。新行被遮挡时只滚到能看见的位置，旧章节的延迟事件不能挪动新章节。
+4. 只撤回本次测试增量，等到保存、退出重开后比对原文。记录版本、设备、实测步骤及未验收项。模拟器的键盘高度和滚动偏移模拟不能替代真机输入法。
+
+专项命令为 `npm run test:regressions -- editor`。其中 `tests/article-navigation.test.ts` 按模板绑定调用真实组件和页面处理函数，用模拟节点重放输入和保存前后的额外滚动。定位回退时先用 `git diff editor-stable-0.1.1224b HEAD -- miniprogram/components/article-editor miniprogram/pages/book miniprogram/services/articleEditorLayout.ts miniprogram/services/articleModules.ts` 比较，保留其后的其他功能和用户修改。
 
 ## 新预览必须留下证据
 

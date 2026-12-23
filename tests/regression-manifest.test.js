@@ -6,3 +6,10 @@ test('every historical regression group remains executable and missing files fai
   assert.throws(()=>regressionFiles(process.cwd(),'typo'),/Unknown/);
   assert.throws(()=>regressionFiles('/nonexistent-regression-fixture'),/Missing/);
 });
+
+test('the editor suite always covers layout, input, saving and the page bindings', () => {
+  const files = regressionFiles(process.cwd(), 'editor');
+  for (const name of ['article-editor-layout','article-editor-component','article-modules','article-navigation','excerpt-more-actions']) {
+    assert.ok(files.includes(`tests/${name}.test.ts`), `Missing editor regression: ${name}`);
+  }
+});
