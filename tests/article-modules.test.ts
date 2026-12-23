@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {articleChapter,appendArticleText,changeArticleText,moveArticleModule,removeArticleModule,addArticlePhoto,insertArticlePhotoAfter,mergeArticleTextModules,insertArticleTextAfter} from '../miniprogram/services/articleModules';
+import {prepareArticleForSave,articleChapter,appendArticleText,changeArticleText,moveArticleModule,removeArticleModule,addArticlePhoto,insertArticlePhotoAfter,mergeArticleTextModules,insertArticleTextAfter} from '../miniprogram/services/articleModules';
 import { articleEditorPages } from '../miniprogram/services/articleEditorLayout';
 import {groupAccountActivity} from '../miniprogram/services/accountActivity';
 const base=()=>articleChapter({id:'chapter-test',title:'纸船',memoryIds:[],content:[{text:'第一句'}]});
@@ -13,13 +13,17 @@ test('multiline updates without a Return cursor preserve existing line breaks',(
  assert.equal(before.content[0].text,'第一句');
  assert.equal(articleChapter(chapter).content[0].text,value,'reopening preserves trailing newlines');
 });
-test('typing preserves the editor hierarchy while print layout repaginates',()=>{
+test('typing leaves all sheets unchanged until the package is saved',()=>{
  const before=articleChapter({id:'chapter-many',title:'',memoryIds:[],content:[{text:'a'},{text:'b'},{text:'c'}]});
  const id=before.content[1].blockId;
  const positions=articleEditorPages(before,.4,{}).map(p=>({id:p.id,modules:p.modules.map(m=>m.id)}));
  const {chapter}=changeArticleText(before,id,'middle\n'+'long text '.repeat(300));
  assert.deepEqual(articleEditorPages(chapter,.4,{}).map(p=>({id:p.id,modules:p.modules.map(m=>m.id)})),positions);
- assert.ok(chapter.layout.pages.length>before.layout.pages.length);
+ assert.deepEqual(chapter.layout,before.layout);
+ const stored=prepareArticleForSave(chapter,before);
+ assert.ok(stored.layout.pages.length>before.layout.pages.length);
+ assert.deepEqual(stored.content,chapter.content);
+ assert.deepEqual(chapter.layout,before.layout);
  assert.equal(chapter.content[2].text,'c');assert.equal(chapter.content.length,3);
 });
 test('move and resize preserve content and clamp geometry to the page',()=>{
@@ -53,10 +57,10 @@ test('generated image keeps AI attribution in the chapter package',()=>{
  assert.equal(base().content.length,1);
 });
 
-test('typing grows ordinary text space without mutating the previous version',()=>{
+test('saving grows ordinary print space without mutating the previous version',()=>{
  const before=base();
  const after=changeArticleText(before,before.content[0].blockId,'纸船与灯塔'.repeat(35)).chapter;
- assert.ok(after.layout.pages[0].modules[0].rect.height>before.layout.pages[0].modules[0].rect.height);
+ assert.ok(prepareArticleForSave(after,before).layout.pages[0].modules[0].rect.height>before.layout.pages[0].modules[0].rect.height);
  assert.equal(before.content[0].text,'第一句');
 });
 test('typing preserves manually arranged image and text geometry',()=>{

@@ -194,12 +194,9 @@ test("架构三：触摸按区域归属，浮层显隐不改变正文高度", ()
 });
 
 test("架构四：光标跟随按来源归属，键盘弹起/点选/排版重算不许把正文往上弹", () => {
-  assert.ok(editorTs.includes("revealCaret(reason: 'input'|'caret'|'keyboard'|'layout' = 'input')"), "光标测量带明确的来源标签");
-  assert.ok(editorTs.includes("top:bottom-lineHeight, bottom, reason"), "caret 事件把来源带给页面");
-  assert.ok(editorTs.includes("this.revealCaret('keyboard')"), "键盘弹起标为 keyboard");
-  assert.ok(editorTs.includes("this.revealCaret('caret')"), "点击定位光标标为 caret");
-  assert.ok(editorTs.includes("this.syncGeometry('input')"), "打字才标为 input");
-  assert.ok(editorTs.includes("render(afterRender?: () => void, reason: 'input'|'caret'|'keyboard'|'layout' = 'layout')"), "排版重算默认标为 layout");
+  assert.ok(!editorTs.includes("this.readCaret()"), "原生点选不再脚本读取光标");
+  assert.ok(!editorTs.includes("this.revealCaret('keyboard')"), "键盘显隐不写定位");
+  assert.ok(editorTs.includes("this.revealCaret(true)"), "回车分段只定位新段首行");
   assert.ok(bookTs.includes("if (caret.reason && caret.reason !== 'input') return;"), "页面只让打字的光标移动接管滚动，没标来源的旧事件保持原行为");
   const reasonGuard = bookTs.indexOf("if (caret.reason && caret.reason !== 'input') return;");
   const follow = bookTs.indexOf("this.setArticleScrollTop(viewport.scrollTop + delta)");

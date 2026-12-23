@@ -18,10 +18,7 @@ Component({
         }).exec();
       });
     },
-    keyboardHeight(height: number) {
-      // 键盘弹起只是布局变化，不是用户在打字：明确标注来源，页面不会因此接管滚动。
-      if (height > 0) this.revealCaret('keyboard'); else this.data.caretRequest++;
-    },
+    keyboardHeight() { this.data.caretRequest++; },
     'chapter, paths, width, audioAtTop': function(chapter: ManuscriptChapter, _paths: Record<string, string>, width: number) {
       if (!Array.isArray(chapter?.content)) return;
       try {
@@ -29,7 +26,8 @@ Component({
         // textarea mounted so that this acknowledgement cannot steal its caret.
         const current = this.data.current as ArticleChapter | null;
         const scale = Math.max(0.1, width / 900);
-        if (current?.id === chapter.id && JSON.stringify(current) === JSON.stringify(chapter) && this.data.scale === scale) {
+        if (current?.id === chapter.id && JSON.stringify({...current, layout:undefined}) === JSON.stringify({...chapter, layout:undefined}) && this.data.scale === scale) {
+          this.data.current = articleChapter(chapter);
           this.syncGeometry(); return;
         }
         if (current?.id !== chapter.id) {
@@ -58,50 +56,56 @@ Component({
       const { id, measure } = event.currentTarget.dataset;
       const height = Number(event.detail.height);
       if (!Number.isFinite(height) || height <= 0) return;
-      const module = this.pageModels()?.flatMap(page => page.modules).find(item => item.id === id);
-      // Ignore measurements from an old chapter, width or text value.
-      if (!module || module.measurementKey !== measure) return;
+      const flow = this.data.pages[0]?.flow;
+      if (!flow) {
+        const module = this.pageModels()?.flatMap(page => page.modules).find(item => item.id === id);
+        if (!module || module.measurementKey !== measure) return;
+      }
       this.data.textHeights ||= {};
       const previous = this.data.textHeights[id];
       if (previous?.key === measure && previous.height === height) return;
       this.data.textHeights[id] = { key: measure, height };
-      this.syncGeometry();
+      if (!flow) this.syncGeometry();
+      // linechange can precede input. Wait for the cursor from the same native
+      // edit, and never scroll for a focus event, a deletion or an unchanged row.
+      const active = this.data.editingBlock;
+      if (active && this.data.selected === id && previous && height > previous.height + 1) {
+        wx.nextTick(() => {
+          if (active === this.data.editingBlock && this.data.selected === id) this.revealCaret();
+        });
+      }
     },
-    render(afterRender?: () => void, reason: 'input'|'caret'|'keyboard'|'layout' = 'layout') {
+    render(afterRender?: () => void) {
       const pages = this.pageModels();
       if (pages) {
         const marked = pages.map((page: any) => ({ ...page,
           modules: page.modules.map((module: any) => ({ ...module, multiSelected: (this.data.mergeIds || []).includes(module.blockId) })) }));
-        this.setData({ pages: marked }, () => {
-          this.revealCaret(reason);
-          afterRender?.();
-        });
+        this.setData({ pages: marked }, afterRender);
       }
     },
-    syncGeometry(reason: 'input'|'caret'|'keyboard'|'layout' = 'layout') {
+    syncGeometry() {
       const pages = this.pageModels();
       if (!pages || pages.length !== this.data.pages.length || pages.some((page: any, index: number) =>
-        page.modules.map((module: any) => module.id).join('|') !== this.data.pages[index].modules.map((module: any) => module.id).join('|'))) {
+        page.flow !== this.data.pages[index].flow || page.modules.map((module: any) => module.id).join('|') !== this.data.pages[index].modules.map((module: any) => module.id).join('|'))) {
         this.render(); return false;
       }
       const patch: Record<string, number | string> = {};
       pages.forEach((page: any, pageIndex: number) => {
-        if (page.height !== this.data.pages[pageIndex].height) patch[`pages[${pageIndex}].height`] = page.height;
+        if (!page.flow && page.height !== this.data.pages[pageIndex].height) patch[`pages[${pageIndex}].height`] = page.height;
         page.modules.forEach((module: any, moduleIndex: number) => {
           const previous = this.data.pages[pageIndex].modules[moduleIndex];
           if (module.style !== previous.style) patch[`pages[${pageIndex}].modules[${moduleIndex}].style`] = module.style;
           if (module.fontStyle !== previous.fontStyle) patch[`pages[${pageIndex}].modules[${moduleIndex}].fontStyle`] = module.fontStyle;
-          if (module.measurementKey !== previous.measurementKey) patch[`pages[${pageIndex}].modules[${moduleIndex}].measurementKey`] = module.measurementKey;
+          if (!page.flow && module.measurementKey !== previous.measurementKey) patch[`pages[${pageIndex}].modules[${moduleIndex}].measurementKey`] = module.measurementKey;
           if (module.path !== previous.path) patch[`pages[${pageIndex}].modules[${moduleIndex}].path`] = module.path;
         });
       });
-      if (Object.keys(patch).length) this.setData(patch, () => this.revealCaret(reason));
-      else this.revealCaret(reason);
+      if (Object.keys(patch).length) this.setData(patch);
       return true;
     },
     beginEditing(event: WechatMiniprogram.TextareaFocus) {
       if (this.data.multiSelect) {this.dismissKeyboard(); wx.hideKeyboard(); return;}
-      if (this.data.editingBlock !== event.currentTarget.dataset.block) this.data.caretCursor = null;
+      if (this.data.focusRequest !== event.currentTarget.dataset.block) this.data.caretCursor = null;
       const { block, id } = event.currentTarget.dataset;
       this.data.editingBlock = block;
       this.data.caretRequest++;
@@ -109,29 +113,18 @@ Component({
       this.setData({ selected: id, focused: block,
         ...(this.data.focusRequest && this.data.focusRequest !== block ? {focusRequest: '', selectionCursor: -1} : {}) });
       this.triggerEvent('selectmodule', {id});
-      this.readCaret();
     },
-    readCaret() {
+    // Native text input owns the cursor. Only a confirmed end or the first
+    // line of a newly split paragraph has a known vertical position.
+    revealCaret(firstLine = false) {
       const blockId = this.data.editingBlock;
-      if (!blockId) return;
+      const chapter = this.data.current;
+      if (!this.properties.keyboardHeight || !blockId || !chapter) return;
+      const text = chapter.content.find(item => item.blockId === blockId)?.text;
+      if (text === undefined || this.data.caretCursor !== (firstLine ? 0 : text.length)) return;
+      const module = this.data.pages[0]?.modules.find((item: any) => item.blockId === blockId);
+      if (!module) return;
       const request = ++this.data.caretRequest;
-      const apply = (cursor: number) => {
-        if (request !== this.data.caretRequest || blockId !== this.data.editingBlock) return;
-        this.data.caretCursor = cursor; this.revealCaret('caret');
-      };
-      // Reading the native range preserves a tap in the middle of a long paragraph.
-      if (wx.getSelectedTextRange) wx.getSelectedTextRange({success: range => apply(range.end)});
-    },
-    /** 只有打字引起的光标移动才允许页面跟着滚；键盘弹起、点选、排版重算一律不抢用户视线。 */
-    revealCaret(reason: 'input'|'caret'|'keyboard'|'layout' = 'input') {
-      const blockId = this.data.editingBlock;
-      if (!this.properties.keyboardHeight || !blockId || this.data.caretCursor === null) return;
-      const chapter = this.data.current as ArticleChapter | null;
-      const module = this.pageModels()?.flatMap(page => page.modules).find(item => item.blockId === blockId);
-      if (!chapter || !module || module.kind !== 'text') return;
-      const request = ++this.data.caretRequest;
-      // auto-height 的真实下沿仅在光标明确位于段尾时代表当前行。
-      if (reason !== 'input' || this.data.caretCursor !== module.text.length) return;
       const query = this.createSelectorQuery();
       query.select(`#article-input-${module.id}`).boundingClientRect();
       query.exec(results => {
@@ -139,8 +132,8 @@ Component({
         const input = results[0] as {top:number;height:number} | null;
         if (!input || !Number.isFinite(input.top) || !Number.isFinite(input.height) || input.height <= 0) return;
         const lineHeight = Math.max(12, module.fontSize * this.data.scale) * 1.6;
-        const bottom = input.top + input.height;
-        this.triggerEvent('caret', {chapterId:chapter.id, top:bottom-lineHeight, bottom, reason});
+        const bottom = input.top + (firstLine ? lineHeight : input.height);
+        this.triggerEvent('caret', {chapterId:chapter.id, top:bottom-lineHeight, bottom, reason:'input'});
       });
     },
     playAudio(event: WechatMiniprogram.TouchEvent) { const id=event.currentTarget.dataset.id;this.setData({selected:id});this.triggerEvent('selectmodule',{id});this.triggerEvent('playaudio',{id}); },
@@ -160,8 +153,8 @@ Component({
         }
         this.clear();
       }
+      if (block && block === this.data.editingBlock && this.data.selected === id) return;
       this.setData({ selected: id, focused: block || '' });
-      if (block === this.data.editingBlock) this.readCaret();
       this.triggerEvent('selectmodule', { id });
     },
     clear(options?: {preserveMerge?: boolean}) {
@@ -243,21 +236,22 @@ Component({
         this.data.editingBlock = changed.focused;
         this.data.caretCursor = changed.split ? 0 : cursor;
         this.data.caretRequest++;
-        this.setData({ focused: changed.focused, selected: module?.id || '', note: '' });
+        const selectionChanged = this.data.focused !== changed.focused || this.data.selected !== module?.id;
+        if (selectionChanged || this.data.note) this.setData({ focused: changed.focused, selected: module?.id || '', note: '' });
         if (changed.split) {
           const target = changed.focused;
           this.setData({ pages: this.pageModels(), focusRequest: '', selectionCursor: -1 }, () => {
             wx.nextTick(() => {
               if (this.data.current !== changed.chapter || this.data.editingBlock !== target) return;
-              this.setData({ focusRequest: target, selectionCursor: 0 }, () => this.revealCaret());
+              this.setData({ focusRequest: target, selectionCursor: 0 }, () => this.revealCaret(true));
             });
           });
         } else {
           if (this.data.selectionCursor !== -1) this.setData({ selectionCursor: -1 });
-          this.syncGeometry('input');
+          if (!this.data.pages[0]?.flow) this.syncGeometry();
         }
         this.publish();
-        this.triggerEvent('selectmodule',{id:module?.id || ''});
+        if (selectionChanged) this.triggerEvent('selectmodule',{id:module?.id || ''});
       } catch (error) { this.setData({ note: error instanceof Error ? error.message : '没有写入，请重试' }); }
     },
     dismissKeyboard() {

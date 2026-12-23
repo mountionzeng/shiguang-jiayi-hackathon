@@ -13,7 +13,7 @@ import { articleDocumentRequest, articleDocumentSections } from '../../services/
 import { saveWritingDocument } from '../../services/writingStory';
 import { newStoryId } from '../../services/storyRecords';
 import { organizeInlineAnswer } from '../../services/memoryOrganizerService';
-import { articleChapter, addArticlePhoto, appendArticleText, insertArticleTextAfter, insertArticlePhotoAfter, insertArticleAudioAfter, type ArticleChapter } from '../../services/articleModules';
+import { articleChapter, prepareArticleForSave, addArticlePhoto, appendArticleText, insertArticleTextAfter, insertArticlePhotoAfter, insertArticleAudioAfter, type ArticleChapter } from '../../services/articleModules';
 import { dailyCompanionOpening, dailyOpeningMessages, dailyAnswerKind, organizeFeeling } from '../../services/xiaoyiDailyCompanion';
 import { saveArticle, isArticleRejected, type ArticleSaveRequest } from '../../services/articleService';
 import { mergeArticleChanges, mergeBookChanges, sameArticleContent, sameDraftValue, DraftMergeConflict } from '../../services/draftMerge';
@@ -344,6 +344,14 @@ Page({
     this.setData({ articleShareUrl: '', ...(this.data.sentenceReview ? { sentenceReview: null } : {}) });
     const incoming = event.detail.chapter;
     const latest = this.articlePending || this.data.article;
+    const active = this.data.mediaSelectedBlock;
+    if (active && !event.detail.titleChanged && !this.data.multiSelect) {
+      const block = incoming.content.find(item => item.blockId === active);
+      const excerptText = block?.text?.trim() || '';
+      if (block && excerptText !== this.data.excerptText) {
+        this.setSelection('module', {excerptText, excerptModuleId: excerptText ? this.articleChatModuleId : '', excerptSavedId: ''});
+      }
+    }
     // The child edits body/layout; its title may predate a still-debounced title input.
     this.articlePending = !event.detail.titleChanged && latest?.id === incoming.id && latest.title !== incoming.title
       ? { ...incoming, title: latest.title } : incoming;
@@ -385,6 +393,9 @@ Page({
     if (!this.articlePending && !this.articleAttempt) return true;
     const story = this.story;
     if (!story?.currentRevisionId || !story.version) return false;
+    if (!this.articleAttempt && this.articlePending) {
+      this.articlePending = prepareArticleForSave(this.articlePending, this.data.article);
+    }
     const snapshot = this.articlePending!;
     if (!this.articleAttempt) this.articleAttempt = { requestId: `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`,
       storyId: story.id, revisionId: this.articleBase?.revisionId ?? story.currentRevisionId,
@@ -928,10 +939,8 @@ Page({
   onResize(event: { size: { windowHeight: number; windowWidth: number } }) {
     const size = event.size;
     // 部分机型收起键盘不回调 0 值；窗口高度回升时清掉滞留的键盘高度，避免底部留白。
-    if (this.data.keyboardHeight && size.windowHeight > this.lastWindowHeight + 2) {
-      this.articleCaretEpoch++;
-      this.setData({ keyboardHeight: 0 });
-    }
+    const closed = this.data.keyboardHeight && size.windowHeight > this.lastWindowHeight + 2 &&
+      size.windowHeight >= this.fullWindowHeight - 2;
     this.lastWindowHeight = size.windowHeight;
     // Keyboard resize events may arrive before the height event. Never adopt the
     // shrunken same-width viewport as the next baseline, or subtract the IME twice.
@@ -940,7 +949,7 @@ Page({
       this.fullWindowHeight = wx.getWindowInfo().screenHeight || size.windowHeight + this.data.keyboardHeight;
       this.updateBookNavigation();
     }
-    this.updateViewport();
+    this.updateViewport(closed ? 0 : this.data.keyboardHeight);
   },
   updateBookNavigation() {
     const window = wx.getWindowInfo();
@@ -959,12 +968,15 @@ Page({
       showCancel:retryLoad || retrySave, confirmText:retryLoad ? '重新加载' : retrySave ? '重试保存' : '知道了',
       success:result=>{if(result.confirm && !this.unloaded) {if(retryLoad) this.retryLoad(); else if(retrySave) void this.saveCurrentArticle();}}});
   },
-  updateViewport() {
-    if (!this.fullWindowHeight) return;
-    // One owner for keyboard avoidance: shrink the actual scroll viewport.
-    // Native page panning leaves its scroll end underneath the keyboard.
-    const viewportHeight = Math.max(180, this.fullWindowHeight - this.data.keyboardHeight);
-    if (viewportHeight !== this.data.viewportHeight) this.setData({ viewportHeight });
+  updateViewport(height?: number) {
+    const keyboardHeight = height ?? this.data.keyboardHeight;
+    // Apply the viewport and the keyboard CSS class together. Removing the
+    // bottom clearance before shrinking the viewport clamps the scroll offset.
+    const viewportHeight = this.fullWindowHeight
+      ? Math.max(180, this.fullWindowHeight - keyboardHeight) : this.data.viewportHeight;
+    if (keyboardHeight === this.data.keyboardHeight && viewportHeight === this.data.viewportHeight) return;
+    this.articleCaretEpoch++;
+    this.setData({keyboardHeight, viewportHeight});
   },
   /** 选中态的唯一写入口：手势、键盘、面板都不许顺手改选区；改一次就作废挂起的自动滚动。 */
   setSelection(source: 'module'|'multiselect'|'cancel'|'action'|'chapter', patch: Record<string, unknown>) {
@@ -3438,8 +3450,7 @@ Page({
   },
   onKeyboardHeight(event: { detail: { height: number } }) {
     const keyboardHeight = Math.max(0, event.detail.height || 0);
-    if (keyboardHeight !== this.data.keyboardHeight) { this.articleCaretEpoch++; this.setData({ keyboardHeight }); }
-    this.updateViewport();
+    this.updateViewport(keyboardHeight);
   },
   onVersionName(event: WechatMiniprogram.Input) { this.setData({ versionName: event.detail.value }); },
   bufferedDraft(): BiographyDraft | undefined {

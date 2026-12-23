@@ -69,7 +69,7 @@ export function changeArticleText(input: ArticleChapter, blockId: string, value:
     }
     page.modules.splice(position + 1, 0, { ...source, id: textModule(id, rect).id,
       bind: { blockId: id }, rect, contentHeight: rect.height });
-    fitArticleText(next, blockId); fitArticleText(next, id);
+    fitArticleText(next, blockId, id);
     // Positioned layouts do not auto-flow; carry overflow to an adjacent page.
     for (let i = 0; i < next.layout.pages.length; i++) {
       const current = next.layout.pages[i];
@@ -84,7 +84,6 @@ export function changeArticleText(input: ArticleChapter, blockId: string, value:
     return { chapter: next, focused: id, split: true };
   }
   next.content[index] = { ...original, text: normalized };
-  fitArticleText(next, blockId);
   return { chapter: next, focused: blockId, split: false };
 }
 /** Confirm an exact edit without normalizing any surrounding text. */
@@ -205,21 +204,33 @@ export function insertArticlePhotoAfter(input: ArticleChapter, blockId: string, 
 }
 
 /** Grow ordinary text modules with their content; keep deliberately positioned layouts. */
-function fitArticleText(chapter: ArticleChapter, blockId: string) {
-  const module = chapter.layout.pages.flatMap(page => page.modules).find(m => m.kind === 'text' && 'blockId' in m.bind && m.bind.blockId === blockId);
-  if (!module || module.kind !== 'text' || module.positioned) return;
-  // Persist print geometry; the editor keeps a separate continuous input surface.
-  const manualLayout = chapter.layout.pages.some(page => page.modules.some(m => m.positioned || m.rect.x !== 48 || m.rect.width !== 804));
-  if (manualLayout) return;
-  const text = chapter.content.find(block => block.blockId === blockId)?.text || '';
-  const charsPerRow = Math.max(1, Math.floor(module.rect.width / module.fontSize));
-  const rows = text.split('\n').reduce((total, line) => total + Math.max(1, Math.ceil(line.length / charsPerRow)), 0);
-  const maxHeight = 1000;
-  module.rect.height = Math.min(maxHeight, Math.max(110, Math.ceil(rows * module.fontSize * 1.6 + 16)));
-  module.contentHeight = module.rect.height;
+// Only the stored chapter package needs 900×1200 sheets. A keystroke never
+// moves an existing paragraph or changes the editing surface's parent.
+export function prepareArticleForSave(chapter: ArticleChapter, previous: ArticleChapter | null) {
+  if (!previous || previous.id !== chapter.id) return chapter;
+  const original = new Map(previous.content.map(block => [block.blockId, block.text]));
+  const changed = chapter.content.filter(block => typeof block.text === 'string' && original.has(block.blockId) && original.get(block.blockId) !== block.text);
+  if (!changed.length) return chapter;
+  const next = clone(chapter);
+  return fitArticleText(next, ...changed.map(block => block.blockId)) ? next : chapter;
+}
+
+function fitArticleText(chapter: ArticleChapter, ...blockIds: string[]) {
   const modules = chapter.layout.pages.flatMap(page => [...page.modules].sort((a,b) => a.rect.y-b.rect.y || a.rect.x-b.rect.x));
+  if (modules.some(m => m.positioned || m.rect.x !== 48 || m.rect.width !== 804)) return false;
+  const ids = new Set(blockIds);
+  const texts = new Map(chapter.content.map(block => [block.blockId, block.text]));
+  for (const module of modules) {
+    if (module.kind !== 'text' || !('blockId' in module.bind) || !ids.has(module.bind.blockId)) continue;
+    const text = texts.get(module.bind.blockId) || '';
+    const columns = Math.max(1, Math.floor(module.rect.width / module.fontSize));
+    const rows = text.split('\n').reduce((total, line) => total + Math.max(1, Math.ceil(line.length / columns)), 0);
+    module.rect.height = Math.min(1000, Math.max(110, Math.ceil(rows * module.fontSize * 1.6 + 16)));
+    module.contentHeight = module.rect.height;
+  }
   chapter.layout.pages = [{label:'1',modules:[]}];
   for (const item of modules) place(chapter,item);
+  return true;
 }
 export function appendArticleText(input: ArticleChapter, text: string): ArticleChapter {
   let next = clone(input);

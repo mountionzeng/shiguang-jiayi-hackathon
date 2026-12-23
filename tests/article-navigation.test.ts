@@ -829,3 +829,14 @@ test('leaving inline audio while its URL loads prevents stale playback',async t=
   p.releaseArticleAudio();resolve({result:{url:'https://example.test/audio.wav'}});await running;
   assert.equal(created,0);assert.equal(p.data.mediaAudioState,'idle');
 });
+
+test('opening and closing the keyboard resize the scroll area and clearance in one patch',async()=>{
+  const {p}=await setup();await open(p,'a');
+  p.fullWindowHeight=844;
+  const changes:any[]=[];
+  const set=p.setData.bind(p);
+  p.setData=(patch:any)=>{changes.push(patch);set(patch);};
+  p.onKeyboardHeight({detail:{height:330}});
+  p.onKeyboardHeight({detail:{height:0}});
+  assert.deepEqual(changes,[{keyboardHeight:330,viewportHeight:514},{keyboardHeight:0,viewportHeight:844}]);
+});
