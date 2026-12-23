@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { articleChapter, insertArticleTextAfter } from '../miniprogram/services/articleModules';
 import { PERSONAL_QUESTIONS, SHARED_QUESTIONS } from '../miniprogram/domain/interview';
 import {
-  dailyCompanionOpening, dailyCompanionAck, dailyCompanionWaiting,
+  dailyCompanionOpening, dailyOpeningMessages,
   dailyAnswerKind, empathyFor, organizeFeeling, questionFor,
 } from '../miniprogram/services/xiaoyiDailyCompanion';
 
@@ -18,11 +18,15 @@ test('开场：先接住情绪，再抛出贴着这段文字的每日一问，�
   assert.equal(opening.question, questionFor(FICTIONAL, FIXED_DAY).text);
   assert.equal(opening.questionId, questionFor(FICTIONAL, FIXED_DAY).id);
   assert.match(opening.question, /羡慕|比|自己|那个人/, '题面顺着选中文字的情绪往下问');
-  assert.equal(opening.welcome.startsWith(opening.empathy), true);
-  assert.ok(opening.welcome.indexOf('每日一问 · ') > opening.welcome.indexOf(opening.empathy));
-  assert.equal(opening.welcome.includes(FICTIONAL), false);
-  assert.equal(opening.welcome.includes('这段文字已带进来了'), false);
-  assert.match(opening.welcome, /每日一问 · /);
+  // 开场不是面板上一行写死的字，而是两条对话消息，跟「每日一问」的问答格式一样。
+  const messages = dailyOpeningMessages(opening);
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].text, opening.empathy);
+  assert.equal(messages[1].text, opening.question);
+  assert.equal(messages[1].label, '每日一问');
+  assert.equal(messages.some(item => item.text.includes(FICTIONAL)), false, '不复述原文');
+  assert.equal(messages.some(item => item.text.includes('这段文字已带进来了')), false);
+  assert.equal(messages.some(item => /每日一问 · /.test(item.text)), false, '不把标签写进字里冒充对话');
   assert.match(empathyFor(FICTIONAL), /羡慕/);
   assert.equal(empathyFor('【虚构】一张蓝色的纸船'), '能写下来就不容易，小忆在这儿听着，慢慢说。');
 });
@@ -58,10 +62,11 @@ test('截图场景：选中一段写「羡慕她能在好环境里成长」的�
   const opening = dailyCompanionOpening(source, FIXED_DAY);
   assert.equal(picked.topic, 'envy', '认出这段文字说的是羡慕，不是家、路、菜');
   assert.match(picked.text, /羡慕|比|自己|那个人/);
-  assert.doesNotMatch(opening.welcome, /你最早记得的那个家|最常走的是哪一条路/);
-  assert.doesNotMatch(opening.welcome, /这段文字已带进来了/);
-  assert.equal(opening.welcome.includes(source), false, '不复述原文');
-  assert.match(opening.welcome, /每日一问 · /);
+  const openingText = dailyOpeningMessages(opening).map(item => item.text).join('\n');
+  assert.doesNotMatch(openingText, /你最早记得的那个家|最常走的是哪一条路/);
+  assert.doesNotMatch(openingText, /这段文字已带进来了/);
+  assert.equal(openingText.includes(source), false, '不复述原文');
+  assert.equal(dailyOpeningMessages(opening)[1].label, '每日一问');
   assert.match(opening.empathy, /羡慕/, '先接住情绪');
 });
 
@@ -125,16 +130,24 @@ async function setup() {
   }
   const stored = new Map<string, any>();
   const cloudCalls: any[] = [];
+  // 模拟已授权且云端就绪的账号，让在线 AI 对话链路能跑（响应仍是注入的，不是真实模型）。
+  stored.set('aiConsentDecision', { granted: true, version: 1, decidedAt: '2026-12-23T00:00:00.000Z' });
+  (globalThis as any).getApp = () => ({ globalData: { cloudReady: true, aiReady: true } });
   (globalThis as any).wx = {
     getStorageSync: (key: string) => structuredClone(stored.get(key)),
     setStorageSync: (key: string, value: any) => stored.set(key, JSON.parse(JSON.stringify(value))),
     removeStorageSync: (key: string) => stored.delete(key),
     showToast() {}, disableAlertBeforeUnload() {}, hideKeyboard() {},
     createSelectorQuery: () => ({ select: () => ({ fields: () => ({ exec: () => {} }), boundingClientRect: () => ({ exec: () => {} }) }), exec: () => {} }),
+    // 注入的可控响应，模拟在线 AI 接话；不是真实模型调用、不产生费用。
     cloud: { callFunction: async ({ name, data }: any) => {
       cloudCalls.push({ name, data });
       if (name === 'storyBooks') return { result: { revisionId: 'revision-saved', version: 3 } };
-      throw new Error('opening must be free');
+      if (name === 'chatInterview' && data?.action === 'articleTurn') {
+        return { result: { turnId: data.turnId, status: 'ready',
+          reply: '【模拟】小忆接着问：那时候你最希望谁在旁边？' } };
+      }
+      throw new Error('unexpected cloud call');
     } },
   };
   const p: any = { ...definition, data: structuredClone(definition.data),
@@ -158,42 +171,51 @@ async function setup() {
   return { p, cloudCalls, stored };
 }
 
-test('完整对话模拟：打开→接住情绪+每日一问→说出新感受→整理回填选中页，全程零在线调用', async () => {
+test('完整对话模拟：打开→两条开场气泡→在线 AI 接话→新感受整理回填选中页', async () => {
   const { p, cloudCalls } = await setup();
   await p.openXiaoyi();
-  const welcome = String(p.data.xiaoyiWelcome);
-  assert.equal(welcome.includes(FICTIONAL), false, '不复述选中原文');
-  assert.equal(welcome.includes('这段文字已带进来了'), false);
-  assert.match(welcome, /每日一问 · /);
+  // 开场是聊天里的两条气泡，与「每日一问」的问答格式一致；
+  // 不再把「每日一问 · 」写成面板上一行固定的字，也不复述原文。
+  assert.equal(p.data.xiaoyiWelcome, '');
+  const opening = dailyOpeningMessages(dailyCompanionOpening(FICTIONAL));
+  assert.equal(p.data.xiaoyiMessages.length, 2);
+  assert.equal(p.data.xiaoyiMessages[0].text, opening[0].text);
+  assert.equal(p.data.xiaoyiMessages[0].label, '小忆');
+  assert.equal(p.data.xiaoyiMessages[1].text, opening[1].text);
+  assert.equal(p.data.xiaoyiMessages[1].label, '每日一问');
   assert.equal(p.xiaoyiDailyQuestion, questionFor(FICTIONAL).text, '出题贴着当前选中的这段文字');
   assert.equal(PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).some(item => item.text === p.xiaoyiDailyQuestion), false);
-  assert.deepEqual(p.data.xiaoyiMessages, [], '开场不凭空造一轮对话');
-  assert.equal(cloudCalls.filter(call => call.name === 'chatInterview').length, 0);
+  assert.equal(p.data.xiaoyiMessages.some((item: any) => /每日一问 · |这段文字已带进来了|最早记得的那个家/.test(item.text)), false);
+  assert.equal(cloudCalls.filter(call => call.name === 'chatInterview').length, 0, '开场纯本地，不花在线额度');
 
   const feeling = '嗯，其实我有点心疼那时候的自己，也不想再跟谁比了';
   p.onXiaoyiAnswerInput({ detail: { value: feeling } });
   await p.askXiaoyiQuestion();
-  assert.equal(cloudCalls.filter(call => call.name === 'chatInterview').length, 0, '不触发在线推理，不会「回复没能确认」');
+  const turns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn');
+  assert.equal(turns.length, 1, '这一句真的交给在线 AI 接话，不是本地模板');
+  assert.equal(turns[0].data.input.answer, feeling);
   assert.equal(p.data.xiaoyiAnswer, '', '发送后输入框清空');
   const messages: any[] = p.data.xiaoyiMessages;
-  assert.equal(messages[0].text, feeling);
-  assert.equal(messages[1].text, dailyCompanionAck);
-  assert.equal(messages.some(item => /没能确认|尚未完成|请稍后/.test(item.text)), false, '对话不以失败收尾');
-  assert.match(String(p.data.xiaoyiStatus), /放回选中的那一页/);
+  assert.equal(messages[messages.length - 2].text, feeling);
+  assert.equal(messages[messages.length - 1].text, '【模拟】小忆接着问：那时候你最希望谁在旁边？', 'AI 真的接住话并往下问');
+  assert.equal(messages.some(item => /接住了|没能确认|尚未完成|请稍后|在线对话暂不可用/.test(item.text)), false,
+    '不再用假「接住了」冒充回复，也不以失败收尾');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.match(String(p.data.xiaoyiStatus), /已把这句放到选中的那一页|本机草稿/);
   const texts: string[] = p.data.article.content.map((block: any) => String(block.text || ''));
   assert.equal(texts[0], FICTIONAL, '原文一字不改');
   assert.equal(texts[1], organizeFeeling(feeling), '整理后的新感受放在选中块正后方');
   assert.equal(texts[2], '【虚构】第二段，写灯塔。');
   assert.equal(p.data.article.layout.pages[0].modules.length, 3, '同一页里多出一段');
 
-  // 敷衍的一句：只接住，不往正文塞东西，也不报错
+  // 敷衍的一句：AI 照常接话，但不往正文塞东西，也不报错
   p.onXiaoyiAnswerInput({ detail: { value: '没什么耶' } });
   await p.askXiaoyiQuestion();
-  assert.equal(p.data.xiaoyiMessages.at(-1).text, dailyCompanionWaiting);
+  assert.equal(p.data.xiaoyiMessages.at(-1).text, '【模拟】小忆接着问：那时候你最希望谁在旁边？');
   assert.equal(p.data.article.content.length, 3);
   assert.equal(String(p.data.xiaoyiStatus).includes('没能确认'), false);
 
-  // 又产生新的感受：再接住、再回填一次
+  // 又产生新的感受：AI 接话后接着上一句往后排，不倒插
   p.onXiaoyiAnswerInput({ detail: { value: '后来我慢慢觉得，我们只是走的路不一样' } });
   await p.askXiaoyiQuestion();
   assert.equal(p.data.article.content.length, 4);
@@ -205,14 +227,28 @@ test('完整对话模拟：打开→接住情绪+每日一问→说出新感受�
   assert.ok(p.data.xiaoyiMessages.at(-1).sentenceEdit, '句子审阅入口仍在');
 });
 
-test('契约：欢迎语与对话分流都写在 book 页里，且没有新增按钮或云端开场', () => {
+test('契约：开场进聊天流、对话走在线 AI、只在真写进正文后回填，且没有新增按钮', () => {
   const book = readFileSync('miniprogram/pages/book/book.ts', 'utf8');
   const wxml = readFileSync('miniprogram/pages/book/book.wxml', 'utf8');
   assert.match(book, /dailyCompanionOpening\(text\)/);
+  assert.match(book, /dailyOpeningMessages\(opening\)/, '开场是两条对话消息，不是一行写死的欢迎语');
   assert.match(book, /dailyAnswerKind\(text\)/);
   assert.match(book, /insertArticleTextAfter\(chapter, anchor, organized\)/);
+  assert.match(book, /landDailyFeeling/, 'AI 接话成功后才回填');
+  assert.match(book, /xiaoyiDailyPendingFeeling/, '只有真的说了新感受才回填');
   assert.match(book, /xiaoyiDailyLastBlockId/, '连续几轮新感受按说话顺序往后排');
-  assert.match(book, /每日一问这条对话不许以「回复没能确认」收尾/);
+  assert.match(book, /在线服务没接上：如实说没接上，不伪造 AI 回复、不说「接住了」/);
+  assert.equal(/接住了，已经把你刚说的/.test(book), false, '不再每次都说「接住了」却什么都没做');
+  assert.equal(/dailyCompanionAck|dailyCompanionWaiting/.test(book), false);
   assert.equal(/xiaoyi-send/.test(wxml), true, '发送键还是原来那一个');
   assert.equal((wxml.match(/bindtap="askXiaoyiQuestion"/g) || []).length, 1);
+});
+
+test('契约：重新记录授权后不立刻重发，避开 AI_RATE_LIMITED，且不改环境变量或额度', () => {
+  const daily = readFileSync('miniprogram/services/dailyQuestion.ts', 'utf8');
+  assert.match(daily, /consentFailure\(error\)/);
+  assert.match(daily, /await recordDailyConsent\(\);[\s\S]{0,500}setTimeout\(resolve,1500\)/,
+    '授权回执与重发之间留出云端门禁要求的间隔');
+  assert.equal(/AI_MIN_INTERVAL_MS|AI_DAILY_REQUEST_LIMIT/.test(readFileSync('miniprogram/config/runtime.ts', 'utf8')), false,
+    '前端不改环境变量或额度配置');
 });

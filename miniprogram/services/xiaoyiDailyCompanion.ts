@@ -6,8 +6,6 @@ export interface DailyCompanionOpening {
   /** 顺着当前选中文字出的「每日一问」，不拿首页当天那道通用题凑数。 */
   question: string;
   questionId: string;
-  /** 面板开场显示的两行文字：先接住，再出题。 */
-  welcome: string;
 }
 
 export interface DailyContextQuestion {
@@ -135,18 +133,16 @@ export function empathyFor(sourceText: string): string {
 export function dailyCompanionOpening(sourceText: string, now = new Date()): DailyCompanionOpening {
   const picked = questionFor(sourceText, now);
   const empathy = empathyFor(sourceText);
-  return {
-    empathy,
-    question: picked.text,
-    questionId: picked.id,
-    welcome: `${empathy}\n每日一问 · ${picked.text}`,
-  };
+  return { empathy, question: picked.text, questionId: picked.id };
 }
 
-/** 回答之后的接住句：确认已放回原文所在页，不重复用户刚说的话。 */
-export const dailyCompanionAck = '接住了，已经把你刚说的放回选中的那一页。想到别的就继续写。';
-/** 还没说出新感受时的接住句：不回填、不报错、不再把问题重复一遍。 */
-export const dailyCompanionWaiting = '好，不急。想到什么再写一句，小忆在这儿听着。';
+/** 开场两句作为对话消息进聊天流，不再写成面板上一行固定的欢迎语。 */
+export function dailyOpeningMessages(opening: DailyCompanionOpening): Array<{id:string; text:string; label:string}> {
+  return [
+    { id: 'daily-opening-empathy', text: opening.empathy, label: '小忆' },
+    { id: 'daily-opening-question', text: opening.question, label: '每日一问' },
+  ];
+}
 
 /** 明确要写、要改、要整理或要落盘的说法，继续走原有的在线写作链路。 */
 const WRITING_INTENT = /改成|改为|换掉|收短|缩短|写长|写顺|润色|帮我写|代我写|写出来|起草|续写|接着写|整理成文|理一下|帮我理|放进(?:文章|书|正文|这页|章节)|生成|删掉|去掉|加一句|补一句|改得|再改|重写|改一下|写成|定稿|存为记忆|转图片|添加图片|配图/;

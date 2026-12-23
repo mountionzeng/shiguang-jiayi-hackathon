@@ -118,8 +118,13 @@ test("选中的块已失效时如实写「没定位到」，并按整章正文�
   page.data.view = "chapter";
   await page.captureXiaoyiContext();
   assert.equal(page.data.xiaoyiSelectionLabel, "没定位到，会按整章聊");
-  assert.doesNotMatch(page.data.xiaoyiWelcome, /第一段/, '开场不再复读正文原句');
-  assert.match(page.data.xiaoyiWelcome, /每日一问 · /, '开场直接给出每日一问');
+  assert.equal(page.data.xiaoyiWelcome, '', '开场不写成面板上一行固定的字');
+  const opening = page.data.xiaoyiMessages;
+  assert.equal(opening.length, 2, '开场是两条对话气泡');
+  assert.equal(opening[0].label, '小忆');
+  assert.equal(opening[1].label, '每日一问');
+  assert.doesNotMatch(opening.map((item: any) => item.text).join('\n'), /第一段/, '开场不再复读正文原句');
+  assert.ok(opening[1].text.length > 0, '接着触发每日一问');
 });
 
 test("「存为记忆」补上精确溯源，且读写都走窄视图", async () => {

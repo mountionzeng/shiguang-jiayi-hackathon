@@ -209,7 +209,15 @@ export async function generateDailyQuestion(input:{storyId?:string;memoryId?:str
         // A preview cold start clears local consent. If the cloud guard rejects
         // the call, rewrite the receipt once, still inside the same user tap.
         // The guard runs before moderation and billing, so this costs no model call.
-        if(consentFailure(error)) { await recordDailyConsent(); continue; }
+        if(consentFailure(error)) {
+          await recordDailyConsent();
+          // The guard requires a gap between two AI requests for one account, and
+          // recording the receipt consumes a slot too. Resending immediately used
+          // to hit AI_RATE_LIMITED every time, leaving the home screen saying
+          // "在线 AI 暂时不可用". Wait out the guard inside the same user tap.
+          await new Promise(resolve=>setTimeout(resolve,1500));
+          continue;
+        }
       }
       promptComputeBillingFailure(error);
       logServiceFailure('chatInterview', 'ai', error);

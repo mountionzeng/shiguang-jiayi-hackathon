@@ -14,7 +14,7 @@ import { saveWritingDocument } from '../../services/writingStory';
 import { newStoryId } from '../../services/storyRecords';
 import { organizeInlineAnswer } from '../../services/memoryOrganizerService';
 import { articleChapter, addArticlePhoto, appendArticleText, insertArticleTextAfter, insertArticlePhotoAfter, insertArticleAudioAfter, type ArticleChapter } from '../../services/articleModules';
-import { dailyCompanionOpening, dailyCompanionAck, dailyCompanionWaiting, dailyAnswerKind, organizeFeeling } from '../../services/xiaoyiDailyCompanion';
+import { dailyCompanionOpening, dailyOpeningMessages, dailyAnswerKind, organizeFeeling } from '../../services/xiaoyiDailyCompanion';
 import { saveArticle, isArticleRejected, type ArticleSaveRequest } from '../../services/articleService';
 import { mergeArticleChanges, mergeBookChanges, sameArticleContent, sameDraftValue, DraftMergeConflict } from '../../services/draftMerge';
 import { loadDraftRecovery, syncStoredArticle, syncRetainedDraft } from '../../services/draftRecovery';
@@ -255,8 +255,10 @@ Page({
   xiaoyiCapturedSequence: -1,
   xiaoyiCaptureId: 0,
   xiaoyiCapturePending: undefined as Promise<void> | undefined,
-  /** 本次「AI 帮我写」抛出的每日一问；有它时对话走本地接住→整理→回填，不依赖在线服务。 */
+  /** 本次「AI 帮我写」抛出的每日一问；开场作为两条对话气泡进聊天流。 */
   xiaoyiDailyQuestion: '',
+  /** 这一轮在线 AI 接话成功后要放回正文的新感受，只有真的说了新感受才有值。 */
+  xiaoyiDailyPendingFeeling: '',
   /** 上一次回填的新块：连续几轮新感受按说话顺序往后排，不倒插、也不换对话层。 */
   xiaoyiDailyLastBlockId: '',
   articleConflict: false,
@@ -2533,6 +2535,7 @@ Page({
     this.articleChatModuleId = '';
     this.xiaoyiSavedMemoryId = '';
     this.xiaoyiDailyQuestion = '';
+    this.xiaoyiDailyPendingFeeling = '';
     this.xiaoyiDailyLastBlockId = '';
     this.setData({xiaoyiSelectionLabel: '已定位到当前文章', sentenceReview: null});
     this.setData({articleChatPhotos: [], articleMemoryOpen:false, articleMemoryLoading:false, articleMemoryRows:[]});
@@ -2720,6 +2723,13 @@ Page({
             label:draftLabel || '小忆 · AI生成', ...(draftLabel ? {articleDraftLabel:draftLabel} : {}), ...suggestion});
           this.setData({xiaoyiMessages:messages});
         }
+        // 这一轮在线 AI 真的接上话之后，才把用户说出的新感受放回选中的那一页。
+        // 没接上就不写正文，也不说「接住了」。
+        if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && this.xiaoyiDailyPendingFeeling) {
+          const feeling = this.xiaoyiDailyPendingFeeling;
+          this.xiaoyiDailyPendingFeeling = '';
+          void this.landDailyFeeling(feeling);
+        }
         return this.saveArticleChat() === true;
       }, current, resume, turn => {
         if (!turn.articleWriting) return;
@@ -2729,15 +2739,22 @@ Page({
     } catch(error) {
       logServiceFailure('chatInterview', 'ai', error);
       if (!current()) return;
-      // 每日一问这条对话不许以「回复没能确认」收尾：在线服务没接上时，
-      // 保留原话、清掉失败轮次，按本地整理放回，不自动重复生成。
+      // 在线服务没接上：如实说没接上，不伪造 AI 回复、不说「接住了」。
+      // 原话仍留在对话里；真说了新感受才按原话整理放回，这是真做事不是空话。
       if (this.xiaoyiDailyQuestion && !this.data.protectedCopy) {
         const failed = queue.skip();
         if (!queue.items.length) queue.paused = false;
+        const feeling = this.xiaoyiDailyPendingFeeling || failed?.text || '';
+        this.xiaoyiDailyPendingFeeling = '';
         if (failed && !this.data.xiaoyiMessages.some(item => item.kind === 'answer' && item.text === failed.text)) {
-          await this.answerDailyQuestion(failed.text);
+          this.xiaoyiConversation = [...this.xiaoyiConversation,{role:'user',text:failed.text}];
+          this.setData({xiaoyiMessages:[...this.data.xiaoyiMessages,{id:failed.id,kind:'answer',text:failed.text}]});
         }
-        this.setData({xiaoyiStatus:'在线服务这次没接上，已按你的原话整理放回，没有重复生成。'});
+        const landed = dailyAnswerKind(feeling) === 'feeling';
+        if (landed) await this.landDailyFeeling(feeling);
+        this.setData({xiaoyiStatus: landed
+          ? '在线服务这次没接上，原话还在对话里，已按你的原话整理放回。'
+          : '在线服务这次没接上，原话还在对话里，没有重复生成。'});
         return;
       }
       this.setData({xiaoyiStatus:articleConversationErrorMessage(error)});
@@ -2864,12 +2881,28 @@ Page({
     const opening = text && !this.data.protectedCopy && module?.kind !== 'image'
       ? dailyCompanionOpening(text) : undefined;
     this.xiaoyiDailyQuestion = opening?.question || '';
-    const welcome = opening?.welcome ?? (this.data.protectedCopy
-      ? '原文会保留。你可以说说自己的想法，我可以帮你理清思路、把补充的话写顺。'
-      : module?.kind === 'image'
-        ? '这里带入的是图片附近的文字，还没有读取画面。你可以说说照片里的事，我可以帮你整理成一段。'
-        : '想到一点就说一点，不用先想好怎么写。我可以陪你理清思路，或者先试写一小段，再一起改。');
-    this.setData({xiaoyiWelcome:welcome});
+    if (opening) {
+      // 开场就是两条对话气泡，跟「每日一问」的一问一答同一个格式；
+      // 不再把「每日一问 · …」写成面板上一行固定的字，也不复述原文。
+      const existing = this.data.xiaoyiMessages;
+      const merged: XiaoyiMessage[] = [...existing];
+      for (const item of dailyOpeningMessages(opening)) {
+        if (!merged.some(message => message.id === item.id)) {
+          merged.push({ id: item.id, kind: 'question', text: item.text, label: item.label });
+        }
+      }
+      if (merged.length !== existing.length) {
+        this.setData({ xiaoyiMessages: merged, xiaoyiWelcome: '' });
+        this.saveArticleChat();
+      } else this.setData({ xiaoyiWelcome: '' });
+    } else {
+      const welcome = this.data.protectedCopy
+        ? '原文会保留。你可以说说自己的想法，我可以帮你理清思路、把补充的话写顺。'
+        : module?.kind === 'image'
+          ? '这里带入的是图片附近的文字，还没有读取画面。你可以说说照片里的事，我可以帮你整理成一段。'
+          : '想到一点就说一点，不用先想好怎么写。我可以陪你理清思路，或者先试写一小段，再一起改。';
+      this.setData({xiaoyiWelcome:welcome});
+    }
     this.setData({ xiaoyiContextPreview: this.data.article && this.data.protectedCopy ? "只整理你接下来提供的想法和图片，保留原文。" : text ? (text.length > 120 ? text.slice(0, 120) + "…" : text) : "这一章还没有正文，小忆会先从你接下来要说的话问起。" });
   },
   /** 就地小忆共享机制要读的场景参数：故事名与是否走客观记录模式。 */
@@ -3096,26 +3129,15 @@ Page({
       wx.navigateTo({url:'/pages/book/book?storyId='+encodeURIComponent(document.storyId)});
     }
   },
-  /** 每日一问之后的新感受：接住 → 原话整理成一段 → 放回选中文字块所在页。 */
-  async answerDailyQuestion(text: string, land = true) {
+  /** 聊天里说出的新感受：整理成文字放回选中文字块所在页；不在对话里伪造「接住了」回复。 */
+  async landDailyFeeling(text: string) {
     const chapter = this.articlePending || this.data.article;
     const spoken = String(text || '').trim();
-    if (!chapter || !spoken || this.data.xiaoyiLoading) return;
+    if (!chapter || !spoken) return;
     const organized = organizeFeeling(spoken);
     const selected = chapter.layout?.pages.flatMap(page => page.modules)
       .find(module => module.id === this.articleChatModuleId);
     const blockId = selected?.kind === 'text' && 'blockId' in selected.bind ? selected.bind.blockId : '';
-    const ack = land ? dailyCompanionAck : dailyCompanionWaiting;
-    const id = `daily-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`;
-    const messages: XiaoyiMessage[] = [...this.data.xiaoyiMessages,
-      { id, kind: 'answer', text: spoken },
-      { id: `${id}-reply`, kind: 'question', text: ack, label: '小忆' }];
-    this.xiaoyiConversation = [...this.xiaoyiConversation,
-      { role: 'user', text: spoken }, { role: 'assistant', text: ack }];
-    this.setData({ xiaoyiAnswer: '', xiaoyiMessages: messages, xiaoyiStatus: '' });
-    this.saveArticleChat();
-    // 还没说出新感受时只接住：不回填、不报错、不重复问一遍。
-    if (!land) return;
     try {
       // 原来的文字一字不改，新感受作为新的一段插在选中块正后方、同一页内。
       // 连着说几句时接着上一次回填的块往后排，不倒插、也不改对话层的定位 key。
@@ -3128,8 +3150,9 @@ Page({
       this.onArticleChange({ detail: { chapter: updated } });
       this.setData({ article: updated });
       const saved = await this.flushArticle();
+      // 只在真的写进正文之后给一句如实反馈，且不与对话气泡重复。
       this.setData({ xiaoyiStatus: saved
-        ? blockId ? '接住了，已经把你刚说的放回选中的那一页。' : '接住了，已放到这一章末尾。'
+        ? blockId ? '已把这句放到选中的那一页。' : '已把这句放到这一章。'
         : '文字已保存在本机草稿，请处理保存提示。' });
     } catch (error) {
       this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '暂时没放进去，原话还在对话里。' });
@@ -3143,10 +3166,12 @@ Page({
       try {
         const document = articleDocumentRequest(text);
         if (document) return await this.finalizeArticleDocument(text.trim(), document);
-        // 每日一问开场后说出新感受：接住、整理成文字、直接放回选中的那一页，全程本地。
+        // 每日一问开场后，一律走在线 AI 对话，和「每日一问」同一个一问一答格式，
+        // 由 AI 接话追问，不再用本地模板回一句「接住了」冒充回复。
+        // 只有真的说了新感受，才在这轮 AI 回应之后把内容放回选中的那一页。
         // 要写要改、长笔记、定稿指令仍走原有链路，不因为新行为丢掉旧入口。
         const daily = this.xiaoyiDailyQuestion && !this.data.protectedCopy ? dailyAnswerKind(text) : 'writing';
-        if (daily === 'feeling' || daily === 'waiting') return await this.answerDailyQuestion(text, daily === 'feeling');
+        this.xiaoyiDailyPendingFeeling = daily === 'feeling' ? text.trim() : '';
         if (this.proposeArticleSentence(text)) return;
         const queue = this.ensureArticleConversation();
         if (this.data.xiaoyiLoading && !queue.running) return;

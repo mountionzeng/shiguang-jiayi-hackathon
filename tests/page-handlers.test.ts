@@ -3970,7 +3970,13 @@ test('article opening is local, reads live selection and clears cancelled target
   callPage(page, 'onXiaoyiAnswerInput', {detail:{value:'未发送的想法'}});
   await callPage(page, 'onArticleModuleSelected', {detail:{id:'t1'}});
   await callPage(page, 'openXiaoyi');
-  assert.deepEqual(page.data.xiaoyiMessages, [], 'opening must not invent a conversation turn');
+  // 开场是两条对话气泡（接住情绪 + 贴文每日一问），不是面板上一行写死的字，也不联网造一轮对话。
+  assert.equal(page.data.xiaoyiWelcome, '');
+  const opening = page.data.xiaoyiMessages as any[];
+  assert.equal(opening.length, 2);
+  assert.equal(opening[0].label, '小忆');
+  assert.equal(opening[1].label, '每日一问');
+  assert.equal(opening.some((item: any) => item.text.includes('灯塔下放纸船')), false, '不复述选中原文');
   assert.equal(callPage(page, 'xiaoyiContextText'), '灯塔下放纸船');
   assert.equal(page.data.xiaoyiAnswer, '未发送的想法');
   (page.data.article as any).content[0].text = '新写的灯塔';
@@ -4273,13 +4279,17 @@ test('article Logo never calls AI on open, reopen, selection or edited text', as
   (page.data.article as any).content[0].text='Fictional red paper boat';
   await callPage(page,'openXiaoyi');
   assert.equal(calls,0);
-  assert.deepEqual(page.data.xiaoyiMessages,[]);
+  assert.equal(page.data.xiaoyiWelcome,'','开场不写死一行欢迎语');
+  const opening=page.data.xiaoyiMessages as any[];
+  assert.equal(opening.length,2,'反复打开也只留两条开场气泡');
+  assert.equal(opening[0].label,'小忆');
+  assert.equal(opening[1].label,'每日一问');
+  assert.equal(opening.some((item:any)=>/Fictional red paper boat|这段文字已带进来了/.test(item.text)),false,'打开面板不再复述选中原文');
+  assert.match(opening[0].text,/小忆在这儿听着|小忆陪你慢慢说|小忆听着/,'先接住情绪');
+  assert.ok(opening[1].text.length>0,'接着触发每日一问');
+  assert.equal(opening.some((item:any)=>/每日一问 · /.test(item.text)),false,'不把标签写成字冒充对话');
   assert.equal(page.data.xiaoyiAnswer,'unsent thought');
   assert.equal(callPage(page,'xiaoyiContextText'),'Fictional red paper boat');
-  assert.doesNotMatch(String(page.data.xiaoyiWelcome),/Fictional red paper boat/,'打开面板不再复述选中原文');
-  assert.doesNotMatch(String(page.data.xiaoyiWelcome),/这段文字已带进来了/,'不再把用户的问题重复说一遍');
-  assert.match(String(page.data.xiaoyiWelcome),/小忆在这儿听着|小忆陪你慢慢说|小忆听着/,'先接住情绪');
-  assert.match(String(page.data.xiaoyiWelcome),/每日一问 · /,'接着触发每日一问');
 });
 
 test('book management deletes the chosen shelf row and cancel keeps all books and memories', async context => {
