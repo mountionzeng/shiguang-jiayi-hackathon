@@ -1,4 +1,4 @@
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage } from "../../services/articleConversation";
@@ -105,7 +105,7 @@ Page({
     bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "", forwardedFilm: false, directVideo: false,
     mailboxCover: null as { title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
     mailboxScrollTarget: "",
-    filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false,
+    filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
     bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
     bookFilmVersions: [] as Array<{ createdAt: number; label: string; latest: boolean; current: boolean }>,
     bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false, bookFilmCanGenerate: false,
@@ -1231,7 +1231,7 @@ Page({
       editTitle: this.titleBuffer, editBody: this.bodyBuffer, editChapterTitle: this.chapterTitleBuffer, view,
       organizeBooks, organizeBookKey, organizeBookTitle: organizeBooks.find(item => item.id === organizeBookKey)?.title || "",
       protagonistName: member.name, memberId: member.id, storyId: story?.id || "", savedRevisionId: current.revisionId || "", writingMode: story?.writingMode || "creative",
-      isReceivedBook: receivedBookId(story?.id || ""),
+      isReceivedBook: receivedBookId(story?.id || ""), differentWebDraft: false,
       sources: qualified.map(item => ({ id: item.id, text: item.text, byline: item.authorName + " · 讲述" })),
       sourceCount: qualified.length, draft: current.draft ?? null,
       editIntroduction: this.introductionBuffer,
@@ -1261,9 +1261,12 @@ Page({
       void coverUrl.then(url => {
         if (!this.unloaded && refreshId === this.refreshId) this.setData({coverUrl:url});
       }).catch(() => undefined);
-    } else if (story && receivedBookId(story.id)) {
-      void readReceivedBookCover(story.id).then(url => {
-        if (!this.unloaded && refreshId === this.refreshId && url) this.setData({ coverUrl: url });
+    }
+    if (story && receivedBookId(story.id)) {
+      void readReceivedBook(story.id).then(document => {
+        if (!document || this.unloaded || refreshId !== this.refreshId || story.id !== this.data.storyId) return;
+        const differentWebDraft = webDraftDiffers(document, visibleChapters.map(c => ({ title: c.title, text: plainText(c.content) })));
+        this.setData({ differentWebDraft, ...(!coverSource ? { coverUrl: sharedBookCoverUrl(document.coverUrl) } : {}) });
       }).catch(() => undefined);
     }
     if (backup) {
@@ -1867,8 +1870,8 @@ Page({
       else if (!this.data.article) actions.push({label:"添加图片",action:"photo-menu"});
     }
     if (this.data.draft) actions.push({label:"历史版本",action:"history"});
-    if (this.data.view === "contents" && this.data.isReceivedBook)
-      actions.push({label:"收到的素材",action:"received-materials"});
+    if (this.data.view === "contents" && this.data.isReceivedBook && !this.data.differentWebDraft)
+      actions.push({label:"网页稿与收到的素材",action:"received-materials"});
     if (this.story && this.data.storyId)
       actions.push({label:"删除本书",action:"delete-story"});
     if (!actions.length) { wx.showToast({title:"先写下你的故事",icon:"none"});return; }

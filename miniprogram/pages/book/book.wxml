@@ -231,6 +231,7 @@ module.exports = {status: status};
         </view>
       </view>
       <view class="contents-section serif"><text>目录</text></view>
+      <view wx:if="{{differentWebDraft}}" class="pending-title" role="button" bindtap="openReceivedMaterials">网页稿与本书不同 <text>查看网页稿与素材 ›</text></view>
       <view wx:if="{{chapterRows.length > 1 && !protectedCopy}}" class="contents-count chapter-list-hint">按住右侧拖动排序 · 左滑删除</view>
       <view wx:for="{{chapterRows}}" wx:key="id" class="chapter-swipe-row {{swipeOpenChapterId === item.id ? 'chapter-swipe-open' : ''}} {{draggingChapterId === item.id ? 'chapter-row-dragging' : ''}}" data-id="{{item.id}}" bindtouchstart="startChapterSwipe" bindtouchmove="moveChapterSwipe" bindtouchend="endChapterSwipe" bindtouchcancel="endChapterSwipe">
         <button wx:if="{{chapterRows.length > 1 && !protectedCopy}}" class="chapter-delete-action" data-id="{{item.id}}" bindtap="deleteChapterFromContents">删除</button>
