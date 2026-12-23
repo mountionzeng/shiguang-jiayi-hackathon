@@ -271,5 +271,9 @@ test('tapping a paragraph box outside its input still requests native focus, so 
     assert.equal(context.data.focusRequest, '', 'focus is released first so the property really changes');
     later!();
     assert.equal(context.data.focusRequest, a.blockId, 'then handed to the tapped paragraph');
+    assert.equal(context.data.selectionCursor, 1, 'the caret lands at the end of the paragraph, not the start');
+    context.data.focusRequest = ''; context.data.selectionCursor = -1; context.data.editingBlock = '';
+    context.select({ target: { id: 'article-input-' + a.id }, currentTarget: { dataset: { id: a.id, block: a.blockId } } });
+    assert.equal(context.data.focusRequest, '', 'a tap that landed on the input leaves focus and caret to the native control');
   } finally { (globalThis as any).wx = previous; }
 });

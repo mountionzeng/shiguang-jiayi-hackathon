@@ -166,7 +166,8 @@ Component({
       }
       this.setData({ selected: id, focused: block || '' });
       if (block === this.data.editingBlock) this.readCaret();
-      else if (block && !this.data.sentenceReview) this.requestFocus(block);
+      // 点在输入框上由原生负责聚焦和落光标；只有点到框里输入框之外的空白才代为聚焦。
+      else if (block && !this.data.sentenceReview && !String((event as any).target?.id || '').startsWith('article-input-')) this.requestFocus(block);
       this.triggerEvent('selectmodule', { id });
     },
     clear(options?: {preserveMerge?: boolean}) {
@@ -267,10 +268,12 @@ Component({
     },
     /** 点到段落框里输入框之外的地方也要能写：先放下再给，保证 focus 属性发生一次真正的变化。 */
     requestFocus(block: string) {
+      // 光标落在这一段末尾：从空白处点进来，接着往下写，而不是回到段首。
+      const end = String(this.data.current?.content.find(item => item.blockId === block)?.text ?? '').length;
       this.setData({ focusRequest: '', selectionCursor: -1 }, () => {
         wx.nextTick(() => {
           if (this.data.focused !== block || this.data.multiSelect) return;
-          this.setData({ focusRequest: block });
+          this.setData({ focusRequest: block, selectionCursor: end });
         });
       });
     },
