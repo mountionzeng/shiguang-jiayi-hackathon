@@ -258,22 +258,17 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
 });
 
-test('tapping a paragraph box outside its input still requests native focus, so the keyboard opens', async () => {
+test('the paragraph input fills its box and no script re-focuses it, so the native control owns focus and caret', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync('miniprogram/components/article-editor/article-editor.wxss', 'utf8');
+  const ts = readFileSync('miniprogram/components/article-editor/article-editor.ts', 'utf8');
+  assert.ok(css.includes('textarea.article-text { min-height:100%; }'));
+  assert.ok(!ts.includes('requestFocus'), 'tapping a paragraph must not toggle focus from script');
   const { context } = await caretEditor();
-  context.data.current = articleChapter({ id: 'chapter-tap-focus', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }] });
+  context.data.current = articleChapter({ id: 'chapter-tap-focus', title: '', memoryIds: [], content: [{ text: '甲' }] });
   context.render();
   const [a] = context.data.pages[0].modules;
-  const previous = (globalThis as any).wx;
-  let later: (() => void) | undefined;
-  (globalThis as any).wx = { nextTick: (callback: () => void) => { later = callback; } };
-  try {
-    context.select({ currentTarget: { dataset: { id: a.id, block: a.blockId } } });
-    assert.equal(context.data.focusRequest, '', 'focus is released first so the property really changes');
-    later!();
-    assert.equal(context.data.focusRequest, a.blockId, 'then handed to the tapped paragraph');
-    assert.equal(context.data.selectionCursor, 1, 'the caret lands at the end of the paragraph, not the start');
-    context.data.focusRequest = ''; context.data.selectionCursor = -1; context.data.editingBlock = '';
-    context.select({ target: { id: 'article-input-' + a.id }, currentTarget: { dataset: { id: a.id, block: a.blockId } } });
-    assert.equal(context.data.focusRequest, '', 'a tap that landed on the input leaves focus and caret to the native control');
-  } finally { (globalThis as any).wx = previous; }
+  context.select({ currentTarget: { dataset: { id: a.id, block: a.blockId } } });
+  assert.equal(context.data.focusRequest, '');
+  assert.equal(context.data.selectionCursor, -1);
 });
