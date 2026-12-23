@@ -555,17 +555,17 @@ test('manual scrolling and leaving the page cancel pending automatic caret scrol
 });
 
 
-test('a native scroll right after typing is pulled back, a later manual scroll is kept', async () => {
+test('typing cannot chase a distant paragraph end or undo immediate manual scrolling', async () => {
   const {p} = await setup(); await open(p,'a');
-  p.setArticleScrollTop(386); p.onArticleScroll({detail:{scrollTop:386}});
-  const base = p.data.articleScrollTop;
-  p.onArticleChange({detail:{chapter:{...p.data.article,title:p.data.article.title}}});
-  p.onArticleScroll({detail:{scrollTop:1200}});
-  assert.ok(Math.abs(p.data.articleScrollTop-base)<0.1);
-  assert.ok(Math.abs(p.data.articleScrollTarget-base)<0.1);
-  p.lastTypingAt=Date.now()-5000;
+  p.data.keyboardHeight=300;
+  p.setArticleScrollTop(386);
+  p.createSelectorQuery=()=>({select(){return this;},fields(){return this;},boundingClientRect(){return this;},exec(callback:any){callback([{top:60,bottom:460,scrollTop:386}]);}});
+  p.onArticleChange({detail:{chapter:p.data.article}});
+  p.onArticleCaret({detail:{chapterId:'a',reason:'input',top:2200,bottom:2230}});
+  assert.equal(p.data.articleScrollTarget,386);
   p.onArticleScroll({detail:{scrollTop:900}});
   assert.equal(p.data.articleScrollTop,900);
+  assert.equal(p.data.articleScrollTarget,386);
 });
 
 

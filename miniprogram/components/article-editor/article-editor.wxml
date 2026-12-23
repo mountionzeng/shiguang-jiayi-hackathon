@@ -22,4 +22,3 @@
   <slot name="companion" />
   <button wx:if="{{!compact}}" class="article-add" bindtouchstart="captureImageSelection" bindtap="addImage">＋ 添加图片</button>
 </view>
-<view id="article-caret-measure" class="article-caret-measure" style="{{caretMeasureStyle}}" aria-hidden="true">{{caretMeasureText}}</view>

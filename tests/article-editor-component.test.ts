@@ -99,18 +99,21 @@ test('typing or tapping mid-paragraph never measures or scrolls the page', async
   (globalThis as any).wx={getSelectedTextRange:({success}:any)=>success({start:3,end:3})};
   try {context.beginEditing({currentTarget:{dataset:{block:chapter.content[0].blockId}}});}
   finally {(globalThis as any).wx=previous;}
+  for (const cursor of [3, undefined, -1, 999]) {
+    context.change({currentTarget:{dataset:{block:chapter.content[0].blockId}},detail:{value:'正文中间'+'长段落'.repeat(300),cursor}});
+  }
   assert.equal(queries.length,0);
   assert.equal(events.filter(item=>item.name==='caret').length,0);
 });
 
-test('Return measures the actual caret prefix, including earlier newlines', async () => {
+test('paragraph end follows the native auto-height textarea without a duplicate text measure', async () => {
   const {context,chapter,queries,events}=await caretEditor();
   const block=chapter.content[0].blockId;
   context.change({currentTarget:{dataset:{block}},detail:{value:'first\n\nlast',cursor:11}});
   assert.equal(context.data.editingBlock,block);
-  assert.equal(context.data.caretMeasureText,'first\n\nlast\u200b');
-  queries[queries.length-1].callback([{top:480,height:90},{height:61.44}]);
-  assert.equal(events.filter(e=>e.name==='caret').slice(-1)[0].detail.bottom,541.44);
+  assert.equal(queries[queries.length-1].selectors.length,1);
+  queries[queries.length-1].callback([{top:480,height:90}]);
+  assert.equal(events.filter(e=>e.name==='caret').slice(-1)[0].detail.bottom,570);
 });
 
 test('outdated caret geometry and delayed focus ranges cannot override newer typing or blur', async () => {

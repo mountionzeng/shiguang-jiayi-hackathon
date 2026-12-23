@@ -5,7 +5,7 @@ import { articleChapter, changeArticleText, moveArticleModule, removeArticleModu
 Component({
   options: { multipleSlots: true },
   properties: { audioAtTop: {type:Boolean,value:false}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined } },
-  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, caretMeasureText: '', caretMeasureStyle: '', textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
+  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
   lifetimes: { detached() { this.data.editingBlock = ''; this.data.caretRequest++; } },
   observers: {
     sentenceReview(review: SentenceReview | null) {
@@ -130,23 +130,17 @@ Component({
       const module = this.pageModels()?.flatMap(page => page.modules).find(item => item.blockId === blockId);
       if (!chapter || !module || module.kind !== 'text') return;
       const request = ++this.data.caretRequest;
-      const cursor = Math.max(0, Math.min(module.text.length, this.data.caretCursor));
-      // The hidden prefix measure is only trustworthy at the end of the text; mid-paragraph it overshoots and flung the page to the bottom.
-      if (cursor < module.text.length) return;
-      this.setData({ caretMeasureText: module.text.slice(0, cursor) + '\u200b',
-        caretMeasureStyle: `width:${module.width - 2}px;${module.fontStyle}` }, () => {
-        if (request !== this.data.caretRequest) return;
-        const query = this.createSelectorQuery();
-        query.select(`#article-input-${module.id}`).boundingClientRect();
-        query.select('#article-caret-measure').boundingClientRect();
-        query.exec(results => {
-          if (request !== this.data.caretRequest || !this.properties.keyboardHeight || chapter.id !== this.data.current?.id || blockId !== this.data.editingBlock) return;
-          const [input, prefix] = results as Array<{top:number;height:number} | null>;
-          if (!input || !prefix || !Number.isFinite(input.top) || !Number.isFinite(prefix.height)) return;
-          const lineHeight = Math.max(12, module.fontSize * this.data.scale) * 1.6;
-          const bottom = input.top + Math.max(lineHeight, prefix.height);
-          this.triggerEvent('caret', {chapterId:chapter.id, top:bottom-lineHeight, bottom, reason});
-        });
+      // auto-height 的真实下沿仅在光标明确位于段尾时代表当前行。
+      if (reason !== 'input' || this.data.caretCursor !== module.text.length) return;
+      const query = this.createSelectorQuery();
+      query.select(`#article-input-${module.id}`).boundingClientRect();
+      query.exec(results => {
+        if (request !== this.data.caretRequest || !this.properties.keyboardHeight || chapter.id !== this.data.current?.id || blockId !== this.data.editingBlock) return;
+        const input = results[0] as {top:number;height:number} | null;
+        if (!input || !Number.isFinite(input.top) || !Number.isFinite(input.height) || input.height <= 0) return;
+        const lineHeight = Math.max(12, module.fontSize * this.data.scale) * 1.6;
+        const bottom = input.top + input.height;
+        this.triggerEvent('caret', {chapterId:chapter.id, top:bottom-lineHeight, bottom, reason});
       });
     },
     playAudio(event: WechatMiniprogram.TouchEvent) { const id=event.currentTarget.dataset.id;this.setData({selected:id});this.triggerEvent('selectmodule',{id});this.triggerEvent('playaudio',{id}); },
@@ -245,7 +239,7 @@ Component({
         this.data.current = changed.chapter;
         const module = changed.chapter.layout.pages.flatMap(page => page.modules).find(m => m.kind === 'text' && 'blockId' in m.bind && m.bind.blockId === changed.focused);
         const normalized = event.detail.value.replace(/\r\n?/g, '\n');
-        const cursor = Math.max(0, Math.min(normalized.length, event.detail.cursor ?? normalized.length));
+        const cursor = Number.isInteger(event.detail.cursor) && event.detail.cursor >= 0 && event.detail.cursor <= normalized.length ? event.detail.cursor : null;
         this.data.editingBlock = changed.focused;
         this.data.caretCursor = changed.split ? 0 : cursor;
         this.data.caretRequest++;
