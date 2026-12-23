@@ -2120,6 +2120,10 @@ Page({
     if (!result?.ok) { wx.showToast({ title: result?.error || '没能把几块合在一起，请重试', icon: 'none', duration: 2500 }); return false; }
     const chapter = this.articlePending || this.data.article;
     const text = chapter?.content.find(block => block.blockId === result.blockId)?.text || '';
+    // 合成后的那块就是后续动作（含小忆聊天）的作用范围，别让上下文还停在旧的某一块或整章。
+    const mergedModule = chapter?.layout?.pages?.flatMap(page => page.modules)
+      .find(item => item.kind === 'text' && 'blockId' in item.bind && item.bind.blockId === result.blockId);
+    if (mergedModule) this.articleChatModuleId = mergedModule.id;
     this.setData({ mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
     return true;
   },
@@ -2718,6 +2722,8 @@ Page({
   openXiaoyi() {
     if (!this.data.article && this.data.writingMode !== "creative") return;
     if ((this.data.protectedCopy && !this.data.article) || this.data.view !== "chapter" || this.data.panel || this.data.saving || this.data.generating) return;
+    // 多选态点小忆：先把选中的几块合成一块，聊天就落在合成后的那块上，与单选同一套功能。
+    if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;
     if (this.data.article) this.restoreArticleChat();
     this.setData({ xiaoyiOpen: true, sentenceReview:null, birdHintActive:false, xiaoyiAnswer: this.data.xiaoyiAnswer, xiaoyiDraftText: this.data.xiaoyiDraftText, xiaoyiWritingInstruction: this.data.xiaoyiWritingInstruction, moreOpen: false, xiaoyiStatus: this.articleChatQueue?.paused ? "有尚未完成的对话，点小忆菜单核对后继续。" : "", xiaoyiContextPreview: "正在读取当前正文…" });
     this.updateViewport();

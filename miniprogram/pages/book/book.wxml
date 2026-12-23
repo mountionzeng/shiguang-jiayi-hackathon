@@ -162,9 +162,9 @@ module.exports = {status: status};
     <button wx:else class="book-nav-title" bindtap="showBookStatus">{{header.status(loadError, article && view === 'chapter' ? articleStatus : '', saveNotice, saving, editing && !article) || editTitle || '人生之书'}}</button>
     <block wx:if="{{!openingChapter && !panel && !bookFilmOpen}}">
       <button wx:if="{{!article && storyImageSelected}}" catchtouchstart="placeSelectedStoryImage" disabled="{{!editorReady || saving || refreshingStoryImage}}">插入</button>
-      <button wx:if="{{article && view === 'chapter'}}" bindtap="toggleMultiSelect" aria-label="{{multiSelect ? '完成多选' : '多选文字块'}}">{{multiSelect ? '完成(' + multiSelectIds.length + ')' : '多选'}}</button>
-      <button wx:if="{{draft && (!protectedCopy || article) && !storyImageSelected && !multiSelect}}" bindtap="sendCurrentArticle" disabled="{{pickingPhoto || articleSending || saving}}">发送</button>
-      <button wx:if="{{!multiSelect}}" bindtap="showMore" aria-label="更多操作">⋯</button>
+      <button wx:if="{{article && view === 'chapter'}}" class="book-nav-multi {{multiSelect ? 'multi-on' : ''}}" bindtap="toggleMultiSelect" aria-label="{{multiSelect ? '退出多选，回到单选' : '进入多选，可勾选多块'}}">多选</button>
+      <button wx:if="{{draft && (!protectedCopy || article) && !storyImageSelected}}" bindtap="sendCurrentArticle" disabled="{{pickingPhoto || articleSending || saving}}">发送</button>
+      <button bindtap="showMore" aria-label="更多操作">⋯</button>
     </block>
   </view>
   <template wx:if="{{bookFilmOpen}}" is="book-film" data="{{film: bookFilm, shot: bookFilmShot, loading: bookFilmLoading, error: bookFilmError, shareProof: bookFilmShareProof, shareBusy: bookFilmShareBusy, shareNotice: bookFilmShareNotice, versions: bookFilmVersions, draft: bookFilmDraft, canEdit: bookFilmCanEdit, editShotId: filmEditShotId, editValues: filmEditValues, editDirty: filmEditDirty, editBusy: filmEditBusy, editNotice: filmEditNotice, canGenerate: bookFilmCanGenerate, updateJob: filmUpdateJob, updateStage: filmUpdateStage, updateRunning: filmUpdateRunning}}" />
@@ -293,7 +293,7 @@ module.exports = {status: status};
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
   <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !bookFilmOpen}}" class="article-companion-dock {{multiSelect || excerptText || excerptSavedId ? 'companion-dock-active' : ''}}">
-    <button wx:if="{{!multiSelect}}" class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
+    <button class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
       <image src="/assets/illustrations/xiaoyi-avatar.png" mode="aspectFit" aria-hidden="true" />
       <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
     </button>

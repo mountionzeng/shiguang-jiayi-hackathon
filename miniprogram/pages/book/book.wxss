@@ -274,6 +274,8 @@ page { height: 100%; overflow: hidden; }
 .book-navigation.article-toolbar button { box-sizing:border-box;height:44px;min-height:44px;padding:0 6px;font-size:14px;white-space:nowrap; }
 .book-navigation.article-toolbar .book-nav-back { width:32px;padding:0;font-size:32px;justify-content:center; }
 .book-navigation.article-toolbar .book-nav-title { display:block;flex:1;min-width:0;width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;font-size:15px;line-height:44px; }
+.book-navigation.article-toolbar button.book-nav-multi { height:30px;min-height:30px;margin:0 4px 0 0;padding:0 10px;font-size:13px;line-height:28px;border:1px solid #a6b8a8;border-radius:8px;background:#fffefa;color:#416757; }
+.book-navigation.article-toolbar button.book-nav-multi.multi-on { background:#416757;border-color:#416757;color:#fff; }
 
 .xiaoyi-welcome { padding: 10rpx 0 14rpx; font-size: 25rpx; line-height: 1.65; color: #5d645d; }
 

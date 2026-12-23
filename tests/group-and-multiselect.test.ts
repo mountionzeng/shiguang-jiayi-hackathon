@@ -49,7 +49,8 @@ test("单选和多选一键互换：顶栏带入当前块，完成回到第一�
   assert.ok(editorTs.includes("ids.length === 1 && before > 1"), "勾选从多块减到一块时自动回到单选");
   assert.ok(editorTs.includes("this.startMultiSelect(block, also === block ? '' : also)"), "长按另一块时把当前单选块一起带入");
   assert.ok(editorTs.includes("this.triggerEvent('selectmodule', { id: module?.id || '' });"), "完成或减到一块后选中第一块");
-  assert.ok(bookWxml.includes("{{multiSelect ? '完成(' + multiSelectIds.length + ')' : '多选'}}"));
+  assert.ok(bookWxml.includes(`class="book-nav-multi {{multiSelect ? 'multi-on' : ''}}"`), "多选按钮是两态形状，文字不随状态改变");
+  assert.ok(bookWxml.includes(">多选</button>"), "按钮文字始终是「多选」，靠按下态区分");
   assert.ok(editorWxml.includes("merge-check"), "多选有独立勾选标记");
   assert.ok(editorTs.includes("if (!ids.length) { this.clear(); return; }"), "取消到 0 块退出多选");
 });

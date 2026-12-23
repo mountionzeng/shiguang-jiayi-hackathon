@@ -70,16 +70,20 @@ test("顶栏 ⋯ 用自定义菜单装下整章级动作，不再用系统选项
   assert.ok(bookTs.includes("void this.selectTool({ currentTarget: { dataset: { action } } })"), "原「操作」里的项目继续走 selectTool");
 });
 
-test("顶栏最多三个：多选、发送、⋯；多选态发送与⋯收起", () => {
+test("顶栏最多三个：多选、发送、⋯；两态都在同一套入口上", () => {
   assert.ok(bookWxml.includes('bindtap="toggleMultiSelect"'));
-  assert.ok(bookWxml.includes("{{multiSelect ? '完成(' + multiSelectIds.length + ')' : '多选'}}"), "多选按钮切到完成(n)");
+  assert.ok(bookWxml.includes(`class="book-nav-multi {{multiSelect ? 'multi-on' : ''}}"`), "多选是一个两态按钮，按下态有独立样式");
+  assert.ok(bookWxml.includes(">多选</button>"), "按钮文字始终是「多选」，不切成完成(n)");
+  assert.ok(!bookWxml.includes("'完成(' + multiSelectIds.length"), "不再把按钮文字改成完成(n)");
+  assert.ok(bookWxss.includes("button.book-nav-multi.multi-on"), "按下态是实心按钮形状");
   const sendAt = bookWxml.indexOf('bindtap="sendCurrentArticle"');
   assert.ok(sendAt > 0);
   const sendTag = bookWxml.slice(bookWxml.lastIndexOf("<button", sendAt), bookWxml.indexOf(">", sendAt));
-  assert.ok(sendTag.includes("!multiSelect"), "多选态隐藏发送");
-  assert.ok(bookWxml.includes('<button wx:if="{{!multiSelect}}" bindtap="showMore" aria-label="更多操作">⋯</button>'));
+  assert.ok(!sendTag.includes("multiSelect"), "发送在单选和多选态都在");
+  assert.ok(bookWxml.includes('<button bindtap="showMore" aria-label="更多操作">⋯</button>'), "⋯ 在单选和多选态都在");
   assert.ok(!bookWxml.includes(">操作</button>"), "顶栏「操作」改为 ⋯");
-  assert.ok(bookWxml.includes('<button wx:if="{{!multiSelect}}" class="article-bird"'), "多选态小忆收起，退出即回");
+  assert.ok(bookWxml.includes('<button class="article-bird"'), "小忆在两态都常驻");
+  assert.ok(!bookWxml.includes('wx:if="{{!multiSelect}}" class="article-bird"'), "不再按多选态收起小忆");
 });
 
 test("展开层按语境出现：没选段时不出现，选中或进入多选后在", () => {
@@ -110,20 +114,23 @@ test("浮条合并成一条：没选中和选中时都是同一条，标题下�
 
 test("按钮数净减少，且没有为第二态新增按钮", () => {
   const count = (markup: string) => (markup.match(/<button/g) || []).length;
-  const before = execFileSync("git", ["show", "HEAD:miniprogram/pages/book/book.wxml"], { encoding: "utf8" });
+  // 上一交付 0.1.1217j 的固定基线；不能用 HEAD，否则本轮提交后基线会跟着跑。
+  const before = execFileSync("git", ["show", "b7d0d79:miniprogram/pages/book/book.wxml"], { encoding: "utf8" });
   assert.ok(count(bookWxml) < count(before), "标题下两排按钮与悬浮转图片已撤掉，顶栏新增一个多选按钮后仍净减少");
   assert.ok(bookWxml.includes('<view class="excerpt-action-more" bindtap="openMoreActions"'), "⋯ 复用浮条第二态，不占按钮数");
   assert.ok(bookTs.includes("openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); }"));
 });
 
-test("单选和多选是两种样子：勾选框与变淡只在多选态出现", () => {
+test("单选和多选正文文字完全一致，只有文字框和勾选框变化", () => {
   assert.ok(editorWxml.includes("merge-picked"));
-  assert.ok(editorWxml.includes("merge-dim"));
+  assert.ok(!editorWxml.includes("merge-dim"), "多选态不再给未选块加变淡类");
   assert.ok(editorWxml.includes("merge-check {{module.multiSelected ? 'merge-check-on' : ''}}"));
   assert.ok(editorWxss.includes(".article-module.merge-picked"));
-  assert.ok(editorWxss.includes(".article-module.merge-dim"));
+  assert.ok(!editorWxss.includes(".article-module.merge-dim"), "不再让整块（含文字）变淡");
+  assert.ok(!editorWxss.includes("opacity:.45"), "文字透明度不变");
+  assert.ok(!editorWxss.includes("rgba(82,124,108,.06)"), "选中块不加浅绿底，文字背景一致");
   assert.ok(editorWxss.includes(".merge-check-on"));
-  assert.ok(editorWxml.includes("multiSelect ? (module.multiSelected ? 'merge-picked' : 'merge-dim') : (selected === module.id ? 'selected' : '')"), "单选保持绿框，多选换成勾选与变淡");
+  assert.ok(editorWxml.includes("multiSelect ? (module.multiSelected ? 'merge-picked' : '') : (selected === module.id ? 'selected' : '')"), "单选保持绿框，多选只改框并给每块加勾选");
 });
 
 test("拆成新记忆 → 放进别的书的一章 这个连续动作没被动过", () => {
@@ -139,4 +146,21 @@ test("浮条按钮不被原生 button 默认宽度挤变形，多选态藏掉编
   assert.ok(bookWxss.includes(".article-dock-tools button.excerpt-action-main"), "主按钮用 button 限定，避免被原生按钮样式压窄");
   assert.ok(bookWxss.includes(".article-dock-tools button.excerpt-action-close"), "× 用 button 限定，避免回到原生 184px 宽把主按钮挤成 21px");
   assert.ok(bookWxml.includes('compact="{{!!(excerptText || excerptSavedId) || multiSelect}}"'), "多选态（含 0 块）也收起编辑器底部「＋ 添加图片」");
+});
+
+test("多选做成按钮形状：按下＝多选，弹起＝单选，正文文字没有任何区别", () => {
+  assert.ok(bookWxss.includes("button.book-nav-multi {"), "顶栏多选是带边框和圆角的按钮形状");
+  assert.ok(bookWxss.includes("border:1px solid #a6b8a8;border-radius:8px"), "弹起态描边");
+  assert.ok(bookWxss.includes("button.book-nav-multi.multi-on"), "按下态实心深色");
+  assert.ok(bookWxml.includes("aria-label=\"{{multiSelect ? '退出多选，回到单选' : '进入多选，可勾选多块'}}\""), "两态语义写在无障碍标签里，按钮文字不动");
+  assert.ok(editorWxml.includes("wx:if=\"{{multiSelect && module.blockId}}\""), "勾选层只在多选态出现");
+  assert.ok(editorWxss.includes(".article-module.merge-picked { border-color:#527c6c;z-index:2; }"), "多选选中块只改边框颜色，不改文字或底色");
+});
+
+test("单选与多选功能一样、范围不一样：不新增入口，发送键两态都在，小忆落在合成后的范围", () => {
+  assert.ok(bookTs.includes("sendCurrentArticle() { if (this.data.view === 'chapter' && this.data.article) void this.sendArticle(); else this.toggleSend(); }"), "顶栏发送仍是原来的整章投递，行为没被改动");
+  assert.ok(bookWxml.includes('bindtap="sendCurrentArticle"'), "「发送」键就在「多选」旁边，两态都可达");
+  assert.ok(!bookWxml.includes('wx:if="{{!multiSelect}}" bindtap="sendCurrentArticle"'), "不再按多选态收起发送");
+  assert.ok(bookTs.includes("if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;"), "多选态点小忆也先合成");
+  assert.ok(bookTs.includes("if (mergedModule) this.articleChatModuleId = mergedModule.id;"), "合成后的块成为小忆聊天的作用范围");
 });
