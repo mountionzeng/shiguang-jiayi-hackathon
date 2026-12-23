@@ -2,18 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { articleChapter, insertArticleTextAfter } from '../miniprogram/services/articleModules';
-import { pickInterviewQuestion, sharedQuestionSeed } from '../miniprogram/domain/interview';
+import { PERSONAL_QUESTIONS, SHARED_QUESTIONS } from '../miniprogram/domain/interview';
 import {
   dailyCompanionOpening, dailyCompanionAck, dailyCompanionWaiting,
-  dailyAnswerKind, empathyFor, organizeFeeling,
+  dailyAnswerKind, empathyFor, organizeFeeling, questionFor,
 } from '../miniprogram/services/xiaoyiDailyCompanion';
 
 const FICTIONAL = '【虚构】珂是我从小到大的朋友，其实我从小到大都非常羡慕她，现在觉得我们只是面对的课题不一样。';
 const FIXED_DAY = new Date('2026-12-23T10:00:00+08:00');
 
-test('开场：先接住情绪，再抛出与首页同一天的每日一问，绝不复述原文', () => {
+test('开场：先接住情绪，再抛出贴着这段文字的每日一问，绝不复述原文', () => {
   const opening = dailyCompanionOpening(FICTIONAL, FIXED_DAY);
-  assert.equal(opening.question, pickInterviewQuestion(sharedQuestionSeed(FIXED_DAY), 'personal').text);
+  const homeQuestions = PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).map(item => item.text);
+  assert.equal(homeQuestions.includes(opening.question), false, '不再拿首页无关的通用题当每日一问');
+  assert.equal(opening.question, questionFor(FICTIONAL, FIXED_DAY).text);
+  assert.equal(opening.questionId, questionFor(FICTIONAL, FIXED_DAY).id);
+  assert.match(opening.question, /羡慕|比|自己|那个人/, '题面顺着选中文字的情绪往下问');
   assert.equal(opening.welcome.startsWith(opening.empathy), true);
   assert.ok(opening.welcome.indexOf('每日一问 · ') > opening.welcome.indexOf(opening.empathy));
   assert.equal(opening.welcome.includes(FICTIONAL), false);
@@ -21,6 +25,44 @@ test('开场：先接住情绪，再抛出与首页同一天的每日一问，�
   assert.match(opening.welcome, /每日一问 · /);
   assert.match(empathyFor(FICTIONAL), /羡慕/);
   assert.equal(empathyFor('【虚构】一张蓝色的纸船'), '能写下来就不容易，小忆在这儿听着，慢慢说。');
+});
+
+test('出题：只认字面主题，不同文字换题、同一天同一段文字稳定、兜底也贴着刚写的这段', () => {
+  const envy = questionFor('【虚构】我其实很羡慕她，也会刻意模仿她', FIXED_DAY);
+  const missing = questionFor('【虚构】后来她搬走了，我一直很想念她，舍不得那间屋子', FIXED_DAY);
+  const hurt = questionFor('【虚构】那几年很辛苦，现在想起来有点心疼那时候的自己', FIXED_DAY);
+  assert.equal(envy.topic, 'envy');
+  assert.equal(missing.topic, 'missing');
+  assert.equal(hurt.topic, 'hurt');
+  assert.equal(new Set([envy.text, missing.text, hurt.text]).size, 3, '不同主题不重复出同一道题');
+  assert.equal(questionFor('【虚构】我其实很羡慕她，也会刻意模仿她', FIXED_DAY).text, envy.text, '同一天同一段文字稳定');
+  assert.match(envy.text, /羡慕|比|自己|那个人/);
+  assert.equal(/你最早记得的那个家|最常走的是哪一条路|哪一道菜/.test(envy.text + missing.text + hurt.text), false,
+    '再也不问与这段文字无关的家、路、菜');
+
+  const here = questionFor('【虚构】一张蓝色的纸船', FIXED_DAY);
+  assert.equal(here.topic, 'here');
+  assert.match(here.text, /写到这里|这段里|顺着这段/, '认不出主题时也不跳去问别的经历');
+  const homeQuestions = PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).map(item => item.text);
+  for (const source of ['【虚构】羡慕', '【虚构】想念', '【虚构】担心', '【虚构】开心', '【虚构】成长与教育',
+    '【虚构】温柔又强悍', '【虚构】小时候那年', '【虚构】家门口', '【虚构】蓝色的纸船']) {
+    const picked = questionFor(source, FIXED_DAY);
+    assert.equal(homeQuestions.includes(picked.text), false, `首页通用题不再出现：${source}`);
+    assert.equal(picked.text.length > 0, true);
+  }
+});
+
+test('截图场景：选中一段写「羡慕她能在好环境里成长」的文字时，顺着羡慕往下问，不再问最早的家', () => {
+  const source = '【虚构】我对她的感情其实更多的是一种羡慕。我羡慕她可以在一个很好的环境里面成长，拥有很好的教育。';
+  const picked = questionFor(source, FIXED_DAY);
+  const opening = dailyCompanionOpening(source, FIXED_DAY);
+  assert.equal(picked.topic, 'envy', '认出这段文字说的是羡慕，不是家、路、菜');
+  assert.match(picked.text, /羡慕|比|自己|那个人/);
+  assert.doesNotMatch(opening.welcome, /你最早记得的那个家|最常走的是哪一条路/);
+  assert.doesNotMatch(opening.welcome, /这段文字已带进来了/);
+  assert.equal(opening.welcome.includes(source), false, '不复述原文');
+  assert.match(opening.welcome, /每日一问 · /);
+  assert.match(opening.empathy, /羡慕/, '先接住情绪');
 });
 
 test('判别：新感受本地回填，写作改稿指令与长笔记仍走原有链路，敷衍只接住', () => {
@@ -123,7 +165,8 @@ test('完整对话模拟：打开→接住情绪+每日一问→说出新感受�
   assert.equal(welcome.includes(FICTIONAL), false, '不复述选中原文');
   assert.equal(welcome.includes('这段文字已带进来了'), false);
   assert.match(welcome, /每日一问 · /);
-  assert.equal(p.xiaoyiDailyQuestion, pickInterviewQuestion(sharedQuestionSeed(), 'personal').text);
+  assert.equal(p.xiaoyiDailyQuestion, questionFor(FICTIONAL).text, '出题贴着当前选中的这段文字');
+  assert.equal(PERSONAL_QUESTIONS.concat(SHARED_QUESTIONS).some(item => item.text === p.xiaoyiDailyQuestion), false);
   assert.deepEqual(p.data.xiaoyiMessages, [], '开场不凭空造一轮对话');
   assert.equal(cloudCalls.filter(call => call.name === 'chatInterview').length, 0);
 

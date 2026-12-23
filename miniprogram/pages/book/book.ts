@@ -2859,8 +2859,8 @@ Page({
     if (this.data.article && this.articleChatModuleId && !module) {
       this.setData({ xiaoyiSelectionLabel: "没定位到，会按整章聊" });
     }
-    // 打开「AI 帮我写」不复述选中原文：先接住情绪，再抛出与首页同一天的「每日一问」。
-    // 这一步纯本地，不联网、不花在线额度，所以不会出现「这次回复还没能确认」。
+    // 打开「AI 帮我写」不复述选中原文：先接住情绪，再顺着这段文字出「每日一问」。
+    // 出题只读当前文字、纯本地，不联网、不花在线额度，也不会问一段无关的经历。
     const opening = text && !this.data.protectedCopy && module?.kind !== 'image'
       ? dailyCompanionOpening(text) : undefined;
     this.xiaoyiDailyQuestion = opening?.question || '';
