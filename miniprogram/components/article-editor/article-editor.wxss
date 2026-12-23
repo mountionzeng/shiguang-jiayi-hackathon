@@ -4,6 +4,7 @@
 .article-page { position:relative;background:#fffefa;margin:0 0 24rpx;overflow:visible; }
 .article-module { position:absolute;box-sizing:border-box;border:1px solid transparent; }
 .article-module.selected { border-color:#527c6c;z-index:2; }
+.article-module.flash { background:rgba(82,124,108,.16);border-color:#527c6c;z-index:2;transition:background .6s; }
 .article-text { width:100%;min-height:1.6em;line-height:1.6;padding:0;box-sizing:border-box;color:#2c302b;white-space:pre-wrap;overflow-wrap:break-word; }
 .article-sentence-before { color:#854234;background:#f7e5e0;text-decoration:line-through; }
 .article-sentence-after { color:#275442;background:#dceee4; }

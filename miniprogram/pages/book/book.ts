@@ -1,7 +1,7 @@
 import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
-import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage } from "../../services/articleConversation";
+import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage, requestArticleDraft } from "../../services/articleConversation";
 import {createArticleMediaTask,pendingArticleMedia,storeArticleMedia,finishArticleMedia,runArticleMedia,mediaDefinitelyNotSubmitted,type ArticleMediaKind,type ArticleMediaTask} from '../../services/articleMediaGeneration';
 import { loadBookMedia } from '../../services/bookMedia';
 import { WritingSession } from '../../services/writingSession';
@@ -261,6 +261,7 @@ Page({
   xiaoyiDailyPendingFeeling: '',
   /** 上一次回填的新块：连续几轮新感受按说话顺序往后排，不倒插、也不换对话层。 */
   xiaoyiDailyLastBlockId: '',
+  xiaoyiDailyFeelings: [] as string[],
   articleConflict: false,
   chapterBaselineStale: false,
   chapterManaging: false,
@@ -2537,6 +2538,7 @@ Page({
     this.xiaoyiDailyQuestion = '';
     this.xiaoyiDailyPendingFeeling = '';
     this.xiaoyiDailyLastBlockId = '';
+    this.xiaoyiDailyFeelings = [];
     this.setData({xiaoyiSelectionLabel: '已定位到当前文章', sentenceReview: null});
     this.setData({articleChatPhotos: [], articleMemoryOpen:false, articleMemoryLoading:false, articleMemoryRows:[]});
   },
@@ -2728,7 +2730,7 @@ Page({
         if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && this.xiaoyiDailyPendingFeeling) {
           const feeling = this.xiaoyiDailyPendingFeeling;
           this.xiaoyiDailyPendingFeeling = '';
-          void this.landDailyFeeling(feeling);
+          void this.prepareDailyDraft(feeling);
         }
         return this.saveArticleChat() === true;
       }, current, resume, turn => {
@@ -2751,10 +2753,13 @@ Page({
           this.setData({xiaoyiMessages:[...this.data.xiaoyiMessages,{id:failed.id,kind:'answer',text:failed.text}]});
         }
         const landed = dailyAnswerKind(feeling) === 'feeling';
-        if (landed) await this.landDailyFeeling(feeling);
-        this.setData({xiaoyiStatus: landed
-          ? '在线服务这次没接上，原话还在对话里，已按你的原话整理放回。'
-          : '在线服务这次没接上，原话还在对话里，没有重复生成。'});
+        if (landed) await this.prepareDailyDraft(feeling);
+        // 失败原因直接写进对话气泡，不只放在容易被忽略的状态栏里。
+        const reason = articleConversationErrorMessage(error);
+        xiaoyiMessagesAppend.call(this, {kind:'question', label:'小忆',
+          text: landed ? `${reason}你这句话已经按原话整理放回选中的那一页了。` : `${reason}再发一次就行。`});
+        this.setData({xiaoyiStatus: ''});
+        this.saveArticleChat();
         return;
       }
       this.setData({xiaoyiStatus:articleConversationErrorMessage(error)});
@@ -3028,6 +3033,15 @@ Page({
     this.setData({ xiaoyiOpen: false, sentenceReview: review });
     this.updateViewport();
   },
+  /** 放进文章的新内容：滚到它所在的位置，让用户直接在文章里看见放进去了什么。 */
+  onArticleBlockPosition(event: { detail: { blockId: string; top: number } }) {
+    const { blockId, top } = event.detail;
+    if (!Number.isFinite(top) || blockId !== this.xiaoyiDailyLastBlockId) return;
+    this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(([viewport]) => {
+      if (this.unloaded || !viewport) return;
+      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24, 'explicit');
+    });
+  },
   onSentenceReviewPosition(event: { detail: { id: string; top: number } }) {
     const { id, top } = event.detail;
     if (this.data.sentenceReview?.id !== id || !Number.isFinite(top)) return;
@@ -3130,11 +3144,48 @@ Page({
     }
   },
   /** 聊天里说出的新感受：整理成文字放回选中文字块所在页；不在对话里伪造「接住了」回复。 */
-  async landDailyFeeling(text: string) {
+  async prepareDailyDraft(text: string) {
     const chapter = this.articlePending || this.data.article;
     const spoken = String(text || '').trim();
     if (!chapter || !spoken) return;
-    const organized = organizeFeeling(spoken);
+    const squash = (value: string) => value.replace(/[\s，。！？、；：,.!?;:“”"'‘’（）()]/g, '');
+    const key = squash(organizeFeeling(spoken));
+    // 这句话文章里已经有了：不再出稿、不会插第二份，只在对话里说清楚。
+    const existing = key.length >= 6 ? chapter.content.findIndex(block => squash(String(block.text || '')).includes(key)) : -1;
+    if (existing >= 0) {
+      xiaoyiMessagesAppend.call(this, { kind: 'question', label: '小忆',
+        text: `这句话文章里已经有了，在第 ${existing + 1} 段，就不再重复放一份了。想往下写的话，再说说它背后的一件小事或一个画面。` });
+      this.saveArticleChat();
+      return;
+    }
+    // 还没放进文章的几句新感受合在一起写，不因为又说了一句就丢掉前面那句。
+    this.xiaoyiDailyFeelings = [...this.xiaoyiDailyFeelings, spoken].slice(-8);
+    const queue = this.ensureArticleConversation();
+    const key2 = this.articleChatKey();
+    const snapshot = this.articleWritingContext();
+    let organized = '';
+    if (snapshot) {
+      // 让在线 AI 结合选中的这段文字，把这些新感受写成一小段能接在后面的文字，不是照抄原话。
+      organized = await requestArticleDraft(
+        `请把我刚才说的这些话，结合这段文字，写成可以接在它后面的一小段。沿用原文的口吻，只用我说到的内容，不补造事实，不重复原文已有的句子，两三句话就好，直接给正文：${this.xiaoyiDailyFeelings.join('；')}`,
+        snapshot.source, key2, this.xiaoyiConfig(), this.xiaoyiConversation,
+        { ...snapshot.context, chosen: snapshot.context.paragraphs.findIndex(p => p.selected) >= 0
+          ? snapshot.context.paragraphs.findIndex(p => p.selected) : undefined },
+        () => !this.unloaded && key2 === this.articleChatKey() && this.articleChatQueue === queue) || '';
+    }
+    if (this.unloaded || key2 !== this.articleChatKey()) return;
+    if (!organized) organized = this.xiaoyiDailyFeelings.map(organizeFeeling).join('');
+    // 先给你看稿子，确认后才放进选中的那一页：稿子放在草稿框里，可以直接改。
+    this.articleDraftBasis = this.articleConversationBasis();
+    this.setData({ xiaoyiDraftText: organized.slice(0, 800),
+      xiaoyiStatus: '写好一段了，看看合不合适，可以直接改，再点「把这段放进文章」。' });
+    this.saveArticleChat();
+  },
+  /** 确认草稿后：新的一段插在选中文字块正后方、同一页内，原文一字不改。 */
+  async landDailyDraft(text: string) {
+    const chapter = this.articlePending || this.data.article;
+    const organized = String(text || '').trim();
+    if (!chapter || !organized) return;
     const selected = chapter.layout?.pages.flatMap(page => page.modules)
       .find(module => module.id === this.articleChatModuleId);
     const blockId = selected?.kind === 'text' && 'blockId' in selected.bind ? selected.bind.blockId : '';
@@ -3150,6 +3201,12 @@ Page({
       this.onArticleChange({ detail: { chapter: updated } });
       this.setData({ article: updated });
       const saved = await this.flushArticle();
+      if (saved) {
+        this.xiaoyiDailyFeelings = []; this.articleDraftBasis = ''; this.setData({ xiaoyiDraftText: '' });
+        // 在上面的文章里直接显示放进去的内容：滚到新那一段并短暂高亮。
+        const shown = this.xiaoyiDailyLastBlockId;
+        if (shown) setTimeout(() => { if (!this.unloaded) this.selectComponent('#article-editor')?.showBlock?.(shown); }, 120);
+      }
       // 只在真的写进正文之后给一句如实反馈，且不与对话气泡重复。
       this.setData({ xiaoyiStatus: saved
         ? blockId ? '已把这句放到选中的那一页。' : '已把这句放到这一章。'
@@ -3174,6 +3231,20 @@ Page({
         this.xiaoyiDailyPendingFeeling = daily === 'feeling' ? text.trim() : '';
         if (this.proposeArticleSentence(text)) return;
         const queue = this.ensureArticleConversation();
+        // 之前失败卡在队列里的旧轮次会让新消息一直排队不发。每日一问里直接放掉它们，
+        // 原话已在对话里，新这一句马上发出去。
+        if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && !queue.running) {
+          while (queue.items.length) {
+            const stuck = queue.skip();
+            if (!stuck) break;
+            if (!this.data.xiaoyiMessages.some(item => item.kind === 'answer' && item.text === stuck.text)) {
+              this.xiaoyiConversation = [...this.xiaoyiConversation, {role:'user', text: stuck.text}];
+              xiaoyiMessagesAppend.call(this, {kind:'answer', text: stuck.text});
+            }
+          }
+          queue.paused = false;
+          this.setData({xiaoyiLoading:false, xiaoyiStatus:''});
+        }
         if (this.data.xiaoyiLoading && !queue.running) return;
         const snapshot = this.articleWritingContext();
         const turn = queue.enqueue(text,snapshot?.source ?? this.xiaoyiContextText(),
@@ -3235,7 +3306,11 @@ Page({
   async useXiaoyiDraft() {
     if(this.data.article) {
       if (this.articleDraftBasis !== this.articleConversationBasis()) {this.setData({xiaoyiStatus:'正文或选中范围已变化，草稿仍保留；请核对后重新整理，或把这段文字拆成新记忆再「放进别的书的一章」。'});return;}
-      if(!this.data.xiaoyiLoading && this.data.xiaoyiDraftText.trim()) await this.xiaoyiLand(this.data.xiaoyiDraftText,'organized');
+      if (this.data.xiaoyiLoading || !this.data.xiaoyiDraftText.trim()) return;
+      // 每日一问里回答出来的稿子：放在选中文字那一页的正下方，其余的草稿仍追加到章末。
+      if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && this.xiaoyiDailyFeelings.length) {
+        await this.landDailyDraft(this.data.xiaoyiDraftText);
+      } else await this.xiaoyiLand(this.data.xiaoyiDraftText,'organized');
     }
     else await useXiaoyiDraft.call(this);
     this.saveArticleChat();

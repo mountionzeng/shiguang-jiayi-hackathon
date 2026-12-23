@@ -9,7 +9,6 @@ function place(chapter: ArticleChapter, module: PackageLayoutModule) {
   let page = chapter.layout.pages[chapter.layout.pages.length - 1];
   let y = page.modules.reduce((bottom, item) => Math.max(bottom, item.rect.y + item.rect.height + 24), 48);
   if (y + module.rect.height > 1200) {
-    if (chapter.layout.pages.length >= 9) throw new Error('最多九页，请另开一章');
     page = { label: String(chapter.layout.pages.length + 1), modules: [] }; chapter.layout.pages.push(page); y = 48;
   }
   module.rect.y = y; page.modules.push(module);
@@ -76,7 +75,6 @@ export function changeArticleText(input: ArticleChapter, blockId: string, value:
       const current = next.layout.pages[i];
       const overflow = current.modules.findIndex(m => m.rect.y + m.rect.height > 1200);
       if (overflow < 0) continue;
-      if (next.layout.pages.length >= 9) throw new Error('最多九页，请另开一章');
       const tail = current.modules.splice(overflow);
       const top = Math.min(...tail.map(m => m.rect.y));
       for (const item of tail) item.rect.y = 48 + item.rect.y - top;
@@ -193,7 +191,6 @@ export function insertArticlePhotoAfter(input: ArticleChapter, blockId: string, 
     for (let i=0;i<next.layout.pages.length;i++) {
       const current=next.layout.pages[i], overflow=current.modules.findIndex(m=>m.rect.y+m.rect.height>1200);
       if(overflow<0)continue;
-      if(next.layout.pages.length>=9)throw new Error('最多九页，图片已保留在本章图片中');
       const tail=current.modules.splice(overflow), top=Math.min(...tail.map(m=>m.rect.y));
       for(const item of tail)item.rect.y=48+item.rect.y-top;
       next.layout.pages.splice(i+1,0,{label:'',modules:tail});
@@ -240,7 +237,6 @@ function reflowArticlePages(chapter: ArticleChapter) {
     const current = chapter.layout.pages[i];
     const overflow = current.modules.findIndex(module => module.rect.y + module.rect.height > 1200);
     if (overflow < 0) continue;
-    if (chapter.layout.pages.length >= 9) throw new Error('最多九页，请另开一章');
     const tail = current.modules.splice(overflow);
     // 新页从顶部重新堆叠，不保留绝对 y；下一轮循环继续拆，直到每页都放得下。
     tail.sort((a, b) => a.rect.y - b.rect.y);

@@ -335,13 +335,19 @@ test('layout cannot carry another body, external URLs, invalid geometry or missi
     l=>{l.pages[0].modules[0].url='https://example.com/image.jpg';},
     l=>{l.pages[0].modules[0].rect.width=-1;},
     l=>{l.pages[0].modules[0].bind.blockId=bid('f');},
-    l=>{l.pages.push(...Array.from({length:9},()=>({label:'x',modules:[]})));},
   ]){
     const malformed=layout();mutate(malformed);const before=structuredClone(f.tables);
     await assert.rejects(importChapterPackage(f.repo,f.owner,f.input({layout:malformed}),deps),{code:'INVALID_INPUT'});
     assert.deepEqual(f.tables,before);
   }
   assert.equal(checks,0,'malformed layout is rejected before invoking moderation');
+});
+
+test('a chapter may have more than nine pages: page count is no longer capped',async()=>{
+  const f=await setup(),many=layout();
+  many.pages.push(...Array.from({length:11},(_,i)=>({label:String(i+2),modules:[]})));
+  assert.ok(many.pages.length>9);
+  await importChapterPackage(f.repo,f.owner,f.input({layout:many}),f.deps);
 });
 
 test('per-chapter layouts below 60 KB still obey the combined 240000-byte manuscript limit',async()=>{

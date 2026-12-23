@@ -1,3 +1,4 @@
+import { withoutExistingSentences } from '../miniprogram/services/articleConversation';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -164,6 +165,10 @@ async function setup() {
       cloudCalls.push({ name, data });
       if (name === 'storyBooks') return { result: { revisionId: 'revision-saved', version: 3 } };
       if (name === 'chatInterview' && data?.action === 'articleTurn') {
+        if (String(data.input?.answer || '').startsWith('请把我刚才说的这些话')) {
+          return { result: { turnId: data.turnId, status: 'ready', reply: '【改写稿】' + String(data.input.answer).slice(-12),
+            decision: { kind: 'draft', label: '正文' } } };
+        }
         return { result: { turnId: data.turnId, status: 'ready',
           reply: mockReply(String(data.input?.sourceText || '')) } };
       }
@@ -213,7 +218,8 @@ test('完整对话模拟：打开→一条贴文开场→在线 AI 接话→新�
   const feeling = '嗯，其实我有点心疼那时候的自己，也不想再跟谁比了';
   p.onXiaoyiAnswerInput({ detail: { value: feeling } });
   await p.askXiaoyiQuestion();
-  const turns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn');
+  const isDraftCall = (call: any) => String(call.data?.input?.answer || '').startsWith('请把我刚才说的这些话');
+  const turns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn' && !isDraftCall(call));
   assert.equal(turns.length, 1, '这一句真的交给在线 AI 接话，不是本地模板');
   assert.equal(turns[0].data.input.answer, feeling);
   assert.ok(String(turns[0].data.input.sourceText || '').includes(FICTIONAL), '这一轮把选中文字交给在线 AI 了');
@@ -227,17 +233,24 @@ test('完整对话模拟：打开→一条贴文开场→在线 AI 接话→新�
   assert.equal(messages.some(item => /接住了|没能确认|尚未完成|请稍后|在线对话暂不可用|【模拟】|【虚构】/.test(item.text)), false,
     '不再用假「接住了」或测试标记冒充回复，也不以失败收尾');
   await new Promise(resolve => setTimeout(resolve, 30));
+  // 回答之后先给你一段稿子看，不直接改正文；确认前正文保持原样。
+  assert.ok(String(p.data.xiaoyiDraftText).startsWith('【改写稿】'), '稿子是 AI 结合文字改写的，不是照抄原话');
+  assert.ok(cloudCalls.some(isDraftCall), '写稿也走在线 AI');
+  assert.equal(p.data.article.content.length, 2, '确认之前正文一字不动');
+  p.data.xiaoyiDraftText = organizeFeeling(feeling);
+  await p.useXiaoyiDraft();
   assert.match(String(p.data.xiaoyiStatus), /已把这句放到选中的那一页|本机草稿/);
   const texts: string[] = p.data.article.content.map((block: any) => String(block.text || ''));
   assert.equal(texts[0], FICTIONAL, '原文一字不改');
-  assert.equal(texts[1], organizeFeeling(feeling), '整理后的新感受放在选中块正后方');
+  assert.equal(texts[1], organizeFeeling(feeling), '确认后新的一段放在选中块正后方');
   assert.equal(texts[2], '【虚构】第二段，写灯塔。');
   assert.equal(p.data.article.layout.pages[0].modules.length, 3, '同一页里多出一段');
+  assert.equal(p.data.xiaoyiDraftText, '', '放进去之后草稿框清空');
 
   // 敷衍的一句：AI 照常接话（仍贴着当前文字），但不往正文塞东西，也不报错
   p.onXiaoyiAnswerInput({ detail: { value: '没什么耶' } });
   await p.askXiaoyiQuestion();
-  const secondTurns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn');
+  const secondTurns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn' && !isDraftCall(call));
   assert.equal(secondTurns.length, 2);
   assert.equal(p.data.xiaoyiMessages.at(-1).text,
     mockReply(String(secondTurns[secondTurns.length - 1].data.input.sourceText || '')), 'AI 仍顺着文字接话，不说空话');
@@ -247,6 +260,10 @@ test('完整对话模拟：打开→一条贴文开场→在线 AI 接话→新�
   // 又产生新的感受：AI 接话后接着上一句往后排，不倒插
   p.onXiaoyiAnswerInput({ detail: { value: '后来我慢慢觉得，我们只是走的路不一样' } });
   await p.askXiaoyiQuestion();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(p.data.article.content.length, 3, '没确认前不动正文');
+  p.data.xiaoyiDraftText = organizeFeeling('后来我慢慢觉得，我们只是走的路不一样');
+  await p.useXiaoyiDraft();
   assert.equal(p.data.article.content.length, 4);
   assert.equal(p.data.article.content[2].text, '后来我慢慢觉得，我们只是走的路不一样。');
 
@@ -268,7 +285,8 @@ test('契约：开场进聊天流、对话走在线 AI、只在真写进正文�
   assert.equal(/daily-opening-empathy|empathyFor/.test(service + book), false, '不再单独说一句空泛共情套话');
   assert.match(book, /dailyAnswerKind\(text\)/);
   assert.match(book, /insertArticleTextAfter\(chapter, anchor, organized\)/);
-  assert.match(book, /landDailyFeeling/, 'AI 接话成功后才回填');
+  assert.match(book, /prepareDailyDraft/, 'AI 接话后先出稿给你确认');
+  assert.match(book, /landDailyDraft/, '确认后才放进选中的那一页');
   assert.match(book, /xiaoyiDailyPendingFeeling/, '只有真的说了新感受才回填');
   assert.match(book, /xiaoyiDailyLastBlockId/, '连续几轮新感受按说话顺序往后排');
   assert.match(book, /在线服务没接上：如实说没接上，不伪造 AI 回复、不说「接住了」/);
@@ -285,4 +303,90 @@ test('契约：重新记录授权后不立刻重发，避开 AI_RATE_LIMITED，�
     '授权回执与重发之间留出云端门禁要求的间隔');
   assert.equal(/AI_MIN_INTERVAL_MS|AI_DAILY_REQUEST_LIMIT/.test(readFileSync('miniprogram/config/runtime.ts', 'utf8')), false,
     '前端不改环境变量或额度配置');
+});
+
+test('之前失败卡在队列里的旧轮次，不再挡住新发的这一句', async () => {
+  const { p, cloudCalls } = await setup();
+  await p.openXiaoyi();
+  // 模拟上一轮发送失败后留在本机队列里、队列处于暂停
+  const queue = p.ensureArticleConversation();
+  queue.enqueue('上一轮没发出去的话', FICTIONAL, 'scope', {}, undefined);
+  queue.paused = true;
+  assert.equal(queue.items.length, 1);
+
+  p.onXiaoyiAnswerInput({ detail: { value: '其实我有点心疼那时候的自己，也不想再跟谁比了' } });
+  await p.askXiaoyiQuestion();
+  const turns = cloudCalls.filter(call => call.name === 'chatInterview' && call.data?.action === 'articleTurn'
+    && !String(call.data?.input?.answer || '').startsWith('请把我刚才说的这些话'));
+  assert.equal(turns.length, 1, '新这一句马上发给在线 AI，不排在旧轮次后面');
+  assert.equal(turns[0].data.input.answer, '其实我有点心疼那时候的自己，也不想再跟谁比了');
+  assert.equal(queue.items.length, 0, '旧轮次已放掉，队列不再卡住');
+  const messages: any[] = p.data.xiaoyiMessages;
+  assert.ok(messages.some(item => item.kind === 'answer' && item.text === '上一轮没发出去的话'), '旧的原话仍留在对话里');
+  assert.equal(messages[messages.length - 1].kind, 'question', 'AI 真的回了话');
+});
+
+test('在线 AI 没接上时，失败原因写进对话气泡，并仍按原话整理放回', async () => {
+  const { p } = await setup();
+  (globalThis as any).wx.cloud.callFunction = async () => { throw new Error('cloud down'); };
+  await p.openXiaoyi();
+  p.onXiaoyiAnswerInput({ detail: { value: '其实我有点心疼那时候的自己，也不想再跟谁比了' } });
+  await p.askXiaoyiQuestion();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const last = p.data.xiaoyiMessages.at(-1);
+  assert.equal(last.kind, 'question');
+  assert.match(last.text, /原话已保留|没能确认|再发一次|已经按原话整理放回/, '失败原因直接写在对话里，不只在状态栏');
+  assert.equal(p.data.xiaoyiStatus.includes('没能确认'), false);
+  assert.equal(p.data.xiaoyiDraftText, organizeFeeling('其实我有点心疼那时候的自己，也不想再跟谁比了'), '云端没接上也先给出按原话整理的稿子');
+  assert.equal(p.data.article.content.length, 2, '没确认前正文不动');
+  await p.useXiaoyiDraft();
+  assert.equal(p.data.article.content[0].text, FICTIONAL, '原文一字不改');
+  assert.equal(p.data.article.content[1].text, organizeFeeling('其实我有点心疼那时候的自己，也不想再跟谁比了'));
+});
+
+test('回答的话文章里已经有了：不出稿、不插第二份，只在对话里说清楚', async () => {
+  const { p } = await setup();
+  await p.openXiaoyi();
+  p.data.article = articleChapter({ id: 'chapter-a', title: '虚构的一章', memoryIds: [], content: [
+    { text: FICTIONAL }, { text: '我觉得这是一股惯性，是这个环境培养我的。' } ] });
+  p.chapters = [p.data.article];
+  p.articleChatModuleId = p.data.article.layout.pages[0].modules[0].id;
+  await p.prepareDailyDraft('我觉得这是一股惯性，是这个环境培养我的。');
+  assert.equal(p.data.xiaoyiDraftText, '', '不出稿');
+  assert.equal(p.data.article.content.length, 2, '不会多插一段');
+  assert.match(p.data.xiaoyiMessages[p.data.xiaoyiMessages.length - 1].text, /已经有了，在第 2 段/);
+});
+
+test('写稿没接上时，仍给出按原话整理的稿子，确认前正文不动', async () => {
+  const { p } = await setup();
+  const original = (globalThis as any).wx.cloud.callFunction;
+  (globalThis as any).wx.cloud.callFunction = async (opts: any) => {
+    if (String(opts?.data?.input?.answer || '').startsWith('请把我刚才说的这些话')) throw new Error('timeout');
+    return original(opts);
+  };
+  await p.openXiaoyi();
+  await p.prepareDailyDraft('后来我慢慢觉得，我们只是走的路不一样');
+  assert.equal(p.data.xiaoyiDraftText, organizeFeeling('后来我慢慢觉得，我们只是走的路不一样'));
+  assert.equal(p.data.article.content.length, 2);
+});
+
+test('稿子里原文已有的句子被去掉，只留新写的；全是旧句则不采用', () => {
+  const source = '羞耻感伴我成长。我觉得这是一股惯性，是这个环境培养我的。';
+  assert.equal(withoutExistingSentences('我觉得这是一股惯性，是这个环境培养我的。那时候我很怕被人看出来。', source), '那时候我很怕被人看出来。');
+  assert.equal(withoutExistingSentences('我觉得这是一股惯性，是这个环境培养我的。', source), undefined);
+  assert.equal(withoutExistingSentences('', source), undefined);
+  assert.equal(withoutExistingSentences('第一句。第二句', source), '第一句。第二句');
+});
+
+test('契约：放进文章后，文章里直接显示放进去的内容（滚到新段落并短暂高亮），没有新增按钮', () => {
+  const book = readFileSync('miniprogram/pages/book/book.ts', 'utf8');
+  const bookWxml = readFileSync('miniprogram/pages/book/book.wxml', 'utf8');
+  const editor = readFileSync('miniprogram/components/article-editor/article-editor.ts', 'utf8');
+  const editorWxml = readFileSync('miniprogram/components/article-editor/article-editor.wxml', 'utf8');
+  assert.match(book, /showBlock\?\.\(shown\)/, '放进去后让文章指给用户看');
+  assert.match(book, /onArticleBlockPosition/, '页面按新段落位置滚动');
+  assert.match(bookWxml, /bindblockposition="onArticleBlockPosition"/);
+  assert.match(editor, /showBlock\(blockId: string\)/);
+  assert.match(editorWxml, /flash === module\.id/, '新段落短暂高亮');
+  assert.equal((bookWxml.match(/bindtap="askXiaoyiQuestion"/g) || []).length, 1);
 });

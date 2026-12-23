@@ -78,7 +78,7 @@ function validateChapterLayout(chapter) {
   check(string(settings.fontId,80)&&string(settings.style,40)&&string(settings.texture,40)&&Number.isInteger(settings.textureSeed)&&settings.textureSeed>=0&&settings.textureSeed<=1000000000&&typeof settings.includeCover==='boolean');
   const asset=id=>typeof id==='string'&&/^asset-[a-f0-9]{32}$/.test(id);
   check(settings.bodyTextureAssetId===null||asset(settings.bodyTextureAssetId));
-  check(Array.isArray(layout.pages)&&layout.pages.length>=1&&layout.pages.length<=9);
+  check(Array.isArray(layout.pages)&&layout.pages.length>=1);
   const ids=new Set(),textIds=new Set(chapter.content.filter(b=>typeof b.text==='string').map(b=>b.blockId));
   for(const page of layout.pages){
     check(fields(page,['label','modules'])&&string(page.label,80)&&Array.isArray(page.modules)&&page.modules.length<=300);

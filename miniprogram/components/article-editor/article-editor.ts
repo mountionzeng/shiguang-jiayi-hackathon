@@ -5,7 +5,7 @@ import { articleChapter, changeArticleText, moveArticleModule, removeArticleModu
 Component({
   options: { multipleSlots: true },
   properties: { audioAtTop: {type:Boolean,value:false}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined } },
-  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, caretMeasureText: '', caretMeasureStyle: '', textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', focused: '', scale: 1, note: '' },
+  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, caretMeasureText: '', caretMeasureStyle: '', textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
   lifetimes: { detached() { this.data.editingBlock = ''; this.data.caretRequest++; } },
   observers: {
     sentenceReview(review: SentenceReview | null) {
@@ -175,6 +175,16 @@ Component({
       this.triggerEvent('multiselect',{blockIds:[],active:false});
       this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
       this.setData({ mergeIds: [], mergeMenu: '', multiSelect: false, selected: '', focused: '', focusRequest: '', selectionCursor: -1 });
+    },
+    /** 把某个文字块指给用户看：选中它、短暂高亮，并告诉页面它在哪，让正文滚过去。 */
+    showBlock(blockId: string) {
+      const module = (this.data.pages as any[]).flatMap(page => page.modules).find(item => item.blockId === blockId);
+      if (!module) return;
+      this.setData({ selected: module.id, flash: module.id });
+      setTimeout(() => { if (this.data.flash === module.id) this.setData({ flash: '' }); }, 2400);
+      this.createSelectorQuery().select(`#article-module-${module.id}`).boundingClientRect(rect => {
+        if (rect && !Array.isArray(rect)) this.triggerEvent('blockposition', { blockId, top: rect.top });
+      }).exec();
     },
     beginMerge(event: WechatMiniprogram.TouchEvent) {
       const {block} = event.currentTarget.dataset;

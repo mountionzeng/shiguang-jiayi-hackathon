@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {articleChapter,appendArticleText,changeArticleText,moveArticleModule,removeArticleModule,addArticlePhoto,insertArticlePhotoAfter,mergeArticleTextModules} from '../miniprogram/services/articleModules';
+import {articleChapter,appendArticleText,changeArticleText,moveArticleModule,removeArticleModule,addArticlePhoto,insertArticlePhotoAfter,mergeArticleTextModules,insertArticleTextAfter} from '../miniprogram/services/articleModules';
 import { articleEditorPages } from '../miniprogram/services/articleEditorLayout';
 import {groupAccountActivity} from '../miniprogram/services/accountActivity';
 const base=()=>articleChapter({id:'chapter-test',title:'纸船',memoryIds:[],content:[{text:'第一句'}]});
@@ -183,4 +183,16 @@ test('invalid or oversized merges leave the original untouched',()=>{
  const [a,b]=before.content.map(b=>b.blockId),snapshot=structuredClone(before);
  for(const ids of [[a],[a,a],[a,'missing'],[a,b]])assert.throws(()=>mergeArticleTextModules(before,ids));
  assert.deepEqual(before,snapshot);
+});
+
+test('a chapter is not capped at nine pages: appending and inserting keep going past page nine',()=>{
+ let chapter=base();
+ const long='很长的一段话。'.repeat(120);
+ for(let i=0;i<14;i++)chapter=appendArticleText(chapter,long);
+ assert.ok(chapter.layout.pages.length>9,'append never throws at the ninth page');
+ const firstId=chapter.content[0].blockId;
+ const inserted=insertArticleTextAfter(chapter,firstId,'新插入的一段');
+ assert.ok(inserted.layout.pages.length>=chapter.layout.pages.length,'inserting into a full chapter pushes content to later pages');
+ assert.equal(inserted.content[1].text,'新插入的一段');
+ assert.equal(inserted.content[0].text,'第一句','original text is untouched');
 });
