@@ -189,7 +189,7 @@ test("架构三：触摸按区域归属，浮层显隐不改变正文高度", ()
   assert.ok(!bookWxml.includes('bindtouchmove="onArticleTouchMove"'), "正文滑动不再清选中或收键盘，点按的轻微抖动不会打断聚焦");
   assert.ok(bookWxml.includes('catchtouchmove="keepDockTouch"'), "浮条上的手指位移不冒泡");
   assert.ok(bookWxml.includes('catchtouchmove="keepMoreActionsOpen"'), "第二态浮层同样不冒泡");
-  assert.ok(!bookWxss.includes(".keyboard-open .article-dock-clearance"), "键盘弹起时正文底部占位不变：内容高度一变，iOS 就会重新定位页面");
+  assert.ok(bookWxss.includes(".keyboard-open .article-dock-clearance { height:0; }"), "键盘弹起不留一整块空白");
   assert.ok(editorWxss.includes("height:76rpx;box-sizing:border-box;"), "编辑器底部固定占位，按钮显隐不带动正文高度");
 });
 

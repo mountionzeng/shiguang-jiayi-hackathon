@@ -35,6 +35,3 @@
 .merge-select-layer { position:absolute;inset:0;z-index:4; }
 .merge-check { position:absolute;top:4rpx;right:4rpx;width:40rpx;height:40rpx;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-size:24rpx;line-height:1;color:#527c6c;background:#fffefa;border:2rpx solid #a6b8a8;border-radius:50%; }
 .merge-check-on { color:#fff;background:#416757;border-color:#416757; }
-
-/* 输入框铺满整个段落框：点框里任何位置都落在原生输入框上，由它聚焦并落光标，不靠脚本代为聚焦。 */
-textarea.article-text { min-height:100%; }

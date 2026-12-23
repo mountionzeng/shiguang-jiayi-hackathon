@@ -208,6 +208,8 @@ page { height: 100%; overflow: hidden; }
 .excerpt-action-more { flex:none;display:flex;align-items:center;justify-content:center;width:64rpx;height:64rpx;min-height:64rpx;margin:0;padding:0;font-size:36rpx;line-height:1;color:#527c6c;background:transparent;border-radius:12rpx; }
 .article-dock-tools button.excerpt-action-close { flex:none;width:56rpx;min-width:56rpx;height:56rpx;min-height:56rpx;margin:0;padding:0;font-size:34rpx;color:#527c6c;background:transparent;border-radius:50%; }
 .keyboard-open .article-companion-dock,.keyboard-open .excerpt-more-sheet { display:none; }
+/* 键盘弹起时浮条已隐藏，不再为它留一整块空白，正文不会被拉到莫名其妙的位置。 */
+.keyboard-open .article-dock-clearance { height:0; }
 /* 浮层状态只改高度，不再增删正文里的占位节点，scroll-view 不会被销毁重建。 */
 .companion-open .article-dock-clearance { height:0; }
 .memory-tag { flex:none; padding:4rpx 10rpx; border-radius:8rpx; background:#eef3ec; color:#416757; font-size:20rpx; }

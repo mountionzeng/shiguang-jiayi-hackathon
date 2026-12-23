@@ -252,11 +252,11 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
 });
 
-test('the paragraph input fills its box and no script re-focuses it, so the native control owns focus and caret', async () => {
+test('the paragraph input keeps its natural height (no min-height:100%) and no script re-focuses it', async () => {
   const { readFileSync } = await import('node:fs');
   const css = readFileSync('miniprogram/components/article-editor/article-editor.wxss', 'utf8');
   const ts = readFileSync('miniprogram/components/article-editor/article-editor.ts', 'utf8');
-  assert.ok(css.includes('textarea.article-text { min-height:100%; }'));
+  assert.ok(!css.includes('min-height:100%'), 'a textarea taller than its text makes iOS scroll its bottom into view on every keystroke');
   assert.ok(!ts.includes('requestFocus'), 'tapping a paragraph must not toggle focus from script');
   const { context } = await caretEditor();
   context.data.current = articleChapter({ id: 'chapter-tap-focus', title: '', memoryIds: [], content: [{ text: '甲' }] });
