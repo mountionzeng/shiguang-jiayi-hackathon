@@ -256,6 +256,16 @@ test("the friend sees saved video changes on return and can play a changed clip"
   assert.equal(p.data.videoReview.tracks[0].clips.length, 2);
 });
 
+test("only a linked web draft with different text or headings prompts the reader", async () => {
+  const { webDraftDiffers } = await import("../miniprogram/services/bookFilm");
+  const chapters = [{ title: "开头", text: "我的原稿" }];
+  const book = { id: "a", title: "故事", shared: true, chapters, media: [], sourceVersion: { baseline: "a", current: "b" } };
+  assert.equal(webDraftDiffers(book, chapters), false);
+  assert.equal(webDraftDiffers(book, [{ title: "开头", text: "我的改稿" }]), true);
+  assert.equal(webDraftDiffers({ ...book, shared: false }, []), false);
+  assert.equal(webDraftDiffers({ ...book, sourceVersion: undefined }, []), false);
+});
+
 test("opening a cover update reads the latest authorized source and acknowledges only a successful revision", async () => {
   const id = "12345678-1234-4234-8234-123456789abc";
   const storyId = `story-received-${id}-${"a".repeat(44)}`;

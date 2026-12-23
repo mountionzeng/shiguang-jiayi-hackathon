@@ -396,8 +396,10 @@ export async function readReceivedBook(storyId: string) {
   return matchesReceivedBook(storyId, document) ? document : null;
 }
 
-export async function readReceivedBookCover(storyId: string) {
-  return sharedBookCoverUrl((await readReceivedBook(storyId))?.coverUrl);
+export function webDraftDiffers(document: MailboxBook, chapters: MailboxBook["chapters"]) {
+  return Boolean(document.shared && document.sourceVersion &&
+    (document.chapters.length !== chapters.length || document.chapters.some((chapter, i) =>
+      chapter.title !== chapters[i].title || chapter.text.trim() !== chapters[i].text.trim())));
 }
 
 const sourceVersionKey = (storyId: string) => `shiguang-seen-source-v1:${storyId}`;
