@@ -390,3 +390,9 @@ test('契约：放进文章后，文章里直接显示放进去的内容（滚�
   assert.match(editorWxml, /flash === module\.id/, '新段落短暂高亮');
   assert.equal((bookWxml.match(/bindtap="askXiaoyiQuestion"/g) || []).length, 1);
 });
+
+test('opening AI writing replaces stale opening bubbles saved by older builds with one grounded line', () => {
+  const book = readFileSync('miniprogram/pages/book/book.ts', 'utf8');
+  assert.ok(book.includes("message.id.startsWith('daily-opening-')"), 'older opening bubbles are recognised by id prefix');
+  assert.ok(book.includes('merged.unshift(...fresh)'), 'the current grounded opening is placed first');
+});

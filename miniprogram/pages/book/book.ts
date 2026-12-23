@@ -2863,13 +2863,14 @@ Page({
       // 开场就是一条对话气泡、一句话，跟「每日一问」的一问一答同一个格式：
       // 题面带着这段文字的原话，不挂「每日一问」标题，不分成共情+题目两句。
       const existing = this.data.xiaoyiMessages;
-      const merged: XiaoyiMessage[] = [...existing];
-      for (const item of dailyOpeningMessages(opening)) {
-        if (!merged.some(message => message.id === item.id)) {
-          merged.push({ id: item.id, kind: 'question', text: item.text, label: item.label });
-        }
-      }
-      if (merged.length !== existing.length) {
+      // 开场气泡每次按当前文字重出：旧版本留在本机的开场（共情套话、带标题的那句）与原文无关，同 id 还会挡住新开场。
+      const isOpening = (message: XiaoyiMessage) => message.id.startsWith('daily-opening-');
+      const merged: XiaoyiMessage[] = existing.filter(message => !isOpening(message));
+      const fresh = dailyOpeningMessages(opening).map(item => ({ id: item.id, kind: 'question' as const, text: item.text, label: item.label }));
+      merged.unshift(...fresh);
+      const previous = existing.filter(isOpening);
+      const changed = previous.length !== fresh.length || previous.some((message, i) => message.id !== fresh[i].id || message.text !== fresh[i].text || message.label !== fresh[i].label);
+      if (changed) {
         this.setData({ xiaoyiMessages: merged, xiaoyiWelcome: '' });
         this.saveArticleChat();
       } else this.setData({ xiaoyiWelcome: '' });
