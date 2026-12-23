@@ -164,3 +164,32 @@ test("单选与多选功能一样、范围不一样：不新增入口，发送�
   assert.ok(bookTs.includes("if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;"), "多选态点小忆也先合成");
   assert.ok(bookTs.includes("if (mergedModule) this.articleChatModuleId = mergedModule.id;"), "合成后的块成为小忆聊天的作用范围");
 });
+
+test("架构一：选中态只有 setSelection 一个写入口，手势/键盘/面板不能顺手清掉它", () => {
+  assert.ok(bookTs.includes("setSelection(source: 'module'|'multiselect'|'cancel'|'action'|'chapter'"), "写入口带明确的来源白名单");
+  assert.ok(bookTs.includes("if (!['module','multiselect','cancel','action','chapter'].includes(source)) return;"), "来源不在白名单就不许写");
+  assert.ok(bookTs.includes("this.selectionEpoch++;\n    this.articleCaretEpoch++;\n    this.setData(patch);"), "改一次选区就作废挂起的自动滚动");
+  assert.ok(!/this\.setData\(\{[^}]*(excerptText|multiSelectIds|mediaSelectedBlock|excerptSavedId)[^}]*\}\)/.test(bookTs), "没有绕过写入口直接 setData 选区字段");
+  assert.ok(bookTs.includes("this.setSelection('cancel', { excerptText:"), "显式取消走入口");
+  assert.ok(bookTs.includes("this.setSelection('module', {companionToolsOpen"), "编辑器选中事件走入口");
+  assert.ok(bookTs.includes("this.setSelection('multiselect', { multiSelect:"), "编辑器多选事件走入口");
+  assert.ok(bookTs.includes("this.setSelection('action', { mediaSelectedBlock:"), "动作执行完走入口");
+});
+
+test("架构二：滚动位置只有 setArticleScrollTop 一个写入口，自动跟随不能抢用户视线", () => {
+  assert.ok(bookTs.includes("setArticleScrollTop(value: number, owner: 'user'|'caret'|'explicit')"), "写入口记录是谁在移动正文");
+  assert.ok(bookTs.includes("if (Date.now() - this.articleTouchAt < 400) return;"), "用户刚按过正文时键盘弹起不自动接管滚动");
+  assert.ok(bookTs.includes("selectionEpoch !== this.selectionEpoch"), "选区变了就作废挂起的光标测量");
+  assert.ok(bookTs.includes("this.setArticleScrollTop(viewport.scrollTop + delta, 'caret')"), "光标跟随也走唯一入口");
+  assert.ok(!/this\.setData\(\{\s*articleScrollTop/.test(bookTs.replace("this.setData({ articleScrollTop: Math.max(0, value) });", "")), "没有绕过写入口直接 setData 滚动位置");
+  assert.ok(bookTs.includes("this.scrollOwner = 'user';"), "用户滚动记下所有权");
+});
+
+test("架构三：触摸按区域归属，浮层显隐不改变正文高度", () => {
+  assert.ok(bookTs.includes("const dockHeightPx = 224 * (this.windowWidth || 375) / 750 + 16;"), "浮条覆盖区算出边界");
+  assert.ok(bookTs.includes("this.articleTouch = null;\n      return;"), "浮条区域的触摸不交给正文阅读手势");
+  assert.ok(bookWxml.includes('catchtouchmove="keepDockTouch"'), "浮条上的手指位移不冒泡");
+  assert.ok(bookWxml.includes('catchtouchmove="keepMoreActionsOpen"'), "第二态浮层同样不冒泡");
+  assert.ok(bookWxss.includes(".keyboard-open .article-dock-clearance { height:0; }"), "键盘弹起不留一整块空白");
+  assert.ok(editorWxss.includes("height:76rpx;box-sizing:border-box;"), "编辑器底部固定占位，按钮显隐不带动正文高度");
+});

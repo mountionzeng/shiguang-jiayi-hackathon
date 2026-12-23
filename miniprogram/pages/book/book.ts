@@ -214,6 +214,9 @@ Page({
   fullWindowHeight: 0,
   lastWindowHeight: 0,
   articleCaretEpoch: 0,
+  selectionEpoch: 0,
+  scrollOwner: 'idle' as 'idle' | 'user' | 'caret' | 'explicit',
+  articleTouchAt: 0,
   windowWidth: 0,
   refreshId: 0,
   historyRequestId: 0,
@@ -957,10 +960,29 @@ Page({
     const viewportHeight = Math.max(180, this.fullWindowHeight - this.data.keyboardHeight);
     if (viewportHeight !== this.data.viewportHeight) this.setData({ viewportHeight });
   },
+  /** 选中态的唯一写入口：手势、键盘、面板都不许顺手改选区；改一次就作废挂起的自动滚动。 */
+  setSelection(source: 'module'|'multiselect'|'cancel'|'action'|'chapter', patch: Record<string, unknown>) {
+    if (!['module','multiselect','cancel','action','chapter'].includes(source)) return;
+    this.selectionEpoch++;
+    this.articleCaretEpoch++;
+    this.setData(patch);
+  },
+  /** 滚动位置的唯一写入口：记录是谁在移动正文，自动跟随不能抢用户视线。 */
+  setArticleScrollTop(value: number, owner: 'user'|'caret'|'explicit') {
+    this.scrollOwner = owner;
+    this.setData({ articleScrollTop: Math.max(0, value) });
+  },
   articleTouch: null as {x:number;y:number;dismissed:boolean} | null,
   onArticleTouchStart(event: WechatMiniprogram.TouchEvent) {
     this.closeArticleMediaPanel();
+    this.articleTouchAt = Date.now();
     const touch=event.touches[0];
+    // 触摸所有权：浮条覆盖的底部区域属于浮条，不交给正文的阅读手势去清选中。
+    const dockHeightPx = 224 * (this.windowWidth || 375) / 750 + 16;
+    if (touch && touch.clientY >= (this.data.viewportHeight || 844) - dockHeightPx) {
+      this.articleTouch = null;
+      return;
+    }
     this.articleTouch=touch ? {x:touch.clientX,y:touch.clientY,dismissed:false} : null;
   },
   onArticleTouchMove(event: WechatMiniprogram.TouchEvent) {
@@ -979,16 +1001,20 @@ Page({
   },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {
     this.articleCaretEpoch++;
+    this.scrollOwner = 'user';
     this.data.articleScrollTop = event.detail.scrollTop;
   },
-  onArticleTitleFocus() { this.articleCaretEpoch++; this.setData({ articleScrollTop: 0 }); },
+  onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0, 'explicit'); },
   onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number } }) {
     const caret = event.detail;
+    // 用户刚按过正文：键盘弹起这一瞬间不许自动跟随把视口拉到别处。
+    if (Date.now() - this.articleTouchAt < 400) return;
     if (this.unloaded || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
+    const selectionEpoch = this.selectionEpoch;
     const epoch = ++this.articleCaretEpoch;
     this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true })
       .select('.article-companion-dock').boundingClientRect().exec(results => {
-      if (this.unloaded || epoch !== this.articleCaretEpoch || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
+      if (this.unloaded || epoch !== this.articleCaretEpoch || selectionEpoch !== this.selectionEpoch || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
       const viewport = results[0] as { top: number; bottom: number; scrollTop: number } | null;
       if (!viewport || ![viewport.top, viewport.bottom, viewport.scrollTop, caret.top, caret.bottom].every(Number.isFinite)) return;
       const dock = results[1] as {top:number} | null;
@@ -996,7 +1022,7 @@ Page({
       const gap = 16;
       const delta = caret.bottom > visibleBottom - gap ? caret.bottom - (visibleBottom - gap)
         : caret.top < viewport.top + gap ? caret.top - (viewport.top + gap) : 0;
-      if (Math.abs(delta) > 1) this.setData({ articleScrollTop: Math.max(0, viewport.scrollTop + delta) });
+      if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta, 'caret');
     });
   },
   onHide() {
@@ -1419,6 +1445,12 @@ Page({
     }
     if (this.articleConflict) this.chapterBaselineStale = true;
     if (article && this.articlePending) article = this.articlePending;
+    // 切章是显式定位：作废挂起的自动跟随，并记下这次滚动的来源。
+    if (article?.id !== this.data.article?.id) {
+      this.selectionEpoch++;
+      this.articleCaretEpoch++;
+      this.scrollOwner = 'explicit';
+    }
     return {
       ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0 } : {}),
       ...(article?.id !== this.data.article?.id ? {mediaSelectedBlock:'',companionToolsOpen:false,birdHintActive:!!article,mediaStatus:'',mediaPanelKind:'' as const,mediaPanelText:''} : {}),
@@ -2084,7 +2116,7 @@ Page({
   },
   clearExcerptSelection() {
     this.selectComponent?.('#article-editor')?.clear();
-    this.setData({ excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] });
+    this.setSelection('cancel', { excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] });
   },
   /** 拆出的新记忆直接去「把记忆写进故事」面板：可选书、选章或新开一章，确认后才写入。 */
   placeExcerptInBook() {
@@ -2106,10 +2138,12 @@ Page({
   /** 浮条第二态：上组对整章，下组对选中的这一块或几块。 */
   openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); },
   keepMoreActionsOpen() {},
+  /** 浮条上的手指位移属于浮条，不冒泡成正文的阅读手势。 */
+  keepDockTouch() {},
   /** 编辑器报告多选态，页面只记状态，不清掉浮条与选段文字。 */
   onMultiSelectChange(event: { detail: { blockIds?: string[]; active?: boolean } }) {
     const ids = (event.detail.blockIds || []).filter(Boolean);
-    this.setData({ multiSelect: !!event.detail.active, multiSelectIds: ids });
+    this.setSelection('multiselect', { multiSelect: !!event.detail.active, multiSelectIds: ids });
   },
   /** 下组三项执行前，把多选的几块自动合成一个文字模块，不用再点「合并」。 */
   prepareSelectedBlocks(): boolean {
@@ -2124,7 +2158,7 @@ Page({
     const mergedModule = chapter?.layout?.pages?.flatMap(page => page.modules)
       .find(item => item.kind === 'text' && 'blockId' in item.bind && item.bind.blockId === result.blockId);
     if (mergedModule) this.articleChatModuleId = mergedModule.id;
-    this.setData({ mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
+    this.setSelection('action', { mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
     return true;
   },
   /** 顶栏「多选／完成(n)」：单选态点一下带着当前块进多选，多选态点一下回到第一块单选。 */
@@ -2231,7 +2265,7 @@ Page({
         pending.saved = true;
       }
       this.excerptMemoryPending = undefined;
-      this.setData({ excerptSavedId: pending.memory.id,
+      this.setSelection('action', { excerptSavedId: pending.memory.id,
         saveNotice: "已拆成自己的新记忆；点「放进别的书的一章」可选书、选章或新开一章，也能在「＋ 加入记忆」里选它写进当前文章。" });
     } catch (error) {
       this.setData({ saveNotice: error instanceof Error ? error.message : "没能保存，请再点一次；选中的文字仍在本机。" });
@@ -2456,7 +2490,7 @@ Page({
     const excerptText = textBlock
       ? String(blocks.find(block => block.blockId === textBlock)?.text ?? "").trim()
       : "";
-    this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
+    this.setSelection('module', {companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
       excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: []});
     // 换一段就换一层对话：key 带块 id，openXiaoyi 会按新 key 清旧聊天与草稿。
     if (!module) {
@@ -2942,7 +2976,7 @@ Page({
     if (this.data.sentenceReview?.id !== id || !Number.isFinite(top)) return;
     this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(([viewport]) => {
       if (this.unloaded || this.data.sentenceReview?.id !== id || !viewport) return;
-      this.setData({ articleScrollTop: Math.max(0, viewport.scrollTop + top - viewport.top - 24) });
+      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24, 'explicit');
     });
   },
   rejectSentenceEdit() {

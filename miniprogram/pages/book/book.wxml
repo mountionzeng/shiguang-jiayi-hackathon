@@ -292,7 +292,7 @@ module.exports = {status: status};
     </article-editor>
     <view wx:if="{{!xiaoyiOpen}}" class="article-dock-clearance" aria-hidden="true"></view>
   </scroll-view>
-  <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !bookFilmOpen}}" class="article-companion-dock {{multiSelect || excerptText || excerptSavedId ? 'companion-dock-active' : ''}}">
+  <view wx:if="{{article && !panel && view === 'chapter' && !openingChapter && !xiaoyiOpen && !sentenceReview && !bookFilmOpen}}" class="article-companion-dock {{multiSelect || excerptText || excerptSavedId ? 'companion-dock-active' : ''}}" catchtouchmove="keepDockTouch">
     <button class="article-bird" hover-class="none" bindtap="openXiaoyi" aria-label="小忆帮我写，和小忆聊这篇文章">
       <image src="/assets/illustrations/xiaoyi-avatar.png" mode="aspectFit" aria-hidden="true" />
       <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
@@ -309,7 +309,7 @@ module.exports = {status: status};
       <text wx:if="{{mediaStatus}}" class="article-media-status">{{mediaStatus}}</text>
     </view>
   </view>
-  <view wx:if="{{moreActionsOpen && (multiSelect || excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen">
+  <view wx:if="{{moreActionsOpen && (multiSelect || excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen" catchtouchmove="keepMoreActionsOpen">
     <view class="excerpt-more-head">{{multiSelect && multiSelectIds.length > 1 ? '选中的 ' + multiSelectIds.length + ' 块，会先合成一块' : '对选中的这一块文字'}}</view>
     <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">转图片</view>
     <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">＋ 添加图片</view>
