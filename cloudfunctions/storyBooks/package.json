@@ -1,1 +1,1 @@
-{"name":"story-books","version":"0.1.0","main":"index.js","dependencies":{"wx-server-sdk":"~3.0.1","tencentcloud-sdk-nodejs-tms":"4.1.311"}}
+{"name":"story-books","version":"0.1.0","main":"index.js","dependencies":{"wx-server-sdk":"~3.0.1","tencentcloud-sdk-nodejs-tms":"4.1.311","sax":"1.8.1"},"overrides":{"sax":"1.8.1"}}
