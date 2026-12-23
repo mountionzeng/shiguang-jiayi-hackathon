@@ -555,20 +555,6 @@ test('manual scrolling and leaving the page cancel pending automatic caret scrol
 });
 
 
-test('a native scroll right after typing is pulled back, a later manual scroll is kept', async () => {
-  const {p} = await setup(); await open(p,'a');
-  p.setArticleScrollTop(386); p.onArticleScroll({detail:{scrollTop:386}});
-  const base = p.data.articleScrollTop;
-  p.onArticleChange({detail:{chapter:{...p.data.article,title:p.data.article.title}}});
-  p.onArticleScroll({detail:{scrollTop:1200}});
-  assert.ok(Math.abs(p.data.articleScrollTop-base)<0.1);
-  assert.ok(Math.abs(p.data.articleScrollTarget-base)<0.1);
-  p.lastTypingAt=Date.now()-5000;
-  p.onArticleScroll({detail:{scrollTop:900}});
-  assert.equal(p.data.articleScrollTop,900);
-});
-
-
 const shareEvent = {currentTarget:{dataset:{destination:'family'}}};
 function prepareSharing(p: any) {
   p.data.draft = {title:'验收故事',paragraphs:[],sourceCount:0,generatedAt:'',generationMode:'local-demo',chapters:p.chapters};

@@ -214,7 +214,7 @@ Page({
   unloaded: false,
   fullWindowHeight: 0,
   lastWindowHeight: 0,
-  articleCaretEpoch: 0, lastTypingAt: 0, ownScrollTop: -1, restoreFlip: false,
+  articleCaretEpoch: 0,
   selectionEpoch: 0,
   windowWidth: 0,
   refreshId: 0,
@@ -341,7 +341,6 @@ Page({
   },
   articleKey(chapterId?: string) { return `article-draft:${cachedAccountScope()}:${this.story?.id || this.data.storyId}:${chapterId ?? this.activeChapterId}`; },
   onArticleChange(event: { detail: { chapter: ArticleChapter; titleChanged?: boolean } }) {
-    this.lastTypingAt = Date.now();
     this.setData({ articleShareUrl: '', ...(this.data.sentenceReview ? { sentenceReview: null } : {}) });
     const incoming = event.detail.chapter;
     const latest = this.articlePending || this.data.article;
@@ -977,21 +976,12 @@ Page({
   /** 滚动位置的唯一写入口：只有显式定位才下发 scroll-top，无关 setData 不能把正文拉走。 */
   setArticleScrollTop(value: number) {
     const next = Math.max(0, value);
-    this.ownScrollTop = next;
     this.setData({ articleScrollTop: next, articleScrollTarget: next });
   },
   /** 触摸正文只关媒体面板；滑动不碰选中和键盘，点按时的轻微抖动不会清掉刚要聚焦的输入框。 */
   onArticleTouchStart() { this.closeArticleMediaPanel(); },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {
     this.articleCaretEpoch++;
-    const top = event.detail.scrollTop;
-    // 刚打过字时，不是我们下发的滚动（系统把输入框顶进视野）一律拉回原位；scroll-top 值不变不会生效，所以交替加 0.01。
-    const typing = Date.now() - this.lastTypingAt < 800;
-    if (typing && Math.abs(top - this.data.articleScrollTop) > 2 && Math.abs(top - this.ownScrollTop) > 2) {
-      this.restoreFlip = !this.restoreFlip;
-      this.setArticleScrollTop(Math.round(this.data.articleScrollTop) + (this.restoreFlip ? 0.01 : 0));
-      return;
-    }
     this.data.articleScrollTop = event.detail.scrollTop;
   },
   onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0); },
