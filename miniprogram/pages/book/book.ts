@@ -139,7 +139,7 @@ Page({
     stale: false, showSources: false, editing: false, editTitle: "", editBody: "",
     history: [] as Array<StoryHistoryEntry | ManuscriptRevision>, historyLoading: false, revisionLoading: false, showHistory: false,
     fieldHistory: [] as StoryFieldHistory[], fieldHistoryLoading: false, fieldsOpen: false,
-    fieldOpenKey: "", fieldHasMore: false, fieldCursor: "", fieldLoadingMore: false,
+    fieldOpenKey: "", fieldHasMore: false, fieldCursor: "", fieldLoadingMore: false, fieldBlockFilter: "",
     blockInfo: {} as Record<string, string>,
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
@@ -226,7 +226,6 @@ Page({
   fieldRequestId: 0,
   blockInfoRequestId: 0,
   blockInfoChapter: "",
-  fieldBlockFilter: "",
   revisionRequestId: 0,
   loadingId: 0,
   keyboardListener: undefined as ((event: { height: number }) => void) | undefined,
@@ -1924,7 +1923,8 @@ Page({
   async loadFieldHistory(focusKey = "", blockId = "") {
     const requestId = ++this.fieldRequestId;
     const storyId = this.data.storyId, chapterId = this.fieldChapterId(), startedInPanel = this.data.panel === "history";
-    this.fieldBlockFilter = blockId;
+    // 面板按入口显示：空为整本书历史，非空只显示这一块，WXML 也据此收起整本书的版本信息。
+    this.setData({ fieldBlockFilter: blockId });
     if (!storyId || !chapterId) { this.setData({ fieldHistory: [], fieldsOpen: false }); return; }
     this.setData({ fieldHistoryLoading: true });
     try {
@@ -1976,8 +1976,7 @@ Page({
     if (this.data.editing && !await this.finishEditing()) return;
     if (!this.canLeaveEditor()) return;
     this.setData({ panel: "history", showHistory: true, previewVersion: null, revisionLoading: false,
-      fieldHistory: [], fieldsOpen: false, fieldOpenKey: "" });
-    void this.loadHistory();
+      history: [], historyLoading: false, fieldHistory: [], fieldsOpen: false, fieldOpenKey: "" });
     void this.loadFieldHistory(blockId, blockId);
   },
   /** 按游标再看一窗更早的回执，不一次把整章历史都拉回来。 */
@@ -1988,7 +1987,7 @@ Page({
     this.setData({ fieldLoadingMore: true });
     try {
       const page = await loadStoryFieldHistory(storyId, chapterId, cursor,
-        this.fieldBlockFilter ? { blockId: this.fieldBlockFilter } : {});
+        this.data.fieldBlockFilter ? { blockId: this.data.fieldBlockFilter } : {});
       if (this.unloaded || requestId !== this.fieldRequestId || this.data.panel !== "history" ||
           this.data.storyId !== storyId || this.fieldChapterId() !== chapterId || this.data.fieldCursor !== cursor) return;
       this.setData({ fieldHistory: mergeFieldHistory(this.data.fieldHistory, page.fields),

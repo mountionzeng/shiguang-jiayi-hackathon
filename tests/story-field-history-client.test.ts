@@ -171,6 +171,7 @@ test('选中块只读一次元数据，点版本号按入口只显示这一块�
   globals.getApp = () => ({ globalData: { cloudReady: true } });
   if (!definition) await import('../miniprogram/pages/book/book');
   const calls: any[] = [];
+  let loadHistoryCalls = 0;
   const own = { at: new Date().toISOString(), by: '妈妈', bySelf: true, action: 'changed' as const,
     before: '', after: '', revisionId: 'revision-five', version: 5 };
   globals.wx = { cloud: { callFunction: async ({ data }: any) => {
@@ -184,7 +185,7 @@ test('选中块只读一次元数据，点版本号按入口只显示这一块�
   const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false,
     data: { ...structuredClone(definition.data), panel: '', view: 'chapter', storyId: 'story-one', editing: false },
     setData(this: any, patch: any) { Object.assign(this.data, patch); },
-    loadHistory: async () => {}, canLeaveEditor: () => true };
+    loadHistory: async () => { loadHistoryCalls += 1; }, canLeaveEditor: () => true };
   page.ensureBlockInfo(); page.ensureBlockInfo();
   await new Promise(resolve => setTimeout(resolve, 10));
   const historyCalls = () => calls.filter(call => call.action === 'history' && call.chapterId);
@@ -202,12 +203,20 @@ test('选中块只读一次元数据，点版本号按入口只显示这一块�
   assert.equal(historyCalls()[1].blocksOnly, undefined, '详情读取带正文，不是元数据摘要');
   assert.equal(page.data.fieldHistory.length, 1, '面板里不夹带其他段落的历史');
   assert.equal(page.data.fieldHistory[0].key, 'block-aaa');
+  assert.equal(page.data.fieldBlockFilter, 'block-aaa', '单块入口标记，WXML 据此收起整本书版本信息和「1 栏」提示');
+  assert.equal(loadHistoryCalls, 0, '单块模式不再读整本书的自动保存记录');
+  assert.deepEqual(page.data.history, [], '不残留其他版本信息');
   assert.ok('block-old' in page.data.blockInfo, '块信息不被面板过滤冲掉');
   // 保存成功后刷新当前章的一行小字，不用等下次重新选块。
   page.refreshBlockInfo();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(historyCalls().length, 3, '保存后补一次轻量元数据读取');
   assert.equal(historyCalls()[2].blocksOnly, 1);
+  // 原来的「历史版本」入口不受影响，仍看整本书。
+  await page.toggleHistory();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(page.data.fieldBlockFilter, '', '原入口恢复整本书历史');
+  assert.equal(loadHistoryCalls, 1);
 });
 
 test('署名两态：自己最新不署名、家人最新带称呼，下方始终只有一行', async t => {
@@ -257,7 +266,7 @@ test('查看更早的修改时仍按当前入口过滤，不把别的段落带�
     calls.push(data);
     return { result: { fields: [field('block-aaa')], hasMore: false, nextBefore: '' } };
   } } };
-  const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false, fieldBlockFilter: '',
+  const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false,
     data: { ...structuredClone(definition.data), panel: 'history', storyId: 'story-one',
       fieldHasMore: true, fieldCursor: '2026-12-24T09:00:00.000Z', fieldLoadingMore: false },
     setData(this: any, patch: any) { Object.assign(this.data, patch); } };

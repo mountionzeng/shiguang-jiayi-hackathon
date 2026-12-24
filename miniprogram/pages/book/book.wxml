@@ -517,10 +517,10 @@ module.exports = {status: status};
         </view>
       </block>
       <block wx:if="{{panel === 'history'}}">
-        <view class="panel-title serif">历史版本</view>
+        <view class="panel-title serif" wx:if="{{!fieldBlockFilter}}">历史版本</view>
         <view class="return-letters" wx:if="{{fieldHistory.length}}">
-          <view class="pending-title" bindtap="toggleFields" role="button">修改记录 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '查看'}}</text></view>
-          <block wx:if="{{fieldsOpen}}">
+          <view class="pending-title" wx:if="{{!fieldBlockFilter}}" bindtap="toggleFields" role="button">修改记录 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '查看'}}</text></view>
+          <block wx:if="{{fieldsOpen || fieldBlockFilter}}">
             <view class="pending-card" wx:for="{{fieldHistory}}" wx:key="key" wx:for-item="field" data-key="{{field.key}}" bindtap="toggleFieldDetail">
               <view class="pending-label">{{field.label}} · {{field.establishedText}}</view>
               <view class="version-date">{{field.latestText}} · {{fieldOpenKey === field.key ? '收起' : '全部记录'}}</view>
@@ -543,6 +543,8 @@ module.exports = {status: status};
             <view class="pending-title" wx:if="{{fieldHasMore}}" bindtap="loadMoreFieldHistory" role="button">{{fieldLoadingMore ? '正在读取…' : '查看更早的修改'}}</view>
           </block>
         </view>
+      <view class="panel-note" wx:if="{{fieldBlockFilter && !fieldHistory.length && !fieldHistoryLoading}}">这一块还没有修改记录。</view>
+      <block wx:if="{{!fieldBlockFilter}}">
       <block wx:if="{{retainedDrafts.length}}">
         <view class="panel-title serif">保留的本机草稿</view>
         <view class="panel-note">尚未同步的修改保留在这里，系统会尝试自动保存。</view>
@@ -585,6 +587,7 @@ module.exports = {status: status};
             </view>
           </block>
         </view>
+      </block>
       </block>
       <block wx:if="{{panel === 'organize'}}">
         <view class="panel-title serif">{{articleSessionId ? '把文章放进书' : '把记忆写进故事'}}</view>

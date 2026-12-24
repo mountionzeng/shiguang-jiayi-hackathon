@@ -309,8 +309,9 @@ test('超过 40 条回执：默认给最近一窗，按游标能追到最早一�
   assert.equal(first.hasMore, true);
   assert.equal(first.nextBefore, at(5));
   const older = await read(first.nextBefore);
-  assert.equal(older.fields[0].changes.length, 5);
-  assert.deepEqual(older.fields[0].changes.map(change => change.at), [at(0), at(1), at(2), at(3), at(4)]);
+  // 游标带上边界同时间的那一条，客户端按 revisionId+action 去重后不会重复显示。
+  assert.equal(older.fields[0].changes.length, 6);
+  assert.deepEqual(older.fields[0].changes.map(change => change.at), [at(0), at(1), at(2), at(3), at(4), at(5)]);
   assert.equal(older.fields[0].establishedAt, at(0));
   assert.equal(older.hasMore, false);
   await assert.rejects(read('not-a-date'), { code: 'STORY_FORBIDDEN' });
@@ -392,7 +393,7 @@ test('旧稿首条就是修改、恢复与删除：不虚构建立时间和版�
 test('块信息只读元数据不拉全文，40 条窗口之外的块也有准确版本号', async () => {
   const { f, call, receipt } = await setup();
   const reads = [], all = f.repo.all;
-  f.repo.command = { gte: value => ({ gte: value }) };
+  f.repo.command = { in: value => ({ in: value }) };
   f.repo.all = async (...args) => { reads.push(args); return all(...args); };
   const at = i => new Date(Date.UTC(2026, 11, 24, 9, i)).toISOString();
   // 老块只出现在最早两条回执里，远在最近 40 条窗口之外。
@@ -414,7 +415,7 @@ test('块信息只读元数据不拉全文，40 条窗口之外的块也有准�
   const detailReads = reads.filter(args => args[0] === 'story_chapter_edits');
   assert.equal(detailReads.length, 3, '详情另读一次带正文的窗口');
   assert.equal(detailReads[2][2]['changes.before'], true);
-  assert.equal(detailReads[2][3].createdAt.gte, detail.nextBefore, '按窗口限制数据库读取');
+  assert.ok(detailReads[2][3].revisionId.in.length <= 40, '按窗口回执限制数据库读取，不重读更早窗口的全文');
   assert.deepEqual(detail.fields.map(item => item.key), ['block-aaa'], '面板只显示窗口内有改动的栏');
 });
 
@@ -456,4 +457,50 @@ test('同一段多处差异都能看到，相同文字只展示一次', async ()
   assert.ok(change.after.includes('桥') && change.after.includes('船'), '相隔很远的两处改动都看得见');
   assert.ok(Array.from(change.after).length < 200, '不重复摊开整段相同文字');
   assert.equal(change.offset, change.offsets[0]);
+});
+
+test('追溯更早窗口时只读本窗口回执，不重读已加载的全文', async () => {
+  const { f, call, receipt } = await setup();
+  const reads = [], all = f.repo.all;
+  f.repo.command = { in: value => ({ in: value }) };
+  f.repo.all = async (...args) => { reads.push(args); return all(...args); };
+  const at = i => new Date(Date.UTC(2026, 11, 24, 9, i)).toISOString();
+  for (let i = 0; i < 85; i += 1) receipt('bulk-' + String(i).padStart(2, '0'), at(i),
+    [{ kind: 'text', action: i === 0 ? 'added' : 'changed', blockId: 'block-aaa', before: '', after: '第 ' + i + ' 次' }]);
+  const read = before => call('history', { storyId: 'story-one', chapterId: 'chapter-one', ...(before ? { before } : {}) });
+  const windows = [];
+  let page = await read();
+  for (let guard = 0; guard < 10; guard += 1) {
+    const full = reads.filter(args => args[0] === 'story_chapter_edits' && args[2]['changes.before']);
+    windows.push(full[full.length - 1][3].revisionId.in);
+    if (!page.hasMore) break;
+    page = await read(page.nextBefore);
+  }
+  assert.ok(windows.length >= 3, '85 条改动至少分三窗');
+  assert.ok(windows.every(ids => ids.length <= 40), '每窗只读本窗的 40 条以内回执');
+  for (let i = 1; i < windows.length; i += 1) {
+    const overlap = windows[i].filter(id => windows[i - 1].includes(id));
+    assert.ok(overlap.length <= 1, '相邻窗口最多只重读边界那一条回执，不重读上一窗口全文');
+  }
+});
+
+test('相同时间的多条记录跨页不遗漏', async () => {
+  const { call, receipt } = await setup();
+  const at = i => new Date(Date.UTC(2026, 11, 24, 9, i)).toISOString();
+  // 每条回执同一时刻改两段，制造大量同时间的逻辑改动，窗口边界正好切在其中。
+  for (let i = 0; i < 45; i += 1) receipt('bulk-' + String(i).padStart(2, '0'), at(i), [
+    { kind: 'text', action: i === 0 ? 'added' : 'changed', blockId: 'block-aaa', before: '', after: '甲 ' + i },
+    { kind: 'text', action: i === 0 ? 'added' : 'changed', blockId: 'block-bbb', before: '', after: '乙 ' + i },
+  ]);
+  const read = before => call('history', { storyId: 'story-one', chapterId: 'chapter-one', ...(before ? { before } : {}) });
+  const seen = new Set();
+  let page = await read(), pages = 0;
+  for (let guard = 0; guard < 20 && page.fields.length; guard += 1) {
+    pages += 1;
+    for (const field of page.fields) for (const change of field.changes) seen.add(change.revisionId + '|' + field.key);
+    if (!page.hasMore) break;
+    page = await read(page.nextBefore);
+  }
+  assert.ok(pages >= 3, '同时间记录被分到多页');
+  assert.equal(seen.size, 90, '45 条回执 × 2 段的改动一条不漏');
 });

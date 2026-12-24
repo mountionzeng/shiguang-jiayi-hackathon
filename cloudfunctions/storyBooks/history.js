@@ -129,14 +129,19 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   // Window over logical changes (not raw saves); cursor walks one window back.
   const entries=[...fields.values()].flatMap(field=>field.logical.map(item=>({field,item})));
   entries.sort((x,y)=>x.item.at.localeCompare(y.item.at)||x.item.entry.revisionId.localeCompare(y.item.entry.revisionId));
-  const earlier=before?entries.filter(entry=>entry.item.at<before):entries;
+  // <= keeps entries sharing the cursor timestamp: a strict < would drop them
+  // at the page boundary. The client's mergeFieldHistory de-duplicates the one
+  // boundary row that comes back again.
+  const earlier=before?entries.filter(entry=>entry.item.at<=before):entries;
   const window=earlier.slice(-FIELD_EVENTS);
   const hasMore=earlier.length>window.length;
   const nextBefore=window.length?window[0].item.at:'';
   if(!blocksOnly&&window.length){
-    // Only this window's receipts carry body text; cmd limits the database read.
+    // Read only the receipts this window actually needs, by revisionId. A
+    // growing createdAt >= cursor range would re-read every earlier full text.
+    const ids=[...new Set(window.flatMap(({item})=>item.rows.map(row=>row.event.revisionId||'')))].filter(Boolean);
     const cmd=repo.command,filter={storyId:story.id,chapterId};
-    if(cmd)filter.createdAt=cmd.gte(nextBefore);
+    if(cmd&&typeof cmd.in==='function'&&ids.length)filter.revisionId=cmd.in(ids);
     const full=await optionalRows('story_chapter_edits',FIELD_FIELDS,filter);
     const texts=new Map();
     for(const row of full)for(const change of usable(row))texts.set((row.revisionId||'')+'|'+keyOf(change),change);
