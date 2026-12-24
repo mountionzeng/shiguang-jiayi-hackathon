@@ -4,7 +4,8 @@ import type { SentenceReview } from '../../services/articleSentenceEdit';
 import { articleChapter, changeArticleText, moveArticleModule, removeArticleModule, mergeArticleTextModules, type ArticleChapter } from '../../services/articleModules';
 Component({
   options: { multipleSlots: true },
-  properties: { audioAtTop: {type:Boolean,value:false}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined } },
+  properties: { audioAtTop: {type:Boolean,value:false}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined },
+    /** 按 blockId 的「今天 · 第 5 版 ›」与他人的一行贡献；只在选中块下方显示。 */ blockInfo: { type: Object, value: {} as Record<string,{selfLine:string;contributionLine:string}> } },
   data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
   lifetimes: { detached() { this.data.editingBlock = ''; this.data.caretRequest++; } },
   observers: {
@@ -19,6 +20,17 @@ Component({
       });
     },
     keyboardHeight() { this.data.caretRequest++; },
+    /** 只补小字两行，不重绘 pages，连续输入时正文与光标不动。 */
+    blockInfo(info: Record<string,{selfLine:string;contributionLine:string}>) {
+      const patch: Record<string,string> = {};
+      this.data.pages.forEach((page: any, pageIndex: number) => page.modules.forEach((module: any, moduleIndex: number) => {
+        const line = info?.[module.blockId];
+        const selfLine = line?.selfLine || '', contributionLine = line?.contributionLine || '';
+        if (module.versionLine !== selfLine) patch[`pages[${pageIndex}].modules[${moduleIndex}].versionLine`] = selfLine;
+        if (module.contributionLine !== contributionLine) patch[`pages[${pageIndex}].modules[${moduleIndex}].contributionLine`] = contributionLine;
+      }));
+      if (Object.keys(patch).length) this.setData(patch);
+    },
     'chapter, paths, width, audioAtTop': function(chapter: ManuscriptChapter, _paths: Record<string, string>, width: number) {
       if (!Array.isArray(chapter?.content)) return;
       try {
@@ -78,8 +90,10 @@ Component({
     render(afterRender?: () => void) {
       const pages = this.pageModels();
       if (pages) {
+        const info = this.properties.blockInfo as Record<string,{selfLine:string;contributionLine:string}>;
         const marked = pages.map((page: any) => ({ ...page,
-          modules: page.modules.map((module: any) => ({ ...module, multiSelected: (this.data.mergeIds || []).includes(module.blockId) })) }));
+          modules: page.modules.map((module: any) => ({ ...module, multiSelected: (this.data.mergeIds || []).includes(module.blockId),
+            versionLine: info?.[module.blockId]?.selfLine || '', contributionLine: info?.[module.blockId]?.contributionLine || '' })) }));
         this.setData({ pages: marked }, afterRender);
       }
     },
@@ -137,6 +151,11 @@ Component({
       });
     },
     playAudio(event: WechatMiniprogram.TouchEvent) { const id=event.currentTarget.dataset.id;this.setData({selected:id});this.triggerEvent('selectmodule',{id});this.triggerEvent('playaudio',{id}); },
+    /** 点版本号直接看这一块的历史，不停留在整本书的版本列表。 */
+    tapVersion(event: WechatMiniprogram.TouchEvent) {
+      const blockId = event.currentTarget.dataset.block;
+      if (blockId) this.triggerEvent('versiontap', { blockId });
+    },
     select(event: WechatMiniprogram.TouchEvent) {
       const { id, block } = event.currentTarget.dataset;
       if (this.data.multiSelect) {

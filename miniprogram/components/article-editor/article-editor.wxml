@@ -16,6 +16,13 @@
       <view wx:if="{{module.kind === 'image'}}" class="resize-handle" data-id="{{module.id}}" data-resize="true" catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end" aria-label="拖动调整大小">↘</view>
       <view class="delete-handle" role="button" catchtap="remove" aria-label="删除选中的模块">×</view>
     </block>
+    <view wx:if="{{selected === module.id && module.versionLine}}" class="block-version" data-block="{{module.blockId}}" catchtap="tapVersion">
+      <view class="block-version-line">{{module.versionLine}}</view>
+      <block wx:if="{{module.contributionLine}}">
+        <view class="block-version-label">其他家人修改过的内容：</view>
+        <view class="block-version-line">{{module.contributionLine}}</view>
+      </block>
+    </view>
   </view>
 </view>
 <view class="article-footer">

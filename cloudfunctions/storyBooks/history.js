@@ -53,10 +53,13 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.revisionId||'').localeCompare(String(b.revisionId||'')));
   const names=await ownNamesByPrincipal(repo,events.map(event=>event.principalId));
   const byOf=event=>names.get(event.principalId)||(event.principalId===ctx.principalId&&ctx.principalId?'你':'一位亲友');
+  // 自己不署名；底层仍带完整 principalId 与显示称呼，界面只按 bySelf 省略。
+  const selfOf=event=>event.principalId===ctx.principalId&&!!ctx.principalId;
   const usable=event=>(Array.isArray(event.changes)?event.changes:[]).filter(change=>
     ['text','image','title'].includes(change.kind)&&['added','changed','removed'].includes(change.action)&&
     (change.kind==='title'||String(change.blockId||'')));
-  const display=(event,change)=>({at:event.createdAt,by:byOf(event),action:change.action,
+  const display=(event,change,version)=>({at:event.createdAt,by:byOf(event),bySelf:selfOf(event),
+    principalId:event.principalId||'',action:change.action,version,
     ...focusText(change.before,change.after),revisionId:event.revisionId||''});
   // Current body order keeps 「第 N 段」 aligned with the chapter the reader sees.
   const current=story.currentRevisionId?await repo.get('biography_drafts',ctx.familyId+'_'+story.currentRevisionId):undefined;
@@ -68,19 +71,31 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     if(kind==='image')return '图片 '+(++imageIndex);
     return order ? (order.get(key)?'第 '+order.get(key)+' 段':'已移出的段落') : '第 '+(++textIndex)+' 段';
   };
-  // Pass 1 over ALL receipts: creation, earliest visible record, newest change.
-  const meta=new Map();
+  // Pass 1 over ALL receipts: creation, earliest visible record, newest change,
+  // and each block's own version count. The receipt is per save, not per block:
+  // added starts 第 1 版, every later changed/added bumps only that block. Empty
+  // saves, retries, layout/pagination changes and other blocks never bump it.
+  // Old drafts whose first record is a changed have no reliable 第 1 版, so
+  // versionKnown stays false instead of inventing one.
+  const meta=new Map(),shown=new Map();
   for(const event of events)for(const change of usable(event)){
     const key=change.kind==='title'?'title':String(change.blockId||'');
     let field=meta.get(key);
     if(!field){
-      field={key,kind:change.kind,label:labelFor(key,change.kind),earliestAt:event.createdAt,earliestBy:byOf(event),
-        established:change.action==='added'&&!change.before&&change.kind!=='title',establishedAt:'',establishedBy:'',
-        latest:null,changes:[]};
+      field={key,kind:change.kind,label:labelFor(key,change.kind),earliestAt:event.createdAt,earliestBy:byOf(event),earliestBySelf:selfOf(event),
+        established:change.action==='added'&&!change.before&&change.kind!=='title',establishedAt:'',establishedBy:'',establishedBySelf:false,
+        version:0,versionKnown:true,contribution:null,latest:null,changes:[]};
       meta.set(key,field);
     }
-    if(field.established&&!field.establishedAt){field.establishedAt=event.createdAt;field.establishedBy=byOf(event);}
-    field.latest=display(event,change);
+    if(change.action!=='removed'){
+      if(!field.version){field.version=1;if(change.action!=='added'||change.before)field.versionKnown=false;}
+      else field.version+=1;
+    }
+    const entry=display(event,change,field.versionKnown?field.version:0);
+    let byKey=shown.get(event);if(!byKey){byKey=new Map();shown.set(event,byKey);}byKey.set(key,entry);
+    if(field.established&&!field.establishedAt){field.establishedAt=event.createdAt;field.establishedBy=byOf(event);field.establishedBySelf=selfOf(event);}
+    if(!selfOf(event))field.contribution={at:event.createdAt,by:byOf(event),version:field.versionKnown?field.version:0};
+    field.latest=entry;
   }
   // Pass 2: only the newest window (or the window before the cursor) is sent.
   const earlier=before?events.filter(event=>String(event.createdAt)<before):events;
@@ -89,7 +104,8 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   const nextBefore=window.length?window[0].createdAt:'';
   for(const event of window)for(const change of usable(event)){
     const key=change.kind==='title'?'title':String(change.blockId||'');
-    meta.get(key).changes.push(display(event,change));
+    const entry=shown.get(event)?.get(key);
+    if(entry)meta.get(key).changes.push(entry);
   }
   return {fields:[...meta.values()].filter(field=>field.changes.length),hasMore,nextBefore};
 }

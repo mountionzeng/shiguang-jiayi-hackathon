@@ -329,3 +329,60 @@ test('段落移动后「第 N 段」跟着当前正文变，不按历史首次�
   assert.equal(result.find(field => field.key === b).label, '第 3 段');
   assert.equal(result.find(field => field.key === c).changes.length, 1, '移动不产生新改动');
 });
+
+/*
+ * 第四轮：编辑块独立版本号与署名。仍只读回执，不改数据结构、不加写入链路。
+ */
+test('每个 blockId 独立计版：建立算第 1 版，改别块、排版、无变化保存都不涨本块', async () => {
+  const { bid, save, fields } = await articleSession();
+  const a = bid('a'), b = bid('b'), c = bid('c');
+  await save([{ blockId: a, text: '原文' }, { blockId: b, parentBlockId: a, text: '甲' }]);
+  await save([{ blockId: a, text: '原文' }, { blockId: b, text: '乙' }]);
+  // 只换顺序与排版，不给文字：blockId 不变，layout 改动不带 blockId。
+  await save([{ blockId: b, text: '乙' }, { blockId: a, text: '原文' }]);
+  // 无变化保存。
+  await save([{ blockId: b, text: '乙' }, { blockId: a, text: '原文' }]);
+  // 新栏加入、只改新栏。
+  await save([{ blockId: b, text: '乙' }, { blockId: a, text: '原文' }, { blockId: c, parentBlockId: a, text: '丙' }]);
+  await save([{ blockId: b, text: '乙' }, { blockId: a, text: '原文' }, { blockId: c, text: '丁' }]);
+  const result = await fields();
+  const fb = result.find(field => field.key === b), fc = result.find(field => field.key === c);
+  assert.deepEqual(fb.changes.map(change => change.action), ['added', 'changed'], '排版、无变化保存与别栏改动都不记账');
+  assert.equal(fb.version, 2, '只有自己的一次真实修改涨版');
+  assert.deepEqual(fb.changes.map(change => change.version), [1, 2]);
+  assert.equal(fc.version, 2);
+  assert.deepEqual(fc.changes.map(change => change.version), [1, 2]);
+});
+
+test('署名：自己不占显示位、他人保留称呼；采纳式保存仍完整留修改人', async () => {
+  const { f, receipt, fields } = await setup();
+  const other = f.account('other');
+  f.tables.get('user_accounts:' + other.accountId).displayName = '爸爸';
+  const dad = 'principal_' + 'b'.repeat(32);
+  f.tables.set('story_principals:' + dad, { accountId: other.accountId });
+  receipt('one', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'added', blockId: 'block-aaa', before: '', after: '甲' }]);
+  receipt('two', '2026-12-24T10:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '甲', after: '乙' }], { principalId: dad });
+  receipt('three', '2026-12-24T11:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '乙', after: '丙' }]);
+  const [field] = (await fields()).fields;
+  assert.equal(field.version, 3);
+  assert.deepEqual(field.changes.map(change => change.version), [1, 2, 3]);
+  assert.deepEqual(field.changes.map(change => change.bySelf), [true, false, true], '界面据此省略自己的姓名');
+  assert.deepEqual(field.changes.map(change => change.by), ['妈妈', '爸爸', '妈妈'], '底层显示称呼不丢');
+  assert.ok(field.changes.every(change => change.principalId), '底层完整保留修改人');
+  assert.equal(field.contribution.by, '爸爸');
+  assert.equal(field.contribution.version, 2, '他人的贡献指向当时那一版');
+  assert.equal(field.contribution.at, '2026-12-24T10:00:00.000Z');
+  assert.equal(field.latest.bySelf, true, '自己再次修改后最新记录省略姓名，历史仍留爸爸');
+});
+
+test('旧稿首条就是修改、恢复与删除：不虚构建立时间和版本号', async () => {
+  const { receipt, fields } = await setup();
+  receipt('one', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '更早的内容', after: '甲' }]);
+  receipt('two', '2026-12-24T10:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '甲', after: '乙' }]);
+  const [field] = (await fields()).fields;
+  assert.equal(field.established, false);
+  assert.equal(field.versionKnown, false, '追溯到第一版之前，不冒称第 N 版');
+  assert.deepEqual(field.changes.map(change => change.version), [0, 0], '界面据此不显示版号，只如实展示已有记录');
+  assert.equal(field.latest.at, '2026-12-24T10:00:00.000Z');
+  assert.equal(field.earliestBy, '妈妈');
+});

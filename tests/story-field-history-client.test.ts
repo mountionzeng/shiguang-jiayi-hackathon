@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatStoryLocalTime, loadStoryFieldHistory, mergeFieldHistory, StoryFieldHistory } from '../miniprogram/services/storyBooks';
+import { formatStoryBriefTime, formatStoryLocalTime, loadStoryFieldHistory, mergeFieldHistory, StoryFieldHistory } from '../miniprogram/services/storyBooks';
 
+let bookDefinition: any;
 const field = (key: string, overrides: Partial<StoryFieldHistory> = {}): StoryFieldHistory => ({ key, kind: 'text', label: '第 1 段',
   earliestAt: '2026-12-24T09:00:00.000Z', earliestBy: '妈妈', established: false,
   latest: { at: '2026-12-24T11:00:00.000Z', by: '妈妈', action: 'changed', before: '搬家那年是 1986 年。', after: '搬家那年是 1986 年，妹妹刚上学。', revisionId: 'revision-three' },
@@ -48,10 +49,11 @@ test('建立时间、新增记录和最早记录合并进栏头与第一条，�
   assert.equal(page.hasMore, true);
   assert.match(page.fields[0].establishedText!, /^建立于 .* · 妈妈$/);
   assert.ok(!page.fields[0].establishedText!.includes('T'), '栏头没有技术时间戳');
-  assert.equal(page.fields[0].changes[0].headText, '最初写下', '首条新增与建立时间重复，不再摊开时间与人');
+  assert.equal(page.fields[0].changes[page.fields[0].changes.length-1].headText, '最初写下', '最早一条新增与建立时间重复，不再摊开时间与人');
+  assert.equal(page.fields[0].changes[0].at, '2026-12-24T11:00:00.000Z', '完整历史默认从近到远');
   assert.match(page.fields[0].latestText!, / · 妈妈 · 修改$/);
   assert.equal(page.fields[1].establishedText, '建立时间未记录');
-  assert.match(page.fields[1].changes[0].headText!, /^最早可查记录 · .* · 妈妈 · 新增$/, '最早记录合进第一条');
+  assert.match(page.fields[1].changes[page.fields[1].changes.length-1].headText!, /^最早可查记录 · .* · 妈妈 · 新增$/, '最早记录合进最后一条');
   const shown = [page.fields[0].establishedText, page.fields[0].latestText,
     ...page.fields[0].changes.map(change => change.headText)].join(' ');
   assert.ok(!shown.includes('T') && !shown.includes('Z'), '展示字段不露出 ISO 时间戳');
@@ -76,14 +78,15 @@ test('追溯更早一窗时带游标，按栏合并不重复', async t => {
   const merged = mergeFieldHistory(current, older);
   assert.equal(merged.length, 1, '同一栏不新增第二张卡片');
   assert.equal(merged[0].changes.length, 4, '更早的记录补进来，已看过的三条不重复');
-  assert.equal(merged[0].changes[0].at, '2026-12-24T08:00:00.000Z');
+  assert.equal(merged[0].changes[0].at, '2026-12-24T11:00:00.000Z', '合并后仍从近到远');
+  assert.equal(merged[0].changes[merged[0].changes.length-1].at, '2026-12-24T08:00:00.000Z');
 });
 
 test('历史面板里展开来历，面板关掉后迟到的响应不覆盖现有内容', async t => {
   const globals = globalThis as any, old = { wx: globals.wx, Page: globals.Page, getApp: globals.getApp };
   t.after(() => Object.assign(globals, old));
   let definition: any;
-  globals.Page = (page: any) => { definition = page; };
+  globals.Page = (page: any) => { definition = page; bookDefinition = page; };
   globals.getApp = () => ({ globalData: { cloudReady: true } });
   await import('../miniprogram/pages/book/book');
   const releases = new Map<string, (value: any) => void>();
@@ -108,9 +111,82 @@ test('历史面板里展开来历，面板关掉后迟到的响应不覆盖现�
   assert.equal(page.data.fieldOpenKey, '');
   page.toggleFields();
   assert.equal(page.data.fieldsOpen, false);
-  page.data.panel = '';
   const late = page.loadFieldHistory();
+  page.data.panel = '';
   releases.get('chapter-one')!({ result: { fields: [field('block-late')] } });
   await late;
-  assert.equal(page.data.fieldHistory[0].key, 'block-aaa');
+  assert.equal(page.data.fieldHistory[0].key, 'block-aaa', '面板已关掉，迟到的响应不覆盖现有内容');
+});
+
+/* 第四轮：编辑块版本信息。简时间、署名规则、点版本号直达历史。 */
+test('简时间越远信息越少：今天/昨天/日/月/去年/年，默认不带时分秒', () => {
+  const at = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).toISOString();
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, d = now.getDate();
+  const yesterday = new Date(y, m - 1, d - 1);
+  assert.equal(formatStoryBriefTime(now.toISOString()), '今天');
+  assert.equal(formatStoryBriefTime(at(yesterday.getFullYear(), yesterday.getMonth() + 1, yesterday.getDate())), '昨天');
+  if (d > 2) assert.equal(formatStoryBriefTime(at(y, m, 1)), '1日');
+  const otherMonth = m > 1 ? m - 1 : m + 1;
+  assert.equal(formatStoryBriefTime(at(y, otherMonth, 8, 10)), otherMonth + '月');
+  assert.equal(formatStoryBriefTime(at(y - 1, 6, 12, 10)), '去年');
+  assert.equal(formatStoryBriefTime(at(y - 2, 3, 20, 10)), (y - 2) + '年');
+  assert.equal(formatStoryBriefTime(''), '', '无效时间不编造');
+  for (const iso of [now.toISOString(), at(y, otherMonth, 8, 10), at(y - 1, 6, 12, 10)])
+    assert.ok(!formatStoryBriefTime(iso).includes(':'), '默认不显示时分秒');
+});
+
+test('版本小字：自己不署名，他人的贡献另起一行，简时间加第 N 版', async t => {
+  const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, previous));
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  const now = new Date(), otherMonth = now.getMonth() + 1 > 1 ? now.getMonth() : now.getMonth() + 2;
+  const changedByMom = { at: new Date(now.getFullYear(), otherMonth - 1, 8, 10).toISOString(), by: '妈妈', bySelf: false,
+    action: 'changed' as const, before: '原来', after: '现在', revisionId: 'revision-six', version: 6 };
+  globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
+    field('block-aaa', { version: 5, versionKnown: true, established: true,
+      establishedAt: '2026-12-20T01:00:00.000Z', establishedBy: '妈妈', establishedBySelf: true,
+      contribution: { at: changedByMom.at, by: '妈妈', version: 6 },
+      latest: { at: now.toISOString(), by: '妈妈', bySelf: true, action: 'changed', before: '原来', after: '现在', revisionId: 'revision-five', version: 5 },
+      changes: [changedByMom, { ...field('block-aaa').latest, bySelf: true, version: 5 }] }),
+  ], hasMore: false, nextBefore: '' } }) } };
+  const page = await loadStoryFieldHistory('story-one', 'chapter-one');
+  const f = page.fields[0];
+  assert.equal(f.selfLine, '今天 · 第 5 版 ›');
+  assert.equal(f.contributionLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›');
+  assert.ok(!f.selfLine!.includes('妈妈'), '自己的内容不署名');
+  assert.ok(!f.establishedText!.includes('妈妈'), '栏头也不署自己的名字');
+  assert.ok(!f.latestText!.includes('妈妈'));
+  assert.equal(f.changes[0].headText!.includes('妈妈'), false, '历史里自己的改动同样不署名');
+  assert.match(f.changes[0].headText!, /第 5 版$/, '自己的改动仍带当时的版号');
+  assert.match(f.changes[1].headText!, / · 妈妈 · 修改 · 第 6 版$/, '他人的改动保留称呼与当时版号');
+  assert.ok(f.changes.every(change => !change.headText!.includes('T') && !change.headText!.includes('Z')));
+  assert.equal(f.changes[1].bySelf, false, '底层仍保留修改人是否本人的信息');
+});
+
+test('选中块只发一次读取，点版本号直接展开这一块的完整历史', async t => {
+  const globals = globalThis as any, old = { wx: globals.wx, Page: globals.Page, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, old));
+  let definition: any = bookDefinition;
+  globals.Page = (page: any) => { definition = page; };
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  if (!definition) await import('../miniprogram/pages/book/book');
+  const calls: any[] = [];
+  globals.wx = { cloud: { callFunction: async ({ data }: any) => {
+    calls.push(data);
+    return { result: { fields: [field('block-aaa', { version: 5, versionKnown: true,
+      latest: { at: new Date().toISOString(), by: '妈妈', bySelf: true, action: 'changed', before: '', after: '', revisionId: 'revision-five', version: 5 } })], hasMore: false, nextBefore: '' } };
+  } } };
+  const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false,
+    data: { ...structuredClone(definition.data), panel: '', view: 'chapter', storyId: 'story-one', editing: false },
+    setData(this: any, patch: any) { Object.assign(this.data, patch); },
+    loadHistory: async () => {}, canLeaveEditor: () => true };
+  page.ensureBlockInfo(); page.ensureBlockInfo();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls.filter(call => call.action === 'history' && call.chapterId).length, 1, '整章各块共用一次读取');
+  assert.equal(page.data.blockInfo['block-aaa'].selfLine, '今天 · 第 5 版 ›');
+  await page.openBlockHistory({ detail: { blockId: 'block-aaa' } });
+  assert.equal(page.data.panel, 'history');
+  assert.equal(page.data.fieldsOpen, true, '不用先展开整本书的历史版本面板');
+  assert.equal(page.data.fieldOpenKey, 'block-aaa', '直接定位到当前编辑块');
+  assert.equal(calls.filter(call => call.action === 'history' && call.chapterId).length, 1, '已有这一栏数据就不再发请求');
 });
