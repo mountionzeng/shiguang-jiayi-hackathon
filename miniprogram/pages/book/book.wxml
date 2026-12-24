@@ -528,7 +528,7 @@ module.exports = {status: status};
                 <view class="version-date">{{change.at}} · {{change.by}} · {{change.action === 'added' ? '新增' : change.action === 'removed' ? '删除' : '修改'}}</view>
                 <view class="pending-text change-before" wx:if="{{change.before}}">原来：{{change.before}}</view>
                 <view class="pending-text serif" wx:if="{{change.after}}">现在：{{change.after}}</view>
-                <view class="pending-text change-before" wx:else>这一段被删掉了</view>
+                <view class="pending-text change-before" wx:elif="{{change.action === 'removed'}}">这一段被删掉了</view>
               </view>
             </view>
           </block>
