@@ -62,7 +62,11 @@ function focusText(before,after){
 async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   if(!/^chapter-[a-z0-9-]{1,60}$/.test(chapterId))throw identityError();
   const before=typeof input.before==='string'?input.before:'';
-  if(before&&!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(before))throw identityError();
+  // Time alone cannot page through entries that share one timestamp AND one
+  // revision (e.g. 41 blocks added by a single save). The stable cursor appends
+  // revision|block|ordinal; a plain ISO timestamp remains a valid legacy cursor.
+  const CURSOR=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z(?:\|[a-zA-Z0-9-]{0,120}\|(?:title|block-[a-z0-9-]{1,80})\|\d{1,8})?$/;
+  if(before&&!CURSOR.test(before))throw identityError();
   const blockId=typeof input.blockId==='string'?input.blockId:'';
   if(blockId&&!/^(?:title|block-[a-z0-9-]{1,80})$/.test(blockId))throw identityError();
   const blocksOnly=input.blocksOnly===1;
@@ -127,15 +131,18 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     }
   }
   // Window over logical changes (not raw saves); cursor walks one window back.
-  const entries=[...fields.values()].flatMap(field=>field.logical.map(item=>({field,item})));
-  entries.sort((x,y)=>x.item.at.localeCompare(y.item.at)||x.item.entry.revisionId.localeCompare(y.item.entry.revisionId));
-  // <= keeps entries sharing the cursor timestamp: a strict < would drop them
-  // at the page boundary. The client's mergeFieldHistory de-duplicates the one
-  // boundary row that comes back again.
-  const earlier=before?entries.filter(entry=>entry.item.at<=before):entries;
+  // seq is a total order on (time, receipt, block, ordinal), so entries sharing
+  // a timestamp and revision still advance one by one instead of stalling.
+  const entries=[...fields.values()].flatMap(field=>field.logical.map((item,ordinal)=>({field,item,ordinal})));
+  const seq=({field,item,ordinal})=>item.at+'|'+(item.entry?.revisionId||'')+'|'+field.key+'|'+String(ordinal).padStart(8,'0');
+  entries.sort((x,y)=>seq(x)<seq(y)?-1:seq(x)>seq(y)?1:0);
+  // <= keeps the cursor entry itself: a strict < would drop it at the page
+  // boundary. The client's mergeFieldHistory de-duplicates that boundary row.
+  const earlier=before?(before.includes('|')?entries.filter(entry=>seq(entry)<=before)
+    :entries.filter(entry=>entry.item.at<=before)):entries;
   const window=earlier.slice(-FIELD_EVENTS);
   const hasMore=earlier.length>window.length;
-  const nextBefore=window.length?window[0].item.at:'';
+  const nextBefore=window.length?seq(window[0]):'';
   if(!blocksOnly&&window.length){
     // Read only the receipts this window actually needs, by revisionId. A
     // growing createdAt >= cursor range would re-read every earlier full text.

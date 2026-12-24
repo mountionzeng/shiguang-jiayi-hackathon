@@ -307,8 +307,10 @@ test('超过 40 条回执：默认给最近一窗，按游标能追到最早一�
   assert.equal(first.fields[0].latest.at, at(44), '突出最近修改');
   assert.equal(first.fields[0].establishedAt, at(0), '建立时间从全部回执判定，不被窗口截掉');
   assert.equal(first.hasMore, true);
-  assert.equal(first.nextBefore, at(5));
+  assert.ok(first.nextBefore.startsWith(at(5) + '|'), '游标以窗口最早时间开头，并带修订/块/序号以区分同时间记录');
   const older = await read(first.nextBefore);
+  const legacy = await read(at(5));
+  assert.equal(legacy.fields[0].changes.length, 6, '旧的纯时间游标仍可翻页');
   // 游标带上边界同时间的那一条，客户端按 revisionId+action 去重后不会重复显示。
   assert.equal(older.fields[0].changes.length, 6);
   assert.deepEqual(older.fields[0].changes.map(change => change.at), [at(0), at(1), at(2), at(3), at(4), at(5)]);
@@ -503,4 +505,27 @@ test('相同时间的多条记录跨页不遗漏', async () => {
   }
   assert.ok(pages >= 3, '同时间记录被分到多页');
   assert.equal(seen.size, 90, '45 条回执 × 2 段的改动一条不漏');
+});
+
+test('同时间同修订的 41 个块能两页读齐，不重复且第二页结束', async () => {
+  const { call, receipt } = await setup();
+  const at = '2026-12-24T09:00:00.000Z';
+  receipt('bulk', at, Array.from({ length: 41 }, (_, i) => ({ kind: 'text', action: 'added',
+    blockId: 'block-' + String(i).padStart(2, '0'), before: '', after: '第 ' + i + ' 段' })));
+  const read = before => call('history', { storyId: 'story-one', chapterId: 'chapter-one', ...(before ? { before } : {}) });
+  const seen = new Set(), pagesKeys = [];
+  let page = await read(), pages = 0;
+  for (let guard = 0; guard < 5 && page.fields.length; guard += 1) {
+    pages += 1;
+    const keys = page.fields.map(field => field.key);
+    pagesKeys.push(keys);
+    for (const key of keys) seen.add(key);
+    if (!page.hasMore) break;
+    page = await read(page.nextBefore);
+  }
+  assert.equal(pages, 2, '两页读完');
+  assert.equal(seen.size, 41, '41 个块一个不少、也不重复');
+  const overlap = pagesKeys[1].filter(key => pagesKeys[0].includes(key));
+  assert.ok(overlap.length <= 1, '最多只重复返回边界一条，客户端去重后不重复显示');
+  assert.equal(page.hasMore, false, '第二页结束');
 });
