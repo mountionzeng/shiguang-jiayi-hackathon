@@ -188,5 +188,29 @@ test('选中块只发一次读取，点版本号直接展开这一块的完整�
   assert.equal(page.data.panel, 'history');
   assert.equal(page.data.fieldsOpen, true, '不用先展开整本书的历史版本面板');
   assert.equal(page.data.fieldOpenKey, 'block-aaa', '直接定位到当前编辑块');
+  assert.equal(page.data.fieldHistory[0].key, 'block-aaa', '目标栏排到第一屏，不用在整章栏位里找');
   assert.equal(calls.filter(call => call.action === 'history' && call.chapterId).length, 1, '已有这一栏数据就不再发请求');
+});
+
+test('署名三态：自己最新不署名、家人最新带称呼、纯自己只有一行', async t => {
+  const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, previous));
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  const now = new Date(), today = now.toISOString(), otherMonth = now.getMonth() + 1 > 1 ? now.getMonth() : now.getMonth() + 2;
+  const october = new Date(now.getFullYear(), otherMonth - 1, 8, 10).toISOString();
+  const own = { at: today, by: '妈妈', bySelf: true, action: 'changed' as const, before: '', after: '', revisionId: 'r-own', version: 5 };
+  const mom = { at: october, by: '妈妈', bySelf: false, action: 'changed' as const, before: '', after: '', revisionId: 'r-mom', version: 6 };
+  globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
+    field('block-own', { version: 5, latest: own, contribution: { at: october, by: '妈妈', version: 6 }, changes: [mom, own] }),
+    field('block-mom', { version: 6, latest: mom, contribution: { at: october, by: '妈妈', version: 6 }, changes: [own, mom] }),
+    field('block-only', { version: 4, latest: own, contribution: null, changes: [own] }),
+  ], hasMore: false, nextBefore: '' } }) } };
+  const page = await loadStoryFieldHistory('story-one', 'chapter-one');
+  const [withMom, momLatest, only] = page.fields;
+  assert.equal(withMom.selfLine, '今天 · 第 5 版 ›', '自己最新省略姓名');
+  assert.equal(withMom.contributionLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›', '历史里家人的贡献仍单独署名');
+  assert.equal(momLatest.selfLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›', '家人最新改动主行带称呼');
+  assert.equal(momLatest.contributionLine, '', '同一次改动不重复出现第二行');
+  assert.equal(only.selfLine, '今天 · 第 5 版 ›');
+  assert.equal(only.contributionLine, '', '个人独立写作没有他人贡献行');
 });

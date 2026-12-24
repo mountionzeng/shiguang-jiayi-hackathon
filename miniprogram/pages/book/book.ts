@@ -1955,8 +1955,10 @@ Page({
     if (this.data.editing && !await this.finishEditing()) return;
     if (!this.canLeaveEditor()) return;
     const field = this.data.fieldHistory.find(item => item.key === blockId);
+    // 目标栏排到第一屏，不用在整章的栏位里找；不改入口、权限与数据结构。
+    const ordered = field ? [field, ...this.data.fieldHistory.filter(item => item.key !== blockId)] : this.data.fieldHistory;
     this.setData({ panel: "history", showHistory: true, previewVersion: null, revisionLoading: false,
-      fieldsOpen: !!field, fieldOpenKey: field ? blockId : "" });
+      fieldHistory: ordered, fieldsOpen: !!field, fieldOpenKey: field ? blockId : "" });
     void this.loadHistory();
     if (!field) void this.loadFieldHistory(blockId);
   },

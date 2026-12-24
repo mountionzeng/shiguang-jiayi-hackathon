@@ -77,12 +77,17 @@ function decorateField(field:StoryFieldHistory): StoryFieldHistory {
           byText(change.by,change.bySelf),actionText(change),versionText(change.version)),
   }));
   const brief=field.latest?formatStoryBriefTime(field.latest.at):'';
+  // 主行是最近一次修改：自己省略姓名，家人改动保留称呼；若最近一次已是家人改动，
+  // 下方「其他家人修改过的内容」就不再重复同一次修改。
+  const contribution=field.contribution&&field.latest&&
+    (field.contribution.at!==field.latest.at||field.contribution.by!==field.latest.by)?field.contribution:null;
   return {...field,changes,latest:field.latest?{...field.latest,atText:formatStoryLocalTime(field.latest.at),
     briefText:brief,byText:byText(field.latest.by,field.latest.bySelf),versionText:versionText(field.latest.version)}:field.latest,
     establishedText:field.established?joinText('建立于 '+formatStoryLocalTime(field.establishedAt||''),byText(field.establishedBy||'',field.establishedBySelf)):'建立时间未记录',
     latestText:field.latest?joinText(brief,byText(field.latest.by,field.latest.bySelf),actionText(field.latest)):'',
-    selfLine:joinText(brief,versionText(field.latest?.version))+(brief||field.latest?.version?' ›':''),
-    contributionLine:field.contribution?joinText(byText(field.contribution.by,false),formatStoryBriefTime(field.contribution.at),versionText(field.contribution.version))+' ›':''};
+    selfLine:joinText(byText(field.latest?.by||'',field.latest?.bySelf),brief,versionText(field.latest?.version))+
+      (brief||field.latest?.version?' ›':''),
+    contributionLine:contribution?joinText(byText(contribution.by,false),formatStoryBriefTime(contribution.at),versionText(contribution.version))+' ›':''};
 }
 /** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts.
  *  `before` walks one more 40-receipt window further back, never an unbounded read. */
