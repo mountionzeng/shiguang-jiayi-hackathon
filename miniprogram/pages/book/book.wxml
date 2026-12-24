@@ -521,16 +521,26 @@ module.exports = {status: status};
         <view class="return-letters" wx:if="{{fieldHistory.length}}">
           <view class="pending-title" bindtap="toggleFields" role="button">修改记录 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '查看'}}</text></view>
           <block wx:if="{{fieldsOpen}}">
-            <view class="pending-card" wx:for="{{fieldHistory}}" wx:key="key" wx:for-item="field">
-              <view class="pending-label">{{field.label}} · {{field.established ? '建立于 ' + field.establishedAt + ' · ' + field.establishedBy : '建立时间未记录'}}</view>
-              <view class="version-date" wx:if="{{!field.established}}">最早可查记录：{{field.earliestAt}} · {{field.earliestBy}}</view>
-              <view wx:for="{{field.changes}}" wx:key="revisionId" wx:for-item="change">
-                <view class="version-date">{{change.at}} · {{change.by}} · {{change.action === 'added' ? '新增' : change.action === 'removed' ? '删除' : '修改'}}</view>
-                <view class="pending-text change-before" wx:if="{{change.before}}">原来：{{change.before}}</view>
-                <view class="pending-text serif" wx:if="{{change.after}}">现在：{{change.after}}</view>
-                <view class="pending-text change-before" wx:elif="{{change.action === 'removed'}}">这一段被删掉了</view>
-              </view>
+            <view class="pending-card" wx:for="{{fieldHistory}}" wx:key="key" wx:for-item="field" data-key="{{field.key}}" bindtap="toggleFieldDetail">
+              <view class="pending-label">{{field.label}} · {{field.establishedText}}</view>
+              <view class="version-date">{{field.latestText}} · {{fieldOpenKey === field.key ? '收起' : '全部记录'}}</view>
+              <block wx:if="{{fieldOpenKey !== field.key && field.latest}}">
+                <view class="version-date" wx:if="{{field.latest.offset}}">第 {{field.latest.offset}} 字附近</view>
+                <view class="pending-text change-before" wx:if="{{field.latest.before}}">原来：{{field.latest.before}}</view>
+                <view class="pending-text serif" wx:if="{{field.latest.after}}">现在：{{field.latest.after}}</view>
+                <view class="pending-text change-before" wx:elif="{{field.latest.action === 'removed'}}">这一段被删掉了</view>
+              </block>
+              <block wx:if="{{fieldOpenKey === field.key}}">
+                <view wx:for="{{field.changes}}" wx:key="revisionId" wx:for-item="change">
+                  <view class="version-date">{{change.headText}}</view>
+                  <view class="version-date" wx:if="{{change.offset}}">第 {{change.offset}} 字附近</view>
+                  <view class="pending-text change-before" wx:if="{{change.before}}">原来：{{change.before}}</view>
+                  <view class="pending-text serif" wx:if="{{change.after}}">现在：{{change.after}}</view>
+                  <view class="pending-text change-before" wx:elif="{{change.action === 'removed'}}">这一段被删掉了</view>
+                </view>
+              </block>
             </view>
+            <view class="pending-title" wx:if="{{fieldHasMore}}" bindtap="loadMoreFieldHistory" role="button">{{fieldLoadingMore ? '正在读取…' : '查看更早的修改'}}</view>
           </block>
         </view>
       <block wx:if="{{retainedDrafts.length}}">
@@ -555,7 +565,7 @@ module.exports = {status: status};
           <text class="version-date">{{item.editorName ? item.editorName + (item.receivedFromName ? ' · 接收' : ' · 编辑') : '旧版本未记录编辑者'}}</text>
           <text wx:if="{{item.receivedFromName}}" class="version-date">来源署名：{{item.receivedFromName}}</text>
           <text wx:if="{{item.changeSummary}}" class="version-date">{{item.changeSummary}}</text>
-          <text class="version-date">{{item.savedAt}}</text>
+          <text class="version-date">{{item.savedAtText || item.savedAt}}</text>
         </button>
         <view wx:if="{{revisionLoading}}" class="panel-note">正在读取这一版正文…</view>
         <view wx:if="{{previewVersion}}">

@@ -8,9 +8,24 @@ const EDIT_FIELDS = {familyId:true,storyId:true,revisionId:true,'changes.kind':t
 // The article save receipt already stores one entry per block: time, editor, action and before/after text.
 const FIELD_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,sourceRevisionId:true,createdAt:true,principalId:true,
   'changes.kind':true,'changes.action':true,'changes.blockId':true,'changes.before':true,'changes.after':true};
-const FIELD_EVENTS = 40, FIELD_TEXT = 400;
-const clipField = value => Array.from(String(value ?? '')).slice(0,FIELD_TEXT).join('');
+const FIELD_EVENTS = 40, FIELD_TEXT = 240, FIELD_CONTEXT = 60;
+const chars = value => Array.from(String(value ?? ''));
 const missingCollection = error => /collection.*(?:not exist|not found)|DATABASE_COLLECTION_NOT_EXIST/i.test(String(error?.message||error?.errMsg||error));
+
+/*
+ * Show the words around the first difference instead of a fixed head cut: a
+ * change in the second half of a long paragraph stays visible. `offset` tells
+ * the reader how far into the paragraph the change happened. The receipt keeps
+ * the full text untouched; only this read view is a short window.
+ */
+function focusText(before,after){
+  const b=chars(before),a=chars(after);
+  if(b.length<=FIELD_TEXT&&a.length<=FIELD_TEXT)return {before:String(before??''),after:String(after??''),offset:0};
+  let i=0;while(i<Math.min(b.length,a.length)&&b[i]===a[i])i+=1;
+  const start=Math.max(0,i-FIELD_CONTEXT),end=start+FIELD_TEXT;
+  const clip=arr=>(start>0?'…':'')+arr.slice(start,Math.min(arr.length,end)).join('')+(arr.length>end?'…':'');
+  return {before:clip(b),after:clip(a),offset:i};
+}
 
 /*
  * "每个编辑栏都有来历": reuse the immutable story_chapter_edits receipts instead of
@@ -19,39 +34,64 @@ const missingCollection = error => /collection.*(?:not exist|not found)|DATABASE
  * identity of a text/image block.
  * A server-written "added" change with no previous value IS the field's creation
  * record: the receipt supplies the real creation time and creator, so no extra
- * collection, field or write path is needed. If the earliest visible record is a
- * "changed" (older draft predates the receipts), the creation time is unknown and
- * stays explicitly unrecorded; show the earliest visible record instead. Never
- * fill the gap with migration time or the first open time.
+ * collection, field or write path is needed. Creation is decided over ALL receipts
+ * so a 40-receipt display window can never make an old field look new; a restore
+ * (added -> removed -> added) keeps its original creation time. If the earliest
+ * visible record is a "changed" (older draft predates the receipts), the creation
+ * time is unknown and stays explicitly unrecorded. Never fill the gap with
+ * migration time or the first open time.
+ * Only the newest FIELD_EVENTS receipts are returned; `before` walks further back
+ * one window at a time, so frequent edits never hide the newest changes and the
+ * whole history stays reachable without an unbounded read.
  */
-async function readFieldHistory(repo,ctx,story,chapterId,optionalRows){
+async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   if(!/^chapter-[a-z0-9-]{1,60}$/.test(chapterId))throw identityError();
+  const before=typeof input.before==='string'?input.before:'';
+  if(before&&!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(before))throw identityError();
   const rows=await optionalRows('story_chapter_edits',FIELD_FIELDS,{storyId:story.id,chapterId});
   const events=rows.filter(row=>row?.familyId===ctx.familyId&&row.storyId===story.id&&row.chapterId===chapterId&&typeof row.createdAt==='string')
-    .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.revisionId||'').localeCompare(String(b.revisionId||'')))
-    .slice(0,FIELD_EVENTS);
+    .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.revisionId||'').localeCompare(String(b.revisionId||'')));
   const names=await ownNamesByPrincipal(repo,events.map(event=>event.principalId));
-  const fields=new Map();let textIndex=0,imageIndex=0;
-  for(const event of events){
-    const by=names.get(event.principalId)||(event.principalId===ctx.principalId&&ctx.principalId?'你':'一位亲友');
-    for(const change of Array.isArray(event.changes)?event.changes:[]){
-      if(!['text','image','title'].includes(change.kind)||!['added','changed','removed'].includes(change.action))continue;
-      const key=change.kind==='title'?'title':String(change.blockId||'');
-      if(!key)continue;
-      let field=fields.get(key);
-      if(!field){
-        const label=change.kind==='title'?'章节标题':change.kind==='image'?'图片 '+(++imageIndex):'第 '+(++textIndex)+' 段';
-        // Only the FIRST visible record can prove a creation, and only when it is
-        // an "added" with no previous value. Established time/creator never move.
-        const established=change.action==='added'&&!change.before&&change.kind!=='title';
-        field={key,kind:change.kind,label,earliestAt:event.createdAt,earliestBy:by,established,
-          establishedAt:established?event.createdAt:'',establishedBy:established?by:'',changes:[]};
-        fields.set(key,field);
-      }
-      field.changes.push({at:event.createdAt,by,action:change.action,before:clipField(change.before),after:clipField(change.after),revisionId:event.revisionId||''});
+  const byOf=event=>names.get(event.principalId)||(event.principalId===ctx.principalId&&ctx.principalId?'你':'一位亲友');
+  const usable=event=>(Array.isArray(event.changes)?event.changes:[]).filter(change=>
+    ['text','image','title'].includes(change.kind)&&['added','changed','removed'].includes(change.action)&&
+    (change.kind==='title'||String(change.blockId||'')));
+  const display=(event,change)=>({at:event.createdAt,by:byOf(event),action:change.action,
+    ...focusText(change.before,change.after),revisionId:event.revisionId||''});
+  // Current body order keeps 「第 N 段」 aligned with the chapter the reader sees.
+  const current=story.currentRevisionId?await repo.get('biography_drafts',ctx.familyId+'_'+story.currentRevisionId):undefined;
+  const chapter=current?.revision?.draft?.chapters?.find(item=>item.id===chapterId);
+  const order=chapter?.content?.length?new Map(chapter.content.map((block,index)=>[block.blockId,index+1])):null;
+  let textIndex=0,imageIndex=0;
+  const labelFor=(key,kind)=>{
+    if(kind==='title')return '章节标题';
+    if(kind==='image')return '图片 '+(++imageIndex);
+    return order ? (order.get(key)?'第 '+order.get(key)+' 段':'已移出的段落') : '第 '+(++textIndex)+' 段';
+  };
+  // Pass 1 over ALL receipts: creation, earliest visible record, newest change.
+  const meta=new Map();
+  for(const event of events)for(const change of usable(event)){
+    const key=change.kind==='title'?'title':String(change.blockId||'');
+    let field=meta.get(key);
+    if(!field){
+      field={key,kind:change.kind,label:labelFor(key,change.kind),earliestAt:event.createdAt,earliestBy:byOf(event),
+        established:change.action==='added'&&!change.before&&change.kind!=='title',establishedAt:'',establishedBy:'',
+        latest:null,changes:[]};
+      meta.set(key,field);
     }
+    if(field.established&&!field.establishedAt){field.establishedAt=event.createdAt;field.establishedBy=byOf(event);}
+    field.latest=display(event,change);
   }
-  return {fields:[...fields.values()]};
+  // Pass 2: only the newest window (or the window before the cursor) is sent.
+  const earlier=before?events.filter(event=>String(event.createdAt)<before):events;
+  const window=earlier.slice(-FIELD_EVENTS);
+  const hasMore=earlier.length>window.length;
+  const nextBefore=window.length?window[0].createdAt:'';
+  for(const event of window)for(const change of usable(event)){
+    const key=change.kind==='title'?'title':String(change.blockId||'');
+    meta.get(key).changes.push(display(event,change));
+  }
+  return {fields:[...meta.values()].filter(field=>field.changes.length),hasMore,nextBefore};
 }
 
 // Called inside the service's existing before/after owner guards. Every detail
@@ -75,7 +115,7 @@ async function readHistory(repo, ctx, input) {
       throw error;
     }
   };
-  if (input.chapterId) return readFieldHistory(repo,ctx,story,input.chapterId,optionalRows);
+  if (input.chapterId) return readFieldHistory(repo,ctx,story,input.chapterId,optionalRows,input);
   const rows=await repo.all('biography_drafts',ctx.familyId,SUMMARY_FIELDS,{storyId:story.id});
   const selected=rows.filter(matches);
   // Modern revisions carry these summaries. Only fill gaps from legacy

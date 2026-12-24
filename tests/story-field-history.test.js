@@ -78,12 +78,17 @@ test('只认这本书这一章：别的章、别的书、别的空间都不串',
   assert.equal(result[0].changes.length, 1);
 });
 
-test('过长文字截断，不返回整章或无关字段', async () => {
+test('长段落只回传差异附近的短片段，后半部分的修改照样看得见', async () => {
   const { receipt, fields } = await setup();
   const long = '字'.repeat(900);
-  receipt('one', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '', after: long }]);
+  const edited = Array.from(long); edited[800] = '桥';
+  receipt('one', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: long, after: edited.join('') }]);
   const { fields: result } = await fields();
-  assert.equal(Array.from(result[0].changes[0].after).length, 400);
+  const change = result[0].changes[0];
+  assert.equal(change.offset, 800, '标出改动发生在第几字附近');
+  assert.ok(change.after.includes('桥'), '第 800 字的改动不会被固定掐头 400 字漏掉');
+  assert.ok(Array.from(change.after).length <= 241, '只回传短片段，不拉整章正文');
+  assert.ok(change.before.startsWith('…') && !change.before.includes('桥'));
   assert.ok(!('fingerprint' in result[0]));
   assert.ok(!('sourceIds' in result[0]));
 });
@@ -281,4 +286,46 @@ test('恢复内容后继续编辑：历史不丢、新栏建立时间取恢复�
   assert.equal(result.find(field => field.key === restored).established, true);
   assert.equal(result.find(field => field.key === restored).establishedAt, times[2]);
   assert.equal(result.find(field => field.key === restored).changes[0].action, 'added');
+});
+
+/*
+ * 第三步：频繁编辑后仍能看见最新修改，且更早的历史可按游标一窗窗追溯；
+ * 建立时间由全部回执判定，不因展示窗口或段落移动而漂移。
+ */
+test('超过 40 条回执：默认给最近一窗，按游标能追到最早一窗，建立时间不丢', async () => {
+  const { call, receipt } = await setup();
+  const at = i => new Date(Date.UTC(2026, 11, 24, 9, i)).toISOString();
+  for (let i = 0; i < 45; i += 1) {
+    receipt('bulk-' + String(i).padStart(2, '0'), at(i), [{ kind: 'text', action: i === 0 ? 'added' : 'changed',
+      blockId: 'block-aaa', before: i === 0 ? '' : '第 ' + (i - 1) + ' 次', after: '第 ' + i + ' 次' }]);
+  }
+  const read = before => call('history', { storyId: 'story-one', chapterId: 'chapter-one', ...(before ? { before } : {}) });
+  const first = await read();
+  assert.equal(first.fields.length, 1);
+  assert.equal(first.fields[0].changes.length, 40, '频繁编辑后默认只给最近 40 条，不做无限量读取');
+  assert.equal(first.fields[0].changes[0].at, at(5));
+  assert.equal(first.fields[0].latest.at, at(44), '突出最近修改');
+  assert.equal(first.fields[0].establishedAt, at(0), '建立时间从全部回执判定，不被窗口截掉');
+  assert.equal(first.hasMore, true);
+  assert.equal(first.nextBefore, at(5));
+  const older = await read(first.nextBefore);
+  assert.equal(older.fields[0].changes.length, 5);
+  assert.deepEqual(older.fields[0].changes.map(change => change.at), [at(0), at(1), at(2), at(3), at(4)]);
+  assert.equal(older.fields[0].establishedAt, at(0));
+  assert.equal(older.hasMore, false);
+  await assert.rejects(read('not-a-date'), { code: 'STORY_FORBIDDEN' });
+});
+
+test('段落移动后「第 N 段」跟着当前正文变，不按历史首次出现顺序编号', async () => {
+  const { bid, save, fields } = await articleSession();
+  const a = bid('a'), b = bid('b'), c = bid('c');
+  await save([{ blockId: a, text: '原文' }, { blockId: b, parentBlockId: a, text: '乙' }, { blockId: c, parentBlockId: a, text: '丙' }]);
+  let result = await fields();
+  assert.equal(result.find(field => field.key === c).label, '第 3 段');
+  // 只换顺序、不改文字：blockId 与建立时间不动，编号跟着正文更新。
+  await save([{ blockId: c, text: '丙' }, { blockId: a, text: '原文' }, { blockId: b, text: '乙' }]);
+  result = await fields();
+  assert.equal(result.find(field => field.key === c).label, '第 1 段');
+  assert.equal(result.find(field => field.key === b).label, '第 3 段');
+  assert.equal(result.find(field => field.key === c).changes.length, 1, '移动不产生新改动');
 });

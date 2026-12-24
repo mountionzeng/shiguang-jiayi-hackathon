@@ -8,15 +8,27 @@ import { newStoryId } from './storyRecords';
 import { classifyServiceFailure, logServiceFailure, SavedRefreshError } from './serviceFailure';
 import { readStoryState } from './storyStateTransport';
 
-export type StoryHistoryEntry = Pick<ManuscriptRevision,'id'|'storyId'|'kind'|'label'|'savedAt'|'editorName'|'receivedFromName'|'changeSummary'>;
+export type StoryHistoryEntry = Pick<ManuscriptRevision,'id'|'storyId'|'kind'|'label'|'savedAt'|'editorName'|'receivedFromName'|'changeSummary'> & { savedAtText?:string };
+/** ISO 转设备当地时间的自然中文，历史面板不再露出技术时间戳。 */
+export function formatStoryLocalTime(iso:string): string {
+  const date=new Date(iso), now=new Date();
+  if(Number.isNaN(date.getTime()))return '';
+  const sameDay=(a:Date,b:Date)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+  const hour=date.getHours(), period=hour<6?'凌晨':hour<12?'上午':hour<13?'中午':hour<18?'下午':'晚上';
+  const clock=period+(hour===0?0:(hour%12||12))+':'+String(date.getMinutes()).padStart(2,'0');
+  if(sameDay(date,now))return '今天 '+clock;
+  if(sameDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))return '昨天 '+clock;
+  return (date.getFullYear()===now.getFullYear()?'':date.getFullYear()+'年')+(date.getMonth()+1)+'月'+date.getDate()+'日 '+clock;
+}
+const withLocalTime = (rows:StoryHistoryEntry[]) => rows.map(row=>({...row,savedAtText:formatStoryLocalTime(row.savedAt)}));
 export async function loadStoryHistory(storyId:string): Promise<StoryHistoryEntry[]> {
   return measurePerformance('book.history',async()=>{
   if (usesCloudStorage() && (await call('capabilities')).ownerHistory === true) {
     const result=await readStoryState(data=>call('history',{...data,storyId})) as {history:StoryHistoryEntry[]};
     if (!Array.isArray(result.history)) throw new Error('历史版本暂时加载失败，请重试');
-    return result.history;
+    return withLocalTime(result.history);
   }
-  return core.history(await loadRoomStateRemoteFirst(),storyId);
+  return withLocalTime(core.history(await loadRoomStateRemoteFirst(),storyId) as StoryHistoryEntry[]);
   });
 }
 export async function loadStoryRevision(storyId:string,revisionId:string): Promise<ManuscriptRevision> {
@@ -26,16 +38,50 @@ export async function loadStoryRevision(storyId:string,revisionId:string): Promi
   return result.revision;
   });
 }
-export interface StoryFieldChange { at:string; by:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string }
-export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; established:boolean; establishedAt?:string; establishedBy?:string; changes:StoryFieldChange[] }
-/** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts. */
-export async function loadStoryFieldHistory(storyId:string,chapterId:string): Promise<StoryFieldHistory[]> {
-  return measurePerformance('book.field-history',async()=>{
-    if(!usesCloudStorage())return [];
-    const result=await readStoryState(data=>call('history',{...data,storyId,chapterId})) as {fields?:StoryFieldHistory[]};
-    if(!Array.isArray(result.fields))throw new Error('修改记录暂时加载失败，请重试');
-    return result.fields;
+export interface StoryFieldChange { at:string; by:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string;
+  offset?:number; atText?:string; headText?:string }
+export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; established:boolean;
+  establishedAt?:string; establishedBy?:string; latest:StoryFieldChange; changes:StoryFieldChange[];
+  establishedText?:string; latestText?:string }
+export interface StoryFieldHistoryPage { fields:StoryFieldHistory[]; hasMore:boolean; nextBefore:string }
+const actionText = (change:StoryFieldChange) => change.action==='added'?'新增':change.action==='removed'?'删除':'修改';
+/** 栏头已写建立时间，最早记录合进第一条，完整历史里不重复摊开这些信息。 */
+function decorateField(field:StoryFieldHistory): StoryFieldHistory {
+  const changes=field.changes.map((change,index)=>{
+    const atText=formatStoryLocalTime(change.at);
+    const headText=index===0&&field.established&&change.action==='added' ? '最初写下'
+      : (index===0&&!field.established?'最早可查记录 · ':'')+atText+' · '+change.by+' · '+actionText(change);
+    return {...change,atText,headText};
   });
+  return {...field,changes,latest:field.latest?{...field.latest,atText:formatStoryLocalTime(field.latest.at)}:field.latest,
+    establishedText:field.established?'建立于 '+formatStoryLocalTime(field.establishedAt||'')+' · '+(field.establishedBy||''):'建立时间未记录',
+    latestText:field.latest?formatStoryLocalTime(field.latest.at)+' · '+field.latest.by+' · '+actionText(field.latest):''};
+}
+/** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts.
+ *  `before` walks one more 40-receipt window further back, never an unbounded read. */
+export async function loadStoryFieldHistory(storyId:string,chapterId:string,before=''): Promise<StoryFieldHistoryPage> {
+  return measurePerformance('book.field-history',async()=>{
+    if(!usesCloudStorage())return {fields:[],hasMore:false,nextBefore:''};
+    const result=await readStoryState(data=>call('history',{...data,storyId,chapterId,...(before?{before}:{})})) as
+      {fields?:StoryFieldHistory[];hasMore?:boolean;nextBefore?:string};
+    if(!Array.isArray(result.fields))throw new Error('修改记录暂时加载失败，请重试');
+    return {fields:result.fields.map(decorateField),hasMore:result.hasMore===true,nextBefore:result.nextBefore||''};
+  });
+}
+/** 追溯更早的窗口时按栏合并，已看过的改动不重复出现。 */
+export function mergeFieldHistory(current:StoryFieldHistory[],incoming:StoryFieldHistory[]): StoryFieldHistory[] {
+  const merged=new Map(current.map(field=>[field.key,{...field,changes:[...field.changes]}]));
+  for(const field of incoming){
+    const target=merged.get(field.key);
+    if(!target){merged.set(field.key,field);continue;}
+    const seen=new Set(target.changes.map(change=>change.revisionId+change.action));
+    for(const change of field.changes){
+      const id=change.revisionId+change.action;
+      if(!seen.has(id)){target.changes.push(change);seen.add(id);}
+    }
+    target.changes.sort((a,b)=>a.at.localeCompare(b.at));
+  }
+  return [...merged.values()];
 }
 
 export { activeStory, current as currentStoryManuscript, history as storyManuscriptHistory, fingerprint as storySourceFingerprint } from '../domain/storyBookCore';
