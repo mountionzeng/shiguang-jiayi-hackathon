@@ -5,6 +5,46 @@ const SUMMARY_FIELDS = { familyId:true, storyId:true, 'revision.id':true, 'revis
   'revision.kind':true, 'revision.label':true, 'revision.savedAt':true, 'revision.editedByPrincipalId':true, 'revision.editorName':true, 'revision.changeSummary':true, 'revision.receivedFromName':true };
 const COPY_FIELDS = {familyId:true,storyId:true,revisionId:true,senderName:true};
 const EDIT_FIELDS = {familyId:true,storyId:true,revisionId:true,'changes.kind':true,'changes.action':true};
+// The article save receipt already stores one entry per block: time, editor, action and before/after text.
+const FIELD_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,sourceRevisionId:true,createdAt:true,principalId:true,
+  'changes.kind':true,'changes.action':true,'changes.blockId':true,'changes.before':true,'changes.after':true};
+const FIELD_EVENTS = 40, FIELD_TEXT = 400;
+const clipField = value => Array.from(String(value ?? '')).slice(0,FIELD_TEXT).join('');
+const missingCollection = error => /collection.*(?:not exist|not found)|DATABASE_COLLECTION_NOT_EXIST/i.test(String(error?.message||error?.errMsg||error));
+
+/*
+ * "每个编辑栏都有来历": reuse the immutable story_chapter_edits receipts instead of
+ * creating a second history. Owner-only (the caller is inside the service's owner
+ * guards), scoped to one story and one chapter, and the blockId is the persistent
+ * identity of a text/image block. We only know the EARLIEST VISIBLE RECORD of a
+ * field; createdAt of that receipt is not a creation time, so `established` stays
+ * false until a real creation record exists. Never fill gaps with migration time.
+ */
+async function readFieldHistory(repo,ctx,story,chapterId,optionalRows){
+  if(!/^chapter-[a-z0-9-]{1,60}$/.test(chapterId))throw identityError();
+  const rows=await optionalRows('story_chapter_edits',FIELD_FIELDS,{storyId:story.id,chapterId});
+  const events=rows.filter(row=>row?.familyId===ctx.familyId&&row.storyId===story.id&&row.chapterId===chapterId&&typeof row.createdAt==='string')
+    .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.revisionId||'').localeCompare(String(b.revisionId||'')))
+    .slice(0,FIELD_EVENTS);
+  const names=await ownNamesByPrincipal(repo,events.map(event=>event.principalId));
+  const fields=new Map();let textIndex=0,imageIndex=0;
+  for(const event of events){
+    const by=names.get(event.principalId)||(event.principalId===ctx.principalId&&ctx.principalId?'你':'一位亲友');
+    for(const change of Array.isArray(event.changes)?event.changes:[]){
+      if(!['text','image','title'].includes(change.kind)||!['added','changed','removed'].includes(change.action))continue;
+      const key=change.kind==='title'?'title':String(change.blockId||'');
+      if(!key)continue;
+      let field=fields.get(key);
+      if(!field){
+        const label=change.kind==='title'?'章节标题':change.kind==='image'?'图片 '+(++imageIndex):'第 '+(++textIndex)+' 段';
+        field={key,kind:change.kind,label,earliestAt:event.createdAt,earliestBy:by,established:false,changes:[]};
+        fields.set(key,field);
+      }
+      field.changes.push({at:event.createdAt,by,action:change.action,before:clipField(change.before),after:clipField(change.after),revisionId:event.revisionId||''});
+    }
+  }
+  return {fields:[...fields.values()]};
+}
 
 // Called inside the service's existing before/after owner guards. Every detail
 // read is authorized again; a list response never grants access to a revision.
@@ -20,15 +60,16 @@ async function readHistory(repo, ctx, input) {
     if (!matches(record) || record.revision.id!==input.revisionId || !record.revision.draft) throw identityError();
     return {revision:record.revision};
   }
-  const rows=await repo.all('biography_drafts',ctx.familyId,SUMMARY_FIELDS,{storyId:story.id});
-  const selected=rows.filter(matches);
-  const optionalRows=async (table,fields)=>{
-    try{return await repo.all(table,ctx.familyId,fields,{storyId:story.id});}
+  const optionalRows=async (table,fields,filter={storyId:story.id})=>{
+    try{return await repo.all(table,ctx.familyId,fields,filter);}
     catch(error){
-      if(/collection.*(?:not exist|not found)|DATABASE_COLLECTION_NOT_EXIST/i.test(String(error?.message||error?.errMsg||error)))return [];
+      if(missingCollection(error))return [];
       throw error;
     }
   };
+  if (input.chapterId) return readFieldHistory(repo,ctx,story,input.chapterId,optionalRows);
+  const rows=await repo.all('biography_drafts',ctx.familyId,SUMMARY_FIELDS,{storyId:story.id});
+  const selected=rows.filter(matches);
   // Modern revisions carry these summaries. Only fill gaps from legacy
   // receipts, without loading unrelated stories or before/after text bodies.
   const [names,copies,edits]=await Promise.all([

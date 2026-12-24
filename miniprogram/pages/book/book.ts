@@ -51,7 +51,7 @@ import {
 import { chapterInsertionPoints, ChapterInsertionPoint, insertChapterText } from "../../services/chapterInsertion";
 import { logLoadError } from "../../services/loadErrorLog";
 import { measurePerformance, startPerformanceMeasure } from '../../services/performanceLog';
-import { activeStory, linkStoryMemories, loadStoryHistory, loadStoryRevision, StoryHistoryEntry, storyAiContext, storySourceFingerprint, updateStoryBook } from "../../services/storyBooks";
+import { activeStory, linkStoryMemories, loadStoryFieldHistory, loadStoryHistory, loadStoryRevision, StoryFieldHistory, StoryHistoryEntry, storyAiContext, storySourceFingerprint, updateStoryBook } from "../../services/storyBooks";
 import { clearCurrentStoryId, loadCurrentStoryId, resolveAvailableStoryId, saveCurrentStoryId } from "../../services/storySelection";
 import { audioCreatePath } from "../../services/storyAudioService";
 import { storySharing, ChapterChange } from "../../services/storySharing";
@@ -138,6 +138,7 @@ Page({
     loading: true, generating: false, saving: false, confirmingOrganize: false, isCloudDraft: false, modeLabel: "", modeNote: "",
     stale: false, showSources: false, editing: false, editTitle: "", editBody: "",
     history: [] as Array<StoryHistoryEntry | ManuscriptRevision>, historyLoading: false, revisionLoading: false, showHistory: false,
+    fieldHistory: [] as StoryFieldHistory[], fieldHistoryLoading: false, fieldsOpen: false,
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
@@ -220,6 +221,7 @@ Page({
   windowWidth: 0,
   refreshId: 0,
   historyRequestId: 0,
+  fieldRequestId: 0,
   revisionRequestId: 0,
   loadingId: 0,
   keyboardListener: undefined as ((event: { height: number }) => void) | undefined,
@@ -1908,7 +1910,26 @@ Page({
     if (!this.canLeaveEditor()) return;
     this.setData({ panel: "history", showHistory: true, previewVersion: null, revisionLoading: false });
     void this.loadHistory();
+    void this.loadFieldHistory();
   },
+  /** 同一章每个编辑栏的来历，复用已有的历史版本入口，不新增常驻按钮。 */
+  async loadFieldHistory() {
+    const requestId = ++this.fieldRequestId;
+    const storyId = this.data.storyId, chapterId = this.activeChapterId;
+    if (!storyId || !chapterId) { this.setData({ fieldHistory: [], fieldsOpen: false }); return; }
+    this.setData({ fieldHistoryLoading: true });
+    try {
+      const fieldHistory = await loadStoryFieldHistory(storyId, chapterId);
+      if (this.unloaded || requestId !== this.fieldRequestId || this.data.panel !== "history" ||
+          this.data.storyId !== storyId || this.activeChapterId !== chapterId) return;
+      this.setData({ fieldHistory, fieldHistoryLoading: false, fieldsOpen: false });
+    } catch {
+      // 旧云端没有逐栏记录时，历史版本面板照常可用，不额外打扰。
+      if (this.unloaded || requestId !== this.fieldRequestId || this.data.panel !== "history") return;
+      this.setData({ fieldHistory: [], fieldHistoryLoading: false, fieldsOpen: false });
+    }
+  },
+  toggleFields() { this.setData({ fieldsOpen: !this.data.fieldsOpen }); },
   async loadHistory() {
     const requestId = ++this.historyRequestId;
     this.setData({ historyLoading: true });

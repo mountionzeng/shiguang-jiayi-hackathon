@@ -26,6 +26,17 @@ export async function loadStoryRevision(storyId:string,revisionId:string): Promi
   return result.revision;
   });
 }
+export interface StoryFieldChange { at:string; by:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string }
+export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; established:boolean; changes:StoryFieldChange[] }
+/** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts. */
+export async function loadStoryFieldHistory(storyId:string,chapterId:string): Promise<StoryFieldHistory[]> {
+  return measurePerformance('book.field-history',async()=>{
+    if(!usesCloudStorage())return [];
+    const result=await readStoryState(data=>call('history',{...data,storyId,chapterId})) as {fields?:StoryFieldHistory[]};
+    if(!Array.isArray(result.fields))throw new Error('这一章的来历暂时加载失败，请重试');
+    return result.fields;
+  });
+}
 
 export { activeStory, current as currentStoryManuscript, history as storyManuscriptHistory, fingerprint as storySourceFingerprint } from '../domain/storyBookCore';
 export const operationId = () => 'op-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);

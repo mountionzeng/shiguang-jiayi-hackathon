@@ -518,6 +518,21 @@ module.exports = {status: status};
       </block>
       <block wx:if="{{panel === 'history'}}">
         <view class="panel-title serif">历史版本</view>
+        <view class="return-letters" wx:if="{{fieldHistory.length}}">
+          <view class="pending-title" bindtap="toggleFields" role="button">这一章每一栏的来历 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '看看来历'}}</text></view>
+          <block wx:if="{{fieldsOpen}}">
+            <view class="pending-card" wx:for="{{fieldHistory}}" wx:key="key" wx:for-item="field">
+              <view class="pending-label">{{field.label}} · 建立时间未记录</view>
+              <view class="version-date">最早可查记录：{{field.earliestAt}} · {{field.earliestBy}}</view>
+              <view wx:for="{{field.changes}}" wx:key="revisionId" wx:for-item="change">
+                <view class="version-date">{{change.at}} · {{change.by}} · {{change.action === 'added' ? '新增' : change.action === 'removed' ? '删除' : '修改'}}</view>
+                <view class="pending-text change-before" wx:if="{{change.before}}">原来：{{change.before}}</view>
+                <view class="pending-text serif" wx:if="{{change.after}}">现在：{{change.after}}</view>
+                <view class="pending-text change-before" wx:else>这一段被删掉了</view>
+              </view>
+            </view>
+          </block>
+        </view>
       <block wx:if="{{retainedDrafts.length}}">
         <view class="panel-title serif">保留的本机草稿</view>
         <view class="panel-note">尚未同步的修改保留在这里，系统会尝试自动保存。</view>
