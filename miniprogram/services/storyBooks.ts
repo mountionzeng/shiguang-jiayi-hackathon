@@ -27,13 +27,13 @@ export async function loadStoryRevision(storyId:string,revisionId:string): Promi
   });
 }
 export interface StoryFieldChange { at:string; by:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string }
-export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; established:boolean; changes:StoryFieldChange[] }
+export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; established:boolean; establishedAt?:string; establishedBy?:string; changes:StoryFieldChange[] }
 /** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts. */
 export async function loadStoryFieldHistory(storyId:string,chapterId:string): Promise<StoryFieldHistory[]> {
   return measurePerformance('book.field-history',async()=>{
     if(!usesCloudStorage())return [];
     const result=await readStoryState(data=>call('history',{...data,storyId,chapterId})) as {fields?:StoryFieldHistory[]};
-    if(!Array.isArray(result.fields))throw new Error('这一章的来历暂时加载失败，请重试');
+    if(!Array.isArray(result.fields))throw new Error('修改记录暂时加载失败，请重试');
     return result.fields;
   });
 }

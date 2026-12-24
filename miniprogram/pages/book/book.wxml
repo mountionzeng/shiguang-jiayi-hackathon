@@ -519,11 +519,11 @@ module.exports = {status: status};
       <block wx:if="{{panel === 'history'}}">
         <view class="panel-title serif">历史版本</view>
         <view class="return-letters" wx:if="{{fieldHistory.length}}">
-          <view class="pending-title" bindtap="toggleFields" role="button">这一章每一栏的来历 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '看看来历'}}</text></view>
+          <view class="pending-title" bindtap="toggleFields" role="button">修改记录 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '查看'}}</text></view>
           <block wx:if="{{fieldsOpen}}">
             <view class="pending-card" wx:for="{{fieldHistory}}" wx:key="key" wx:for-item="field">
-              <view class="pending-label">{{field.label}} · 建立时间未记录</view>
-              <view class="version-date">最早可查记录：{{field.earliestAt}} · {{field.earliestBy}}</view>
+              <view class="pending-label">{{field.label}} · {{field.established ? '建立于 ' + field.establishedAt + ' · ' + field.establishedBy : '建立时间未记录'}}</view>
+              <view class="version-date" wx:if="{{!field.established}}">最早可查记录：{{field.earliestAt}} · {{field.earliestBy}}</view>
               <view wx:for="{{field.changes}}" wx:key="revisionId" wx:for-item="change">
                 <view class="version-date">{{change.at}} · {{change.by}} · {{change.action === 'added' ? '新增' : change.action === 'removed' ? '删除' : '修改'}}</view>
                 <view class="pending-text change-before" wx:if="{{change.before}}">原来：{{change.before}}</view>

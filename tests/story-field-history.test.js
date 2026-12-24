@@ -35,7 +35,9 @@ test('一处正文的新增和两次修改，按时间给出谁改的、改前�
   const field = result[0];
   assert.equal(field.key, 'block-aaa');
   assert.equal(field.label, '第 1 段');
-  assert.equal(field.established, false, '没有真实的建立记录，不能把首次打开或迁移时间当建立时间');
+  assert.equal(field.established, true, '服务端写入的新增回执就是真实的建立记录');
+  assert.equal(field.establishedAt, '2026-12-24T09:00:00.000Z');
+  assert.equal(field.establishedBy, '妈妈', '创建人来自回执里的修改人');
   assert.equal(field.earliestAt, '2026-12-24T09:00:00.000Z');
   assert.equal(field.earliestBy, '妈妈');
   assert.deepEqual(field.changes.map(change => change.action), ['added', 'changed', 'changed']);
@@ -146,11 +148,137 @@ test('一次新增加两次修改的真实保存时间线，能从历史入口�
   const { fields } = await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'history', storyId: 'story-article', chapterId: chapter.id });
   const target = fields.find(field => field.key === newBlock);
   assert.ok(target, '新增的那一段能按 blockId 找到');
-  assert.equal(target.established, false);
+  assert.equal(target.established, true);
+  assert.equal(target.establishedAt, times[0], '建立时间取第一次新增，之后两次修改不刷新');
+  assert.equal(target.establishedBy, '妈妈');
   assert.deepEqual(target.changes.map(change => change.action), ['added', 'changed', 'changed']);
   assert.deepEqual(target.changes.map(change => change.at), times);
   assert.ok(target.changes.every(change => change.by === '妈妈'));
   assert.equal(target.changes[1].before, texts[0]);
   assert.equal(target.changes[1].after, texts[1]);
   assert.equal(target.changes[2].after, texts[2]);
+});
+
+/*
+ * 第二小步：改一处不能刷新其他栏的时间，以及移动、拆分、合并、删除、恢复后
+ * 仍能按 blockId 追溯。全部走真实的 saveArticle 保存链路与 history 读取入口，
+ * 文字均为虚构内容，只在内存 fixture 里。
+ */
+async function articleSession() {
+  const { resolveStoryIdentity } = require('../cloudfunctions/storyBooks/identity');
+  const { importChapterPackage } = require('../cloudfunctions/storyBooks/chapterPackage');
+  const { saveArticle } = require('../cloudfunctions/storyBooks/article');
+  const f = fixture(), owner = f.account('owner');
+  const ctx = await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'owner' }, { bootstrapAppId: 'wx-original' });
+  f.tables.get('user_accounts:' + owner.accountId).displayName = '妈妈';
+  const bid = c => 'block-' + c.repeat(64);
+  const layout = ids => ({ canvas: { width: 900, height: 1200 }, settings: { fontId: 'default', style: 'plain', texture: 'none', textureSeed: 1, includeCover: false, bodyTextureAssetId: null },
+    pages: [{ label: '1', modules: ids.map((id, i) => ({ id: 'm' + i, kind: 'text', bind: { blockId: id }, rect: { x: 40, y: 40 + i * 150, width: 800, height: 120 }, fontSize: 42, contentWidth: 800, contentHeight: 120, alignment: 'start' })) }] });
+  const imported = await importChapterPackage(f.repo, ctx, { requestId: 'import-ops-01', target: { mode: 'new', storyId: 'story-ops', title: '纸船' },
+    chapter: { id: 'chapter-ops', title: '第一章', containsAiText: false, content: [{ blockId: bid('a'), text: '原文' }] }, layout: layout([bid('a')]),
+    packageId: 'cp_ops0000001', lineage: { rootPackageId: 'cp_ops0000001', parentPackageId: null }, assets: [], assetPhotos: {}, coverAssetId: null, senderName: '小满' },
+  { approveText: async () => true, approveImage: async () => true });
+  const chapter = f.tables.get('biography_drafts:family_owner_' + imported.revisionId).revision.draft.chapters[0];
+  const times = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 11, 24, 9 + i)).toISOString());
+  let revisionId = imported.revisionId, version = 1, step = 0, lastInput;
+  const save = async content => {
+    const input = { requestId: 'request-ops-000' + step, storyId: 'story-ops', revisionId, expectedVersion: version,
+      chapter: { id: chapter.id, title: chapter.title, layout: layout(content.map(block => block.blockId)), packageAssets: {}, content } };
+    lastInput = input; step += 1;
+    const result = await saveArticle(f.repo, ctx, input, { approveImage: async () => true, now: () => times[step - 1] });
+    revisionId = result.revisionId; version = result.version;
+    return result;
+  };
+  const fields = async () => {
+    const service = createStoryService(f.repo, { accessEnabled: true, rulesReady: true, bootstrapAppId: 'wx-original' });
+    return (await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'history', storyId: 'story-ops', chapterId: chapter.id })).fields;
+  };
+  const receiptCount = () => [...f.tables.keys()].filter(key => key.startsWith('story_chapter_edits:')).length;
+  return { f, ctx, bid, save, fields, times, receiptCount, get lastInput() { return lastInput; }, get revisionId() { return revisionId; }, get version() { return version; } };
+}
+
+test('建立时间固定：改一处不刷新其他栏，无变化保存和重试都不重复记账', async () => {
+  const s = await articleSession();
+  const { bid, save, fields, times, receiptCount } = s;
+  const { saveArticle } = require('../cloudfunctions/storyBooks/article');
+  const a = bid('a'), b = bid('b'), c = bid('c');
+  await save([{ blockId: a, text: '原文' }, { blockId: b, parentBlockId: a, text: '甲' }]);
+  await save([{ blockId: a, text: '原文' }, { blockId: b, text: '甲' }, { blockId: c, parentBlockId: b, text: '乙' }]);
+  const before = await fields(), beforeCount = receiptCount();
+  assert.equal(before.find(field => field.key === b).establishedAt, times[0]);
+  assert.equal(before.find(field => field.key === c).establishedAt, times[1]);
+  // 无变化保存：内容与排版完全一样，不产生任何逐栏改动。
+  await save([{ blockId: a, text: '原文' }, { blockId: b, text: '甲' }, { blockId: c, text: '乙' }]);
+  assert.equal(receiptCount(), beforeCount + 1, '无变化保存仍记一次保存，但不含逐栏改动');
+  assert.equal((await fields()).find(field => field.key === c).changes.length, 1);
+  // 只改第三栏，第二栏的时间与改动条数必须不动。
+  await save([{ blockId: a, text: '原文' }, { blockId: b, text: '甲' }, { blockId: c, text: '乙改成丙' }]);
+  // 原样重试同一次请求：不产生第二条回执、也不重复逐栏记账。
+  const beforeReplay = receiptCount();
+  const replay = await saveArticle(s.f.repo, s.ctx, s.lastInput, { approveImage: async () => true, now: () => times[5] });
+  assert.equal(receiptCount(), beforeReplay, '重试不重复记账');
+  assert.equal(replay.revisionId, s.revisionId, '重试返回原来的确认结果');
+  const after = await fields(), fieldB = after.find(field => field.key === b), fieldC = after.find(field => field.key === c);
+  assert.equal(fieldB.establishedAt, times[0], '别栏的修改不刷新这一栏的建立时间');
+  assert.equal(fieldB.changes.length, 1);
+  assert.deepEqual(fieldB.changes.map(change => change.at), [times[0]]);
+  assert.equal(fieldC.establishedAt, times[1]);
+  assert.deepEqual(fieldC.changes.map(change => change.action), ['added', 'changed']);
+  assert.deepEqual(fieldC.changes.map(change => change.at), [times[1], times[3]]);
+});
+
+test('移动、拆分、合并、删除后仍按同一 blockId 追溯，新栏有真实建立记录', async () => {
+  const { bid, save, fields, times } = await articleSession();
+  const a = bid('a'), b = bid('b'), c = bid('c'), d = bid('d');
+  await save([{ blockId: a, text: '原文' }, { blockId: b, parentBlockId: a, text: '甲乙丙丁' }]);
+  // 移动：只换顺序与排版，blockId 不变，不产生新的逐栏改动。
+  await save([{ blockId: b, text: '甲乙丙丁' }, { blockId: a, text: '原文' }]);
+  let result = await fields();
+  assert.equal(result.find(field => field.key === b).changes.length, 1, '移动不改归属，也不刷新时间');
+  assert.equal(result.find(field => field.key === b).establishedAt, times[0]);
+  // 拆分：原栏改短，新栏带 parentBlockId 被记为新增。
+  await save([{ blockId: b, text: '甲乙' }, { blockId: c, parentBlockId: b, text: '丙丁' }, { blockId: a, text: '原文' }]);
+  result = await fields();
+  assert.deepEqual(result.find(field => field.key === b).changes.map(change => change.action), ['added', 'changed']);
+  assert.equal(result.find(field => field.key === c).established, true);
+  assert.equal(result.find(field => field.key === c).establishedAt, times[2]);
+  assert.equal(result.find(field => field.key === c).establishedBy, '妈妈');
+  // 合并：两个来源栏被删除，合并出的新栏是新增，来源栏的来历不丢。
+  await save([{ blockId: d, mergeSourceBlockIds: [b, c], text: '甲乙丙丁' }, { blockId: a, text: '原文' }]);
+  result = await fields();
+  for (const key of [b, c]) assert.equal(result.find(field => field.key === key).changes.at(-1).action, 'removed');
+  const merged = result.find(field => field.key === d);
+  assert.deepEqual(merged.changes.map(change => change.action), ['added']);
+  assert.equal(merged.establishedAt, times[3]);
+  // 删除：保留这一栏的 removed 记录，建立时间不变。
+  await save([{ blockId: a, text: '原文' }]);
+  result = await fields();
+  assert.equal(result.find(field => field.key === d).changes.at(-1).action, 'removed');
+  assert.equal(result.find(field => field.key === d).establishedAt, times[3], '删除不抹掉建立时间');
+});
+
+test('旧稿首条就是修改：如实标注建立时间未记录，并给出最早可查记录', async () => {
+  const { receipt, fields } = await setup();
+  receipt('one', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '更早的内容', after: '搬家那年是 1985 年。' }]);
+  receipt('two', '2026-12-24T10:00:00.000Z', [{ kind: 'text', action: 'changed', blockId: 'block-aaa', before: '搬家那年是 1985 年。', after: '搬家那年是 1986 年。' }]);
+  const [field] = (await fields()).fields;
+  assert.equal(field.established, false);
+  assert.equal(field.establishedAt, '');
+  assert.equal(field.earliestAt, '2026-12-24T09:00:00.000Z');
+  assert.equal(field.earliestBy, '妈妈');
+});
+
+test('恢复内容后继续编辑：历史不丢、新栏建立时间取恢复后的保存时间', async () => {
+  const { bid, save, fields, times } = await articleSession();
+  const a = bid('a'), b = bid('b'), restored = bid('f');
+  await save([{ blockId: a, text: '原文' }, { blockId: b, parentBlockId: a, text: '要留下的一句话' }]);
+  await save([{ blockId: a, text: '原文' }]);
+  // 恢复这段文字后继续保存：旧栏的 added/removed 记录仍在，恢复出的新栏有独立建立时间。
+  await save([{ blockId: a, text: '原文' }, { blockId: restored, parentBlockId: a, text: '要留下的一句话' }]);
+  const result = await fields();
+  assert.deepEqual(result.find(field => field.key === b).changes.map(change => change.action), ['added', 'removed']);
+  assert.equal(result.find(field => field.key === b).establishedAt, times[0], '旧栏的建立时间不被恢复动作改写');
+  assert.equal(result.find(field => field.key === restored).established, true);
+  assert.equal(result.find(field => field.key === restored).establishedAt, times[2]);
+  assert.equal(result.find(field => field.key === restored).changes[0].action, 'added');
 });

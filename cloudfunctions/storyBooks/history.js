@@ -16,9 +16,13 @@ const missingCollection = error => /collection.*(?:not exist|not found)|DATABASE
  * "每个编辑栏都有来历": reuse the immutable story_chapter_edits receipts instead of
  * creating a second history. Owner-only (the caller is inside the service's owner
  * guards), scoped to one story and one chapter, and the blockId is the persistent
- * identity of a text/image block. We only know the EARLIEST VISIBLE RECORD of a
- * field; createdAt of that receipt is not a creation time, so `established` stays
- * false until a real creation record exists. Never fill gaps with migration time.
+ * identity of a text/image block.
+ * A server-written "added" change with no previous value IS the field's creation
+ * record: the receipt supplies the real creation time and creator, so no extra
+ * collection, field or write path is needed. If the earliest visible record is a
+ * "changed" (older draft predates the receipts), the creation time is unknown and
+ * stays explicitly unrecorded; show the earliest visible record instead. Never
+ * fill the gap with migration time or the first open time.
  */
 async function readFieldHistory(repo,ctx,story,chapterId,optionalRows){
   if(!/^chapter-[a-z0-9-]{1,60}$/.test(chapterId))throw identityError();
@@ -37,7 +41,11 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows){
       let field=fields.get(key);
       if(!field){
         const label=change.kind==='title'?'章节标题':change.kind==='image'?'图片 '+(++imageIndex):'第 '+(++textIndex)+' 段';
-        field={key,kind:change.kind,label,earliestAt:event.createdAt,earliestBy:by,established:false,changes:[]};
+        // Only the FIRST visible record can prove a creation, and only when it is
+        // an "added" with no previous value. Established time/creator never move.
+        const established=change.action==='added'&&!change.before&&change.kind!=='title';
+        field={key,kind:change.kind,label,earliestAt:event.createdAt,earliestBy:by,established,
+          establishedAt:established?event.createdAt:'',establishedBy:established?by:'',changes:[]};
         fields.set(key,field);
       }
       field.changes.push({at:event.createdAt,by,action:change.action,before:clipField(change.before),after:clipField(change.after),revisionId:event.revisionId||''});
