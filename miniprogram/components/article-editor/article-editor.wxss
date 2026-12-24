@@ -34,9 +34,7 @@
 
 .article-module.merge-picked { border-color:#527c6c;z-index:2; }
 /* 选中块边框下方靠右的一行浅色小字：绝对定位，不占正文排版、不推文字、不动光标。 */
-.block-version { position:absolute;top:100%;right:0;z-index:5;margin-top:6rpx;text-align:right; }
-.block-version-line,.block-version-label { font-size:22rpx;line-height:1.5;color:#9aa79c; }
-.block-version-label { margin-top:2rpx;color:#aab3a8; }
+.block-version { position:absolute;top:100%;right:0;z-index:5;margin-top:6rpx;text-align:right;white-space:nowrap;font-size:22rpx;line-height:1.5;color:#9aa79c; }
 .merge-select-layer { position:absolute;inset:0;z-index:4; }
 .merge-check { position:absolute;top:4rpx;right:4rpx;width:40rpx;height:40rpx;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-size:24rpx;line-height:1;color:#527c6c;background:#fffefa;border:2rpx solid #a6b8a8;border-radius:50%; }
 .merge-check-on { color:#fff;background:#416757;border-color:#416757; }

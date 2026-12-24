@@ -49,18 +49,22 @@ export async function loadStoryRevision(storyId:string,revisionId:string): Promi
   });
 }
 export interface StoryFieldChange { at:string; by:string; bySelf?:boolean; principalId?:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string;
-  version?:number; offset?:number; atText?:string; briefText?:string; byText?:string; versionText?:string; headText?:string }
-export interface StoryFieldContribution { at:string; by:string; version:number }
+  version?:number; offset?:number; offsets?:number[]; offsetText?:string; atText?:string; briefText?:string; byText?:string; versionText?:string; headText?:string }
 export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; earliestBySelf?:boolean; established:boolean;
   establishedAt?:string; establishedBy?:string; establishedBySelf?:boolean; version?:number; versionKnown?:boolean;
-  contribution?:StoryFieldContribution|null; latest:StoryFieldChange; changes:StoryFieldChange[];
-  establishedText?:string; latestText?:string; selfLine?:string; contributionLine?:string }
+  latest:StoryFieldChange; changes:StoryFieldChange[];
+  establishedText?:string; latestText?:string; selfLine?:string }
 export interface StoryFieldHistoryPage { fields:StoryFieldHistory[]; hasMore:boolean; nextBefore:string }
 const actionText = (change:StoryFieldChange) => change.action==='added'?'新增':change.action==='removed'?'删除':'修改';
 const joinText = (...parts:(string|false|undefined)[]) => parts.filter(Boolean).join(' · ');
 /** 自己不署名，只展示他人的贡献；底层 by/principalId 不动。 */
 const byText = (by:string,self?:boolean) => self?'':by;
 const versionText = (version?:number) => version&&version>0?'第 '+version+' 版':'';
+/** 同一段多处改动都标出位置，详情里不用整段删除线或重复文字。 */
+const offsetText = (change:StoryFieldChange) => {
+  const offsets=change.offsets?.length?change.offsets:(change.offset?[change.offset]:[]);
+  return offsets.length?'第 '+offsets.join('、')+' 字附近':'';
+};
 /** 栏头已写建立时间，最早记录合进第一条，完整历史里不重复摊开这些信息。 */
 function decorateField(field:StoryFieldHistory): StoryFieldHistory {
   // 展示从近到远：最近一次修改在最上面，最早记录仍在最后一条合进栏头。
@@ -72,29 +76,29 @@ function decorateField(field:StoryFieldHistory): StoryFieldHistory {
     briefText:formatStoryBriefTime(change.at),
     byText:byText(change.by,change.bySelf),
     versionText:versionText(change.version),
+    offsetText:offsetText(change),
     headText:index===earliest&&field.established&&change.action==='added' ? '最初写下'
       : joinText(index===earliest&&!field.established?'最早可查记录':'',formatStoryLocalTime(change.at),
           byText(change.by,change.bySelf),actionText(change),versionText(change.version)),
   }));
   const brief=field.latest?formatStoryBriefTime(field.latest.at):'';
-  // 主行是最近一次修改：自己省略姓名，家人改动保留称呼；若最近一次已是家人改动，
-  // 下方「其他家人修改过的内容」就不再重复同一次修改。
-  const contribution=field.contribution&&field.latest&&
-    (field.contribution.at!==field.latest.at||field.contribution.by!==field.latest.by)?field.contribution:null;
+  // 一行小字：自己最新不署名、家人最新带称呼；其他历史贡献进版本详情看。
   return {...field,changes,latest:field.latest?{...field.latest,atText:formatStoryLocalTime(field.latest.at),
-    briefText:brief,byText:byText(field.latest.by,field.latest.bySelf),versionText:versionText(field.latest.version)}:field.latest,
+    briefText:brief,byText:byText(field.latest.by,field.latest.bySelf),versionText:versionText(field.latest.version),
+    offsetText:offsetText(field.latest)}:field.latest,
     establishedText:field.established?joinText('建立于 '+formatStoryLocalTime(field.establishedAt||''),byText(field.establishedBy||'',field.establishedBySelf)):'建立时间未记录',
     latestText:field.latest?joinText(brief,byText(field.latest.by,field.latest.bySelf),actionText(field.latest)):'',
     selfLine:joinText(byText(field.latest?.by||'',field.latest?.bySelf),brief,versionText(field.latest?.version))+
-      (brief||field.latest?.version?' ›':''),
-    contributionLine:contribution?joinText(byText(contribution.by,false),formatStoryBriefTime(contribution.at),versionText(contribution.version))+' ›':''};
+      (brief||field.latest?.version?' ›':'')};
 }
 /** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts.
  *  `before` walks one more 40-receipt window further back, never an unbounded read. */
-export async function loadStoryFieldHistory(storyId:string,chapterId:string,before=''): Promise<StoryFieldHistoryPage> {
+export async function loadStoryFieldHistory(storyId:string,chapterId:string,before='',
+  options:{blockId?:string;blocksOnly?:boolean}={}): Promise<StoryFieldHistoryPage> {
   return measurePerformance('book.field-history',async()=>{
     if(!usesCloudStorage())return {fields:[],hasMore:false,nextBefore:''};
-    const result=await readStoryState(data=>call('history',{...data,storyId,chapterId,...(before?{before}:{})})) as
+    const result=await readStoryState(data=>call('history',{...data,storyId,chapterId,...(before?{before}:{}),
+      ...(options.blockId?{blockId:options.blockId}:{}),...(options.blocksOnly?{blocksOnly:1}:{})})) as
       {fields?:StoryFieldHistory[];hasMore?:boolean;nextBefore?:string};
     if(!Array.isArray(result.fields))throw new Error('修改记录暂时加载失败，请重试');
     return {fields:result.fields.map(decorateField),hasMore:result.hasMore===true,nextBefore:result.nextBefore||''};

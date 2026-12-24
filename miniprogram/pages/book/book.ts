@@ -140,7 +140,7 @@ Page({
     history: [] as Array<StoryHistoryEntry | ManuscriptRevision>, historyLoading: false, revisionLoading: false, showHistory: false,
     fieldHistory: [] as StoryFieldHistory[], fieldHistoryLoading: false, fieldsOpen: false,
     fieldOpenKey: "", fieldHasMore: false, fieldCursor: "", fieldLoadingMore: false,
-    blockInfo: {} as Record<string, { selfLine: string; contributionLine: string }>,
+    blockInfo: {} as Record<string, string>,
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
@@ -224,7 +224,9 @@ Page({
   refreshId: 0,
   historyRequestId: 0,
   fieldRequestId: 0,
+  blockInfoRequestId: 0,
   blockInfoChapter: "",
+  fieldBlockFilter: "",
   revisionRequestId: 0,
   loadingId: 0,
   keyboardListener: undefined as ((event: { height: number }) => void) | undefined,
@@ -428,6 +430,7 @@ Page({
         this.articleBase = { revisionId: result.revisionId, version: result.version };
         this.chapters = this.chapters.map(c => c.id === attempt.chapter.id ? attempt.chapter : c);
         this.articleAttempt = null;
+        this.refreshBlockInfo();
         if (this.articlePending === attempt.chapter) {
           this.articlePending = null;
           const stored=wx.getStorageSync(this.articleKey());
@@ -1917,28 +1920,42 @@ Page({
   },
   /** 目录页还没进某一章时，默认看第一章；进了某章就看当前这章。 */
   fieldChapterId() { return this.activeChapterId || this.chapters[0]?.id || ""; },
-  /** 同一章每个编辑栏的来历，复用已有的历史版本入口；选中块与打开面板共用这一份读取。 */
-  async loadFieldHistory(focusKey = "") {
+  /** 面板里的「修改记录」：按入口过滤内容，blockId 有值时只读这一块的历史。 */
+  async loadFieldHistory(focusKey = "", blockId = "") {
     const requestId = ++this.fieldRequestId;
     const storyId = this.data.storyId, chapterId = this.fieldChapterId(), startedInPanel = this.data.panel === "history";
-    if (!storyId || !chapterId) { this.setData({ fieldHistory: [], blockInfo: {}, fieldsOpen: false }); return; }
-    this.blockInfoChapter = chapterId;
+    this.fieldBlockFilter = blockId;
+    if (!storyId || !chapterId) { this.setData({ fieldHistory: [], fieldsOpen: false }); return; }
     this.setData({ fieldHistoryLoading: true });
     try {
-      const page = await loadStoryFieldHistory(storyId, chapterId);
-      // 面板打开期间发起的读取，若面板已被关掉就丢弃；选中块时发起的读取仍要更新块信息。
+      const page = await loadStoryFieldHistory(storyId, chapterId, "", blockId ? { blockId } : {});
+      // 面板打开期间发起的读取，若面板已被关掉就丢弃；块信息由另一路读取，互不覆盖。
       if (this.unloaded || requestId !== this.fieldRequestId || (startedInPanel && this.data.panel !== "history") ||
           this.data.storyId !== storyId || this.fieldChapterId() !== chapterId) return;
       const target = focusKey && page.fields.some(field => field.key === focusKey) ? focusKey : "";
       this.setData({ fieldHistory: page.fields, fieldHasMore: page.hasMore, fieldCursor: page.nextBefore,
-        blockInfo: Object.fromEntries(page.fields.map(field => [field.key,
-          { selfLine: field.selfLine || "", contributionLine: field.contributionLine || "" }])),
         fieldOpenKey: target, fieldHistoryLoading: false, fieldsOpen: !!target });
     } catch {
       // 旧云端没有逐栏记录时，历史版本面板照常可用，不额外打扰；不反复重试同一章。
       if (this.unloaded || requestId !== this.fieldRequestId || (startedInPanel && this.data.panel !== "history")) return;
-      this.setData({ fieldHistory: [], blockInfo: {}, fieldHasMore: false, fieldCursor: "", fieldOpenKey: "",
+      this.setData({ fieldHistory: [], fieldHasMore: false, fieldCursor: "", fieldOpenKey: "",
         fieldHistoryLoading: false, fieldsOpen: false });
+    }
+  },
+  /** 块信息只读回执元数据：整章各块（含 40 条窗口之外）都有准确的一行版本小字。 */
+  async loadBlockInfo() {
+    const requestId = ++this.blockInfoRequestId;
+    const storyId = this.data.storyId, chapterId = this.fieldChapterId();
+    if (!storyId || !chapterId) { this.setData({ blockInfo: {} }); return; }
+    this.blockInfoChapter = chapterId;
+    try {
+      const page = await loadStoryFieldHistory(storyId, chapterId, "", { blocksOnly: true });
+      if (this.unloaded || requestId !== this.blockInfoRequestId || this.data.storyId !== storyId ||
+          this.fieldChapterId() !== chapterId) return;
+      this.setData({ blockInfo: Object.fromEntries(page.fields.map(field => [field.key, field.selfLine || ""])) });
+    } catch {
+      if (this.unloaded || requestId !== this.blockInfoRequestId) return;
+      this.setData({ blockInfo: {} });
     }
   },
   /** 首次选中这一章的编辑块时才读一次，整章各块共用，连续点选不再发请求。 */
@@ -1946,21 +1963,22 @@ Page({
     const chapterId = this.fieldChapterId();
     if (!this.data.storyId || !chapterId || this.blockInfoChapter === chapterId) return;
     if (Object.keys(this.data.blockInfo).length) this.setData({ blockInfo: {} });
-    void this.loadFieldHistory();
+    void this.loadBlockInfo();
   },
-  /** 点版本号直接展开这一块的完整修改记录，不用先走整本书的历史版本面板。 */
+  /** 保存成功后刷新当前章的一行小字，不用等下次重新选块。 */
+  refreshBlockInfo() {
+    if (this.blockInfoChapter === this.fieldChapterId()) void this.loadBlockInfo();
+  },
+  /** 点版本号直接展开这一块的完整修改记录，面板里只显示这一块。 */
   async openBlockHistory(event: { detail?: { blockId?: string } }) {
     const blockId = event.detail?.blockId || "";
     if (!blockId) return;
     if (this.data.editing && !await this.finishEditing()) return;
     if (!this.canLeaveEditor()) return;
-    const field = this.data.fieldHistory.find(item => item.key === blockId);
-    // 目标栏排到第一屏，不用在整章的栏位里找；不改入口、权限与数据结构。
-    const ordered = field ? [field, ...this.data.fieldHistory.filter(item => item.key !== blockId)] : this.data.fieldHistory;
     this.setData({ panel: "history", showHistory: true, previewVersion: null, revisionLoading: false,
-      fieldHistory: ordered, fieldsOpen: !!field, fieldOpenKey: field ? blockId : "" });
+      fieldHistory: [], fieldsOpen: false, fieldOpenKey: "" });
     void this.loadHistory();
-    if (!field) void this.loadFieldHistory(blockId);
+    void this.loadFieldHistory(blockId, blockId);
   },
   /** 按游标再看一窗更早的回执，不一次把整章历史都拉回来。 */
   async loadMoreFieldHistory() {
@@ -1969,7 +1987,8 @@ Page({
     const storyId = this.data.storyId, chapterId = this.fieldChapterId(), cursor = this.data.fieldCursor;
     this.setData({ fieldLoadingMore: true });
     try {
-      const page = await loadStoryFieldHistory(storyId, chapterId, cursor);
+      const page = await loadStoryFieldHistory(storyId, chapterId, cursor,
+        this.fieldBlockFilter ? { blockId: this.fieldBlockFilter } : {});
       if (this.unloaded || requestId !== this.fieldRequestId || this.data.panel !== "history" ||
           this.data.storyId !== storyId || this.fieldChapterId() !== chapterId || this.data.fieldCursor !== cursor) return;
       this.setData({ fieldHistory: mergeFieldHistory(this.data.fieldHistory, page.fields),

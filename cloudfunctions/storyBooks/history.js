@@ -5,50 +5,68 @@ const SUMMARY_FIELDS = { familyId:true, storyId:true, 'revision.id':true, 'revis
   'revision.kind':true, 'revision.label':true, 'revision.savedAt':true, 'revision.editedByPrincipalId':true, 'revision.editorName':true, 'revision.changeSummary':true, 'revision.receivedFromName':true };
 const COPY_FIELDS = {familyId:true,storyId:true,revisionId:true,senderName:true};
 const EDIT_FIELDS = {familyId:true,storyId:true,revisionId:true,'changes.kind':true,'changes.action':true};
-// The article save receipt already stores one entry per block: time, editor, action and before/after text.
-const FIELD_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,sourceRevisionId:true,createdAt:true,principalId:true,
-  'changes.kind':true,'changes.action':true,'changes.blockId':true,'changes.before':true,'changes.after':true};
-const FIELD_EVENTS = 40, FIELD_TEXT = 240, FIELD_CONTEXT = 60;
+// Version lines need the whole receipt history but only its metadata: never pull
+// every before/after body out of the database just to show 「今天 · 第 5 版」.
+const FIELD_META_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,createdAt:true,principalId:true,
+  'changes.kind':true,'changes.action':true,'changes.blockId':true};
+const FIELD_FIELDS = {...FIELD_META_FIELDS,sourceRevisionId:true,'changes.before':true,'changes.after':true};
+const FIELD_EVENTS = 40, FIELD_TEXT = 240, TYPING_GAP = 30*1000;
+const ANCHOR = 16, MAX_PARTS = 4, PART_CONTEXT = 12;
 const chars = value => Array.from(String(value ?? ''));
 const missingCollection = error => /collection.*(?:not exist|not found)|DATABASE_COLLECTION_NOT_EXIST/i.test(String(error?.message||error?.errMsg||error));
 
 /*
- * Show the words around the first difference instead of a fixed head cut: a
- * change in the second half of a long paragraph stays visible. `offset` tells
- * the reader how far into the paragraph the change happened. The receipt keeps
- * the full text untouched; only this read view is a short window.
+ * Show only the words around real differences. Equal 16-char windows are
+ * anchors; the stretches between them are additions/removals, so shared prose
+ * appears once and several distant edits in one paragraph each get a window.
+ * `offsets` says where they happened; the receipt keeps the full text untouched.
  */
 function focusText(before,after){
   const b=chars(before),a=chars(after);
-  if(b.length<=FIELD_TEXT&&a.length<=FIELD_TEXT)return {before:String(before??''),after:String(after??''),offset:0};
-  let i=0;while(i<Math.min(b.length,a.length)&&b[i]===a[i])i+=1;
-  const start=Math.max(0,i-FIELD_CONTEXT),end=start+FIELD_TEXT;
-  const clip=arr=>(start>0?'…':'')+arr.slice(start,Math.min(arr.length,end)).join('')+(arr.length>end?'…':'');
-  return {before:clip(b),after:clip(a),offset:i};
+  if(b.length<=FIELD_TEXT&&a.length<=FIELD_TEXT)return {before:String(before??''),after:String(after??''),offset:0,offsets:[]};
+  const B=b.join(''),A=a.join(''),anchors=[];
+  let ai=0;
+  for(let bi=0;bi+ANCHOR<=b.length;bi+=ANCHOR){
+    const piece=B.slice(bi,bi+ANCHOR),found=A.indexOf(piece,ai);
+    if(found>=0){anchors.push({bi,ai:found});ai=found+ANCHOR;}
+  }
+  const slices=[];let pb=0,pa=0;
+  for(const anchor of anchors){
+    if(anchor.bi>pb||anchor.ai>pa)slices.push({bs:pb,be:anchor.bi,as:pa,ae:anchor.ai});
+    pb=anchor.bi+ANCHOR;pa=anchor.ai+ANCHOR;
+  }
+  if(pb<b.length||pa<a.length)slices.push({bs:pb,be:b.length,as:pa,ae:a.length});
+  const parts=slices.slice(0,MAX_PARTS).map(({bs,be,as,ae})=>{
+    const bStart=Math.max(0,bs-PART_CONTEXT),bEnd=Math.min(b.length,be+PART_CONTEXT);
+    const aStart=Math.max(0,as-PART_CONTEXT),aEnd=Math.min(a.length,ae+PART_CONTEXT);
+    return {before:(bStart>0?'…':'')+b.slice(bStart,bEnd).join('')+(bEnd<b.length?'…':''),
+      after:(aStart>0?'…':'')+a.slice(aStart,aEnd).join('')+(aEnd<a.length?'…':''),offset:bs};
+  });
+  const size=()=>parts.reduce((n,p)=>n+chars(p.before).length+chars(p.after).length,0);
+  while(parts.length>1&&size()>FIELD_TEXT*2)parts.pop();
+  return {before:parts.map(p=>p.before).join(' … '),after:parts.map(p=>p.after).join(' … '),
+    offset:parts[0]?.offset||0,offsets:parts.map(p=>p.offset)};
 }
 
 /*
  * "每个编辑栏都有来历": reuse the immutable story_chapter_edits receipts instead of
- * creating a second history. Owner-only (the caller is inside the service's owner
- * guards), scoped to one story and one chapter, and the blockId is the persistent
- * identity of a text/image block.
- * A server-written "added" change with no previous value IS the field's creation
- * record: the receipt supplies the real creation time and creator, so no extra
- * collection, field or write path is needed. Creation is decided over ALL receipts
- * so a 40-receipt display window can never make an old field look new; a restore
- * (added -> removed -> added) keeps its original creation time. If the earliest
- * visible record is a "changed" (older draft predates the receipts), the creation
- * time is unknown and stays explicitly unrecorded. Never fill the gap with
- * migration time or the first open time.
- * Only the newest FIELD_EVENTS receipts are returned; `before` walks further back
- * one window at a time, so frequent edits never hide the newest changes and the
- * whole history stays reachable without an unbounded read.
+ * creating a second history. Owner-only, scoped to one story and one chapter, with
+ * blockId as the persistent identity of a text/image block.
+ * A server-written "added" change IS the creation record, so no extra collection,
+ * field or write path is needed. Creation and version numbers are decided over
+ * ALL receipts (metadata only), so a 40-entry display window can never make an
+ * old block look new or hide its version line. Body text is read only for the
+ * requested window and only when history details are actually being shown.
+ * Consecutive autosaves of one person's continuous typing count as one version.
  */
 async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   if(!/^chapter-[a-z0-9-]{1,60}$/.test(chapterId))throw identityError();
   const before=typeof input.before==='string'?input.before:'';
   if(before&&!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(before))throw identityError();
-  const rows=await optionalRows('story_chapter_edits',FIELD_FIELDS,{storyId:story.id,chapterId});
+  const blockId=typeof input.blockId==='string'?input.blockId:'';
+  if(blockId&&!/^(?:title|block-[a-z0-9-]{1,80})$/.test(blockId))throw identityError();
+  const blocksOnly=input.blocksOnly===1;
+  const rows=await optionalRows('story_chapter_edits',FIELD_META_FIELDS,{storyId:story.id,chapterId});
   const events=rows.filter(row=>row?.familyId===ctx.familyId&&row.storyId===story.id&&row.chapterId===chapterId&&typeof row.createdAt==='string')
     .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.revisionId||'').localeCompare(String(b.revisionId||'')));
   const names=await ownNamesByPrincipal(repo,events.map(event=>event.principalId));
@@ -58,9 +76,7 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   const usable=event=>(Array.isArray(event.changes)?event.changes:[]).filter(change=>
     ['text','image','title'].includes(change.kind)&&['added','changed','removed'].includes(change.action)&&
     (change.kind==='title'||String(change.blockId||'')));
-  const display=(event,change,version)=>({at:event.createdAt,by:byOf(event),bySelf:selfOf(event),
-    principalId:event.principalId||'',action:change.action,version,
-    ...focusText(change.before,change.after),revisionId:event.revisionId||''});
+  const keyOf=change=>change.kind==='title'?'title':String(change.blockId||'');
   // Current body order keeps 「第 N 段」 aligned with the chapter the reader sees.
   const current=story.currentRevisionId?await repo.get('biography_drafts',ctx.familyId+'_'+story.currentRevisionId):undefined;
   const chapter=current?.revision?.draft?.chapters?.find(item=>item.id===chapterId);
@@ -71,43 +87,69 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     if(kind==='image')return '图片 '+(++imageIndex);
     return order ? (order.get(key)?'第 '+order.get(key)+' 段':'已移出的段落') : '第 '+(++textIndex)+' 段';
   };
-  // Pass 1 over ALL receipts: creation, earliest visible record, newest change,
-  // and each block's own version count. The receipt is per save, not per block:
-  // added starts 第 1 版, every later changed/added bumps only that block. Empty
-  // saves, retries, layout/pagination changes and other blocks never bump it.
-  // Old drafts whose first record is a changed have no reliable 第 1 版, so
-  // versionKnown stays false instead of inventing one.
-  const meta=new Map(),shown=new Map();
+  // Group by block. `blockId` is the entry point filter: the version-line tap
+  // only asks for one block, so the panel shows that block's history alone.
+  const grouped=new Map();
   for(const event of events)for(const change of usable(event)){
-    const key=change.kind==='title'?'title':String(change.blockId||'');
-    let field=meta.get(key);
-    if(!field){
-      field={key,kind:change.kind,label:labelFor(key,change.kind),earliestAt:event.createdAt,earliestBy:byOf(event),earliestBySelf:selfOf(event),
-        established:change.action==='added'&&!change.before&&change.kind!=='title',establishedAt:'',establishedBy:'',establishedBySelf:false,
-        version:0,versionKnown:true,contribution:null,latest:null,changes:[]};
-      meta.set(key,field);
-    }
-    if(change.action!=='removed'){
-      if(!field.version){field.version=1;if(change.action!=='added'||change.before)field.versionKnown=false;}
-      else field.version+=1;
-    }
-    const entry=display(event,change,field.versionKnown?field.version:0);
-    let byKey=shown.get(event);if(!byKey){byKey=new Map();shown.set(event,byKey);}byKey.set(key,entry);
-    if(field.established&&!field.establishedAt){field.establishedAt=event.createdAt;field.establishedBy=byOf(event);field.establishedBySelf=selfOf(event);}
-    if(!selfOf(event))field.contribution={at:event.createdAt,by:byOf(event),version:field.versionKnown?field.version:0};
-    field.latest=entry;
+    const key=keyOf(change);
+    if(blockId&&key!==blockId)continue;
+    if(!grouped.has(key))grouped.set(key,{kind:change.kind,rows:[]});
+    grouped.get(key).rows.push({event,change});
   }
-  // Pass 2: only the newest window (or the window before the cursor) is sent.
-  const earlier=before?events.filter(event=>String(event.createdAt)<before):events;
+  const fields=new Map();
+  for(const [key,group] of grouped){
+    // Merge continuous typing/autosaves into one logical change before counting.
+    const logical=[];
+    for(const row of group.rows){
+      const last=logical[logical.length-1];
+      if(last&&last.action==='changed'&&row.change.action==='changed'&&
+         row.event.principalId===last.event.principalId&&
+         Date.parse(row.event.createdAt)-Date.parse(last.event.createdAt)<=TYPING_GAP){
+        last.rows.push(row);last.at=row.event.createdAt;continue;
+      }
+      logical.push({event:row.event,action:row.change.action,at:row.event.createdAt,rows:[row]});
+    }
+    const first=logical[0];
+    const field={key,kind:group.kind,label:labelFor(key,group.kind),earliestAt:first.at,earliestBy:byOf(first.event),earliestBySelf:selfOf(first.event),
+      established:first.action==='added'&&group.kind!=='title',establishedAt:'',establishedBy:'',establishedBySelf:false,
+      version:0,versionKnown:true,latest:null,changes:[],logical};
+    fields.set(key,field);
+    if(field.established){field.establishedAt=first.at;field.establishedBy=field.earliestBy;field.establishedBySelf=field.earliestBySelf;}
+    for(const item of logical){
+      if(item.action!=='removed'){
+        if(!field.version){field.version=1;if(item.action!=='added')field.versionKnown=false;}
+        else field.version+=1;
+      }
+      const entry={at:item.at,by:byOf(item.event),bySelf:selfOf(item.event),principalId:item.event.principalId||'',
+        action:item.action,version:field.versionKnown?field.version:0,
+        revisionId:item.rows[item.rows.length-1].event.revisionId||''};
+      item.entry=entry;item.key=key;field.latest=entry;
+    }
+  }
+  // Window over logical changes (not raw saves); cursor walks one window back.
+  const entries=[...fields.values()].flatMap(field=>field.logical.map(item=>({field,item})));
+  entries.sort((x,y)=>x.item.at.localeCompare(y.item.at)||x.item.entry.revisionId.localeCompare(y.item.entry.revisionId));
+  const earlier=before?entries.filter(entry=>entry.item.at<before):entries;
   const window=earlier.slice(-FIELD_EVENTS);
   const hasMore=earlier.length>window.length;
-  const nextBefore=window.length?window[0].createdAt:'';
-  for(const event of window)for(const change of usable(event)){
-    const key=change.kind==='title'?'title':String(change.blockId||'');
-    const entry=shown.get(event)?.get(key);
-    if(entry)meta.get(key).changes.push(entry);
+  const nextBefore=window.length?window[0].item.at:'';
+  if(!blocksOnly&&window.length){
+    // Only this window's receipts carry body text; cmd limits the database read.
+    const cmd=repo.command,filter={storyId:story.id,chapterId};
+    if(cmd)filter.createdAt=cmd.gte(nextBefore);
+    const full=await optionalRows('story_chapter_edits',FIELD_FIELDS,filter);
+    const texts=new Map();
+    for(const row of full)for(const change of usable(row))texts.set((row.revisionId||'')+'|'+keyOf(change),change);
+    for(const {field,item} of window){
+      const firstRow=item.rows[0],lastRow=item.rows[item.rows.length-1];
+      const beforeText=texts.get((firstRow.event.revisionId||'')+'|'+item.key)?.before||'';
+      const afterText=texts.get((lastRow.event.revisionId||'')+'|'+item.key)?.after||'';
+      Object.assign(item.entry,focusText(beforeText,afterText));
+      field.changes.push(item.entry);
+    }
   }
-  return {fields:[...meta.values()].filter(field=>field.changes.length),hasMore,nextBefore};
+  const out=[...fields.values()].map(({logical,...field})=>field);
+  return {fields:blocksOnly?out:out.filter(field=>field.changes.length),hasMore,nextBefore};
 }
 
 // Called inside the service's existing before/after owner guards. Every detail

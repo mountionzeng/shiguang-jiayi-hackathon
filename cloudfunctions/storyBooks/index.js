@@ -9,6 +9,7 @@ const ensuredCollections=new Set();
 const moderate=createTextModerator(cloud.openapi.security,cloud.callFunction.bind(cloud));
 const repo={...createDocumentAdapter(db),
   all:(table,familyId,fields,filter)=>readFamilyDocuments(db,table,familyId,fields,filter),
+  command:db.command,
   async transaction(fn){return db.runTransaction(async transaction=>fn(createDocumentAdapter(transaction)));},
   // 惰性建集合：快照集合不该依赖 bootstrap token 才能存在，否则第一次写快照就会失败。
   // createCollection 已存在时会报错，忽略即可；每个冷启动最多尝试一次。

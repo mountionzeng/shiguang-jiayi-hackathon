@@ -369,10 +369,8 @@ test('署名：自己不占显示位、他人保留称呼；采纳式保存仍�
   assert.deepEqual(field.changes.map(change => change.bySelf), [true, false, true], '界面据此省略自己的姓名');
   assert.deepEqual(field.changes.map(change => change.by), ['妈妈', '爸爸', '妈妈'], '底层显示称呼不丢');
   assert.ok(field.changes.every(change => change.principalId), '底层完整保留修改人');
-  assert.equal(field.contribution.by, '爸爸');
-  assert.equal(field.contribution.version, 2, '他人的贡献指向当时那一版');
-  assert.equal(field.contribution.at, '2026-12-24T10:00:00.000Z');
   assert.equal(field.latest.bySelf, true, '自己再次修改后最新记录省略姓名，历史仍留爸爸');
+  assert.ok(!('contribution' in field), '展示层不再单列他人贡献，底层回执与修改人仍在');
 });
 
 test('旧稿首条就是修改、恢复与删除：不虚构建立时间和版本号', async () => {
@@ -385,4 +383,77 @@ test('旧稿首条就是修改、恢复与删除：不虚构建立时间和版�
   assert.deepEqual(field.changes.map(change => change.version), [0, 0], '界面据此不显示版号，只如实展示已有记录');
   assert.equal(field.latest.at, '2026-12-24T10:00:00.000Z');
   assert.equal(field.earliestBy, '妈妈');
+});
+
+/*
+ * 第五轮：精简为一行小字后的完善。块信息只读元数据、正文全文按窗口与入口读；
+ * 连续输入/自动保存不涨版；同一段多处差异都看得见。
+ */
+test('块信息只读元数据不拉全文，40 条窗口之外的块也有准确版本号', async () => {
+  const { f, call, receipt } = await setup();
+  const reads = [], all = f.repo.all;
+  f.repo.command = { gte: value => ({ gte: value }) };
+  f.repo.all = async (...args) => { reads.push(args); return all(...args); };
+  const at = i => new Date(Date.UTC(2026, 11, 24, 9, i)).toISOString();
+  // 老块只出现在最早两条回执里，远在最近 40 条窗口之外。
+  receipt('old-a', at(0), [{ kind: 'text', action: 'added', blockId: 'block-old', before: '', after: '老院子' }]);
+  receipt('old-b', at(1), [{ kind: 'text', action: 'changed', blockId: 'block-old', before: '老院子', after: '老院子还在' }]);
+  for (let i = 2; i < 44; i += 1) receipt('bulk-' + i, at(i), [{ kind: 'text', action: 'changed',
+    blockId: 'block-aaa', before: '第 ' + (i - 1) + ' 次', after: '第 ' + i + ' 次' }]);
+  const blocks = await call('history', { storyId: 'story-one', chapterId: 'chapter-one', blocksOnly: 1 });
+  const editReads = reads.filter(args => args[0] === 'story_chapter_edits');
+  assert.equal(editReads.length, 1, '块信息只读一次回执元数据');
+  assert.equal(editReads[0][2]['changes.before'], undefined, '不拉正文全文');
+  assert.equal(editReads[0][2]['changes.blockId'], true, '只投影计版需要的字段');
+  assert.deepEqual(blocks.fields.map(item => item.key), ['block-old', 'block-aaa']);
+  assert.equal(blocks.fields.find(item => item.key === 'block-old').version, 2, '窗口之外的块版本仍准确');
+  assert.equal(blocks.fields.find(item => item.key === 'block-old').latest.version, 2);
+  assert.ok(blocks.fields.every(item => item.changes.length === 0), '摘要不带详情');
+  // 看详情时才读全文，且数据库查询被限制在窗口内。
+  const detail = await call('history', { storyId: 'story-one', chapterId: 'chapter-one' });
+  const detailReads = reads.filter(args => args[0] === 'story_chapter_edits');
+  assert.equal(detailReads.length, 3, '详情另读一次带正文的窗口');
+  assert.equal(detailReads[2][2]['changes.before'], true);
+  assert.equal(detailReads[2][3].createdAt.gte, detail.nextBefore, '按窗口限制数据库读取');
+  assert.deepEqual(detail.fields.map(item => item.key), ['block-aaa'], '面板只显示窗口内有改动的栏');
+});
+
+test('点版本号按入口过滤：面板只回当前编辑块的历史', async () => {
+  const { call, receipt } = await setup();
+  receipt('a', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'added', blockId: 'block-aaa', before: '', after: '甲' }]);
+  receipt('b', '2026-12-24T10:00:00.000Z', [{ kind: 'text', action: 'added', blockId: 'block-bbb', before: '', after: '乙' }]);
+  const one = await call('history', { storyId: 'story-one', chapterId: 'chapter-one', blockId: 'block-aaa' });
+  assert.deepEqual(one.fields.map(item => item.key), ['block-aaa']);
+  assert.equal(one.fields[0].changes.length, 1);
+  const all = await call('history', { storyId: 'story-one', chapterId: 'chapter-one' });
+  assert.equal(all.fields.length, 2, '原有整章入口仍显示全部栏');
+  await assert.rejects(call('history', { storyId: 'story-one', chapterId: 'chapter-one', blockId: '../other' }),
+    error => error.code === 'STORY_FORBIDDEN');
+});
+
+test('连续输入与自动保存合并成一次修改，版本号不无意义增长', async () => {
+  const { receipt, fields } = await setup();
+  const at = s => new Date(Date.UTC(2026, 11, 24, 9, 0, s)).toISOString();
+  receipt('a0', at(0), [{ kind: 'text', action: 'added', blockId: 'block-aaa', before: '', after: '石' }]);
+  for (let i = 1; i <= 5; i += 1) receipt('a' + i, at(5 * i), [{ kind: 'text', action: 'changed',
+    blockId: 'block-aaa', before: '石'.repeat(i), after: '石'.repeat(i + 1) }]);
+  const [field] = (await fields()).fields;
+  assert.equal(field.version, 2, '连续 5 次自动保存只算一次真实修改');
+  assert.deepEqual(field.changes.map(change => change.version), [1, 2]);
+  assert.equal(field.changes.length, 2, '相同文字不重复摊开，历史里只留一条合并后的改动');
+  assert.equal(field.changes[1].after, '石'.repeat(6), '合并后保留最后一次输入结果');
+  assert.equal(field.latest.at, at(25), '最近修改时间取连续输入的最后一次');
+});
+
+test('同一段多处差异都能看到，相同文字只展示一次', async () => {
+  const { receipt, fields } = await setup();
+  const base = '字'.repeat(400), edited = Array.from(base);
+  edited[50] = '桥'; edited[300] = '船';
+  receipt('one', '2026-12-24T09:00:00.000Z', [{ kind: 'text', action: 'changed',
+    blockId: 'block-aaa', before: base, after: edited.join('') }]);
+  const change = (await fields()).fields[0].changes[0];
+  assert.ok(change.offsets.length >= 2, '标出多处差异的位置');
+  assert.ok(change.after.includes('桥') && change.after.includes('船'), '相隔很远的两处改动都看得见');
+  assert.ok(Array.from(change.after).length < 200, '不重复摊开整段相同文字');
+  assert.equal(change.offset, change.offsets[0]);
 });

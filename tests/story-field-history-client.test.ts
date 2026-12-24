@@ -135,7 +135,7 @@ test('简时间越远信息越少：今天/昨天/日/月/去年/年，默认不
     assert.ok(!formatStoryBriefTime(iso).includes(':'), '默认不显示时分秒');
 });
 
-test('版本小字：自己不署名，他人的贡献另起一行，简时间加第 N 版', async t => {
+test('版本小字严格一行：自己不署名，简时间加第 N 版', async t => {
   const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
   t.after(() => Object.assign(globals, previous));
   globals.getApp = () => ({ globalData: { cloudReady: true } });
@@ -145,14 +145,14 @@ test('版本小字：自己不署名，他人的贡献另起一行，简时间�
   globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
     field('block-aaa', { version: 5, versionKnown: true, established: true,
       establishedAt: '2026-12-20T01:00:00.000Z', establishedBy: '妈妈', establishedBySelf: true,
-      contribution: { at: changedByMom.at, by: '妈妈', version: 6 },
       latest: { at: now.toISOString(), by: '妈妈', bySelf: true, action: 'changed', before: '原来', after: '现在', revisionId: 'revision-five', version: 5 },
       changes: [changedByMom, { ...field('block-aaa').latest, bySelf: true, version: 5 }] }),
   ], hasMore: false, nextBefore: '' } }) } };
   const page = await loadStoryFieldHistory('story-one', 'chapter-one');
   const f = page.fields[0];
   assert.equal(f.selfLine, '今天 · 第 5 版 ›');
-  assert.equal(f.contributionLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›');
+  assert.ok(!('contributionLine' in f), '下方严格只有一行小字，不再有额外贡献行');
+  assert.ok(!('contribution' in f), '展示层不再生成额外贡献摘要');
   assert.ok(!f.selfLine!.includes('妈妈'), '自己的内容不署名');
   assert.ok(!f.establishedText!.includes('妈妈'), '栏头也不署自己的名字');
   assert.ok(!f.latestText!.includes('妈妈'));
@@ -163,7 +163,89 @@ test('版本小字：自己不署名，他人的贡献另起一行，简时间�
   assert.equal(f.changes[1].bySelf, false, '底层仍保留修改人是否本人的信息');
 });
 
-test('选中块只发一次读取，点版本号直接展开这一块的完整历史', async t => {
+test('选中块只读一次元数据，点版本号按入口只显示这一块的历史', async t => {
+  const globals = globalThis as any, old = { wx: globals.wx, Page: globals.Page, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, old));
+  let definition: any = bookDefinition;
+  globals.Page = (page: any) => { definition = page; };
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  if (!definition) await import('../miniprogram/pages/book/book');
+  const calls: any[] = [];
+  const own = { at: new Date().toISOString(), by: '妈妈', bySelf: true, action: 'changed' as const,
+    before: '', after: '', revisionId: 'revision-five', version: 5 };
+  globals.wx = { cloud: { callFunction: async ({ data }: any) => {
+    calls.push(data);
+    // 按入口过滤：带 blockId 时服务端只回这一栏；块信息请求给整章摘要（含窗口外的块）。
+    const fields = data.blockId ? [field('block-aaa', { version: 5, versionKnown: true, latest: own, changes: [own] })]
+      : [field('block-aaa', { version: 5, versionKnown: true, latest: own, changes: [own] }),
+         field('block-old', { label: '第 2 段', version: 2, versionKnown: true, latest: { ...own, version: 2 }, changes: [] })];
+    return { result: { fields, hasMore: false, nextBefore: '' } };
+  } } };
+  const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false,
+    data: { ...structuredClone(definition.data), panel: '', view: 'chapter', storyId: 'story-one', editing: false },
+    setData(this: any, patch: any) { Object.assign(this.data, patch); },
+    loadHistory: async () => {}, canLeaveEditor: () => true };
+  page.ensureBlockInfo(); page.ensureBlockInfo();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const historyCalls = () => calls.filter(call => call.action === 'history' && call.chapterId);
+  assert.equal(historyCalls().length, 1, '整章各块共用一次读取');
+  assert.equal(historyCalls()[0].blocksOnly, 1, '块信息只读元数据，不拉正文全文');
+  assert.equal(page.data.blockInfo['block-aaa'], '今天 · 第 5 版 ›');
+  assert.equal(page.data.blockInfo['block-old'], '今天 · 第 2 版 ›', '最近 40 条窗口之外的块也有准确版本小字');
+  await page.openBlockHistory({ detail: { blockId: 'block-aaa' } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(page.data.panel, 'history');
+  assert.equal(page.data.fieldsOpen, true, '不用先展开整本书的历史版本面板');
+  assert.equal(page.data.fieldOpenKey, 'block-aaa', '直接定位到当前编辑块');
+  assert.equal(historyCalls().length, 2, '按入口再读一次这一栏的详情');
+  assert.equal(historyCalls()[1].blockId, 'block-aaa', '入口把内容过滤到这一块');
+  assert.equal(historyCalls()[1].blocksOnly, undefined, '详情读取带正文，不是元数据摘要');
+  assert.equal(page.data.fieldHistory.length, 1, '面板里不夹带其他段落的历史');
+  assert.equal(page.data.fieldHistory[0].key, 'block-aaa');
+  assert.ok('block-old' in page.data.blockInfo, '块信息不被面板过滤冲掉');
+  // 保存成功后刷新当前章的一行小字，不用等下次重新选块。
+  page.refreshBlockInfo();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(historyCalls().length, 3, '保存后补一次轻量元数据读取');
+  assert.equal(historyCalls()[2].blocksOnly, 1);
+});
+
+test('署名两态：自己最新不署名、家人最新带称呼，下方始终只有一行', async t => {
+  const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, previous));
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  const now = new Date(), today = now.toISOString(), otherMonth = now.getMonth() + 1 > 1 ? now.getMonth() : now.getMonth() + 2;
+  const october = new Date(now.getFullYear(), otherMonth - 1, 8, 10).toISOString();
+  const own = { at: today, by: '妈妈', bySelf: true, action: 'changed' as const, before: '', after: '', revisionId: 'r-own', version: 5 };
+  const mom = { at: october, by: '妈妈', bySelf: false, action: 'changed' as const, before: '', after: '', revisionId: 'r-mom', version: 6 };
+  globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
+    field('block-own', { version: 5, latest: own, changes: [mom, own] }),
+    field('block-mom', { version: 6, latest: mom, changes: [own, mom] }),
+    field('block-only', { version: 4, latest: own, changes: [own] }),
+  ], hasMore: false, nextBefore: '' } }) } };
+  const page = await loadStoryFieldHistory('story-one', 'chapter-one');
+  const [withMom, momLatest, only] = page.fields;
+  assert.equal(withMom.selfLine, '今天 · 第 5 版 ›', '自己最新省略姓名');
+  assert.equal(momLatest.selfLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›', '家人最新改动主行带称呼');
+  assert.equal(only.selfLine, '今天 · 第 5 版 ›');
+  assert.ok(page.fields.every(item => !('contributionLine' in item)), '严格只有一行，其他历史贡献进版本详情看');
+  assert.match(withMom.changes[1].headText!, / · 妈妈 · 修改 · 第 6 版$/, '历史贡献仍在详情里按相同规则署名');
+});
+
+test('同一段多处差异在详情里都标出位置，不改成整段删除线', async t => {
+  const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, previous));
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
+    field('block-aaa', { changes: [{ at: '2026-12-24T09:00:00.000Z', by: '妈妈', action: 'changed',
+      before: '…石榴树…', after: '…石榴树，是外公栽的…', revisionId: 'r-one', offset: 12, offsets: [12, 480] }] }),
+  ], hasMore: false, nextBefore: '' } }) } };
+  const page = await loadStoryFieldHistory('story-one', 'chapter-one');
+  assert.equal(page.fields[0].changes[0].offsetText, '第 12、480 字附近');
+  assert.ok(!page.fields[0].changes[0].after.includes('……'), '相同文字不重复摊开');
+});
+
+test('查看更早的修改时仍按当前入口过滤，不把别的段落带进来', async t => {
   const globals = globalThis as any, old = { wx: globals.wx, Page: globals.Page, getApp: globals.getApp };
   t.after(() => Object.assign(globals, old));
   let definition: any = bookDefinition;
@@ -173,44 +255,16 @@ test('选中块只发一次读取，点版本号直接展开这一块的完整�
   const calls: any[] = [];
   globals.wx = { cloud: { callFunction: async ({ data }: any) => {
     calls.push(data);
-    return { result: { fields: [field('block-aaa', { version: 5, versionKnown: true,
-      latest: { at: new Date().toISOString(), by: '妈妈', bySelf: true, action: 'changed', before: '', after: '', revisionId: 'revision-five', version: 5 } })], hasMore: false, nextBefore: '' } };
+    return { result: { fields: [field('block-aaa')], hasMore: false, nextBefore: '' } };
   } } };
-  const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false,
-    data: { ...structuredClone(definition.data), panel: '', view: 'chapter', storyId: 'story-one', editing: false },
-    setData(this: any, patch: any) { Object.assign(this.data, patch); },
-    loadHistory: async () => {}, canLeaveEditor: () => true };
-  page.ensureBlockInfo(); page.ensureBlockInfo();
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(calls.filter(call => call.action === 'history' && call.chapterId).length, 1, '整章各块共用一次读取');
-  assert.equal(page.data.blockInfo['block-aaa'].selfLine, '今天 · 第 5 版 ›');
-  await page.openBlockHistory({ detail: { blockId: 'block-aaa' } });
-  assert.equal(page.data.panel, 'history');
-  assert.equal(page.data.fieldsOpen, true, '不用先展开整本书的历史版本面板');
-  assert.equal(page.data.fieldOpenKey, 'block-aaa', '直接定位到当前编辑块');
-  assert.equal(page.data.fieldHistory[0].key, 'block-aaa', '目标栏排到第一屏，不用在整章栏位里找');
-  assert.equal(calls.filter(call => call.action === 'history' && call.chapterId).length, 1, '已有这一栏数据就不再发请求');
-});
-
-test('署名三态：自己最新不署名、家人最新带称呼、纯自己只有一行', async t => {
-  const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
-  t.after(() => Object.assign(globals, previous));
-  globals.getApp = () => ({ globalData: { cloudReady: true } });
-  const now = new Date(), today = now.toISOString(), otherMonth = now.getMonth() + 1 > 1 ? now.getMonth() : now.getMonth() + 2;
-  const october = new Date(now.getFullYear(), otherMonth - 1, 8, 10).toISOString();
-  const own = { at: today, by: '妈妈', bySelf: true, action: 'changed' as const, before: '', after: '', revisionId: 'r-own', version: 5 };
-  const mom = { at: october, by: '妈妈', bySelf: false, action: 'changed' as const, before: '', after: '', revisionId: 'r-mom', version: 6 };
-  globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
-    field('block-own', { version: 5, latest: own, contribution: { at: october, by: '妈妈', version: 6 }, changes: [mom, own] }),
-    field('block-mom', { version: 6, latest: mom, contribution: { at: october, by: '妈妈', version: 6 }, changes: [own, mom] }),
-    field('block-only', { version: 4, latest: own, contribution: null, changes: [own] }),
-  ], hasMore: false, nextBefore: '' } }) } };
-  const page = await loadStoryFieldHistory('story-one', 'chapter-one');
-  const [withMom, momLatest, only] = page.fields;
-  assert.equal(withMom.selfLine, '今天 · 第 5 版 ›', '自己最新省略姓名');
-  assert.equal(withMom.contributionLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›', '历史里家人的贡献仍单独署名');
-  assert.equal(momLatest.selfLine, '妈妈 · ' + otherMonth + '月 · 第 6 版 ›', '家人最新改动主行带称呼');
-  assert.equal(momLatest.contributionLine, '', '同一次改动不重复出现第二行');
-  assert.equal(only.selfLine, '今天 · 第 5 版 ›');
-  assert.equal(only.contributionLine, '', '个人独立写作没有他人贡献行');
+  const page: any = { ...definition, activeChapterId: 'chapter-one', unloaded: false, fieldBlockFilter: '',
+    data: { ...structuredClone(definition.data), panel: 'history', storyId: 'story-one',
+      fieldHasMore: true, fieldCursor: '2026-12-24T09:00:00.000Z', fieldLoadingMore: false },
+    setData(this: any, patch: any) { Object.assign(this.data, patch); } };
+  await page.loadFieldHistory('', 'block-aaa');
+  page.data.fieldHasMore = true;
+  page.data.fieldCursor = '2026-12-24T08:00:00.000Z';
+  await page.loadMoreFieldHistory();
+  assert.equal(calls[1].blockId, 'block-aaa', '追溯更早一窗仍只读这一块');
+  assert.equal(calls[1].before, '2026-12-24T08:00:00.000Z');
 });
