@@ -518,6 +518,7 @@ module.exports = {status: status};
       </block>
       <block wx:if="{{panel === 'history'}}">
         <view class="panel-title serif" wx:if="{{!fieldBlockFilter}}">历史版本</view>
+        <view class="panel-note" wx:if="{{!fieldBlockFilter && historyChapterText}}">{{historyChapterText}}</view>
         <view class="return-letters" wx:if="{{fieldHistory.length}}">
           <view class="pending-title" wx:if="{{!fieldBlockFilter}}" bindtap="toggleFields" role="button">修改记录 <text>{{fieldHistory.length}} 栏 · {{fieldsOpen ? '收起' : '查看'}}</text></view>
           <block wx:if="{{fieldsOpen || fieldBlockFilter}}">

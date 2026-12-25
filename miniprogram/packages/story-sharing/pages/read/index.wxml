@@ -31,5 +31,10 @@
   <button wx:if="{{canCopy && chapters.length}}" class="secondary" data-intent="expand" bindtap="keep" disabled="{{busy || loading || editChapterId}}">在此基础上扩写</button>
   <button wx:if="{{canInvite}}" class="primary" bindtap="createInvitation" disabled="{{busy || loading}}" loading="{{busy}}">申请再邀请一位亲友</button>
   <button wx:if="{{shareReady}}" class="primary" open-type="share">发送新的阅读邀请</button>
+  <block wx:if="{{canLeave}}">
+    <view class="permission"><text>接收更新提醒</text><switch checked="{{receive}}" bindchange="chooseReceive" disabled="{{busy || loading}}" color="#4f7f6b"/></view>
+    <view class="caption">选完即保存，只管这本书的更新提醒；已开放的章节仍可读，彻底断读请退出协作。</view>
+    <button class="text-action danger" bindtap="leaveStory" disabled="{{busy || loading}}">退出这本书的协作</button>
+  </block>
   <button class="secondary refresh" bindtap="refresh" disabled="{{loading || busy}}">重新核对并刷新</button>
 </view>

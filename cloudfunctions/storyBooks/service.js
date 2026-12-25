@@ -4,7 +4,8 @@ const { createHandlers } = require('./flow');
 const { measurePerformance } = require('./performance');
 const { resolveStoryIdentity, assertSpaceOwner, identityError } = require('./identity');
 const { readAuthorizedStory } = require('./access');
-const { createInvitationService } = require('./invitations');
+const { createInvitationService, recipientInvitation } = require('./invitations');
+const { relationshipPrefs } = require('./updatePrefs');
 const { isRolledOut } = require('./rollout');
 const { readStoryMedia } = require('./media');
 const { shareExcerpt } = require('./excerpts');
@@ -123,6 +124,12 @@ function createStoryService(repo, options = {}) {
       if (!accessEnabled || !await rolledOut(ctx.familyId) || !canaryFamilies.has(event.familyId)) throw accessError('STORY_ACCESS_DISABLED');
       const result = await readAuthorizedStory(repo, ctx, event, {approveText:options.approveChapterText,sharedEditEnabled:options.sharedEditEnabled === true,copyReceiveEnabled:options.copyReceiveEnabled === true,signMedia:options.signMedia});
       result.capabilities.requestInvitation = options.invitationsEnabled === true && result.capabilities.requestInvitation;
+      // 已授权的被邀请方才知道自己那侧的接收偏好与可退出标识；主人和普通分享不带这两项。
+      const relationship = await recipientInvitation(repo, ctx, event.familyId, event.storyId, canaryFamilies);
+      if (relationship) {
+        result.myPrefs = relationshipPrefs(relationship.inv).recipientPrefs;
+        result.canLeave = true;
+      }
       return result;
     }
     if (action === 'friendLetters') {

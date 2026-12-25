@@ -284,7 +284,7 @@ Page({
   openMigration() { wx.navigateTo({ url: "/pages/story-migration/story-migration" }); },
   async openCreate() {
     try {
-      const state = this.roomSnapshot ?? await loadRoomStateRemoteFirst();
+      const state = this.roomSnapshot ?? await loadRoomStateRemoteFirst({ view: 'home' });
       const selected = new Set(this.data.createMemories.filter(memory => memory.checked).map(memory => memory.id));
       this.setData({
         createOpen: true,

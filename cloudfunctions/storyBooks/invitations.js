@@ -4,6 +4,7 @@ const { evaluateStoryAccess, grantIdFor } = require('./access');
 const { ADMISSIONS, isRolledOut } = require('./rollout');
 const core = require('./core');
 const { bookPeople } = require('./bookPeople');
+const { relationshipPrefs, sanitizePrefsPatch, FRIEND_LETTER_INBOX } = require('./updatePrefs');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const ID = /^[a-f0-9]{64}$/;
 const TOKEN = /^[a-f0-9]{48}$/;
@@ -88,14 +89,58 @@ const ownStatus = (inv, principalId) => {
     ...(inv.status === 'approved' && inv.recipientPrincipalId === principalId ? {familyId:inv.familyId,storyId:inv.storyId} : {}) };
 };
 
+/** 两份偏好从建立关系起就各自独立存放，旧邀请读到的默认值只用于补齐。 */
+const withPrefs = inv => ({ ...inv, ...relationshipPrefs(inv) });
+/* 新邀请默认由主人推送更新；被邀请方默认接收，但自己那侧的推送仍是询问。
+   没有这两份字段的既有关系读取时一律补 push:'ask'，不擅自开启自动推送。 */
+const NEW_INVITE_PREFS = { ownerPrefs:{push:'auto',receive:true}, recipientPrefs:{push:'ask',receive:true} };
+
+/* 阅读页只带 (familyId, storyId)：用调用者本人仍生效的授权反查邀请并校验身份。
+   主人没有这份授权，别人也拿不到不属于自己的关系；票证/邀请 ID 的旧入口仍兼容。 */
+async function recipientInvitation(repo, ctx, familyId, storyId, canary) {
+  if (!FAMILY_ID.test(familyId || '') || !STORY.test(storyId || '')) return null;
+  const grant = await repo.get('story_grants', grantIdFor(familyId, storyId, ctx.principalId));
+  if (grant?.status !== 'active' || grant.familyId !== familyId || grant.storyId !== storyId ||
+      grant.principalId !== ctx.principalId || !ID.test(grant.invitationId || '')) return null;
+  const id = grant.invitationId;
+  const inv = await repo.get('story_invitations', id);
+  if (!inv || !canary.has(inv.familyId) || inv.familyId !== familyId || inv.storyId !== storyId ||
+      inv.recipientPrincipalId !== ctx.principalId || inv.status !== 'approved' ||
+      !Array.isArray(inv.applicants) || inv.applicants.length > 8) return null;
+  return { id, inv };
+}
+
+/* 移除一段关系：立刻撤销授权、从本书协作者视图摘掉、清掉本书因这段关系产生的更新提醒。
+   全局人物库里其他书的资料、双方各自的书稿与已保留副本都不动。
+   主人「撤销邀请」与被邀请方「主动退出」共用这一套，在同一个事务里完成。 */
+async function revokeRelationship(tx, inv, id) {
+  if (inv.recipientPrincipalId) {
+    const gid = grantIdFor(inv.familyId,inv.storyId,inv.recipientPrincipalId), grant = await tx.get('story_grants',gid);
+    if (grant?.invitationId === id && grant.status === 'active') await tx.set('story_grants',gid,{...grant,status:'revoked',version:grant.version+1});
+  }
+  await tx.set('story_invitations',id,{...inv,status:'revoked'});
+  const directoryId = `${inv.familyId}_${inv.storyId}`;
+  const directory = await tx.get('story_invite_indexes',directoryId);
+  if (Array.isArray(directory?.ids) && directory.ids.includes(id))
+    await tx.set('story_invite_indexes',directoryId,{...directory,ids:directory.ids.filter(item=>item!==id)});
+  for (const principalId of new Set([inv.ownerPrincipalId,inv.recipientPrincipalId].filter(Boolean))) {
+    const inbox = await tx.get(FRIEND_LETTER_INBOX,principalId);
+    if (!Array.isArray(inbox?.letters)) continue;
+    const kept = inbox.letters.filter(letter => letter.familyId!==inv.familyId || letter.storyId!==inv.storyId ||
+      (principalId===inv.recipientPrincipalId ? letter.invitationId!==id : letter.editorPrincipalId!==inv.recipientPrincipalId));
+    if (kept.length!==inbox.letters.length) await tx.set(FRIEND_LETTER_INBOX,principalId,{...inbox,letters:kept});
+  }
+}
+
 function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now } = {}) {
   const canary = new Set(sharedReadFamilyIds);
   return async (ctx, input, verifyCreate) => repo.transaction(async tx => {
     await assertCurrentIdentity(tx, ctx);
     // 看邀请、接受邀请只凭一份有效邀请通行（邀请所属的主人家庭仍必须在名单里，见下方
     // inv.familyId 检查）。其余动作要求调用者自己在名单里，或已被邀请接纳。
-    const byInvitation = input.action === 'inviteGet' || input.action === 'inviteAccept';
-    if (!byInvitation && !await isRolledOut(tx, canary, ctx.familyId)) fail('STORY_ACCESS_DISABLED');
+    const byInvitation = input.action === 'inviteGet' || input.action === 'inviteAccept' || input.action === 'inviteLeave';
+    const byRelationship = input.action === 'inviteSetPrefs' || input.action === 'inviteLeave';
+    if (!byInvitation && !byRelationship && !await isRolledOut(tx, canary, ctx.familyId)) fail('STORY_ACCESS_DISABLED');
     const time = now();
     if (!Number.isFinite(time)) fail();
     const action = input.action;
@@ -116,12 +161,16 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEna
           if (!inv || inv.familyId !== story.familyId || inv.storyId !== story.id) fail();
           const linkedId = inv.targetMemberId || (inv.status === 'approved' ? memberIdFor(id) : '');
           const linked = linkedId ? await tx.get('family_members', `${story.familyId}_${linkedId}`) : undefined;
+          const sides = relationshipPrefs(inv);
+          const myPrefs = ctx.principalId === inv.ownerPrincipalId ? sides.ownerPrefs
+            : ctx.principalId === inv.recipientPrincipalId ? sides.recipientPrefs : null;
           invitations.push({ invitationId:id, status:inv.status === 'pending' && inv.expiresAtMs <= time ? 'expired' : inv.status,
             inviteeName:linked?.name || inv.inviteeName || DEFAULT_INVITEE, relation:linked?.relation || inv.relation || DEFAULT_RELATION,
             ...(linked && !linked.deletedAt ? {memberId:linkedId} : {}),
             expiresAtMs:inv.expiresAtMs, chapterIds:inv.chapterIds, permissions:inv.permissions,
             applicants:inv.applicants.map(a=>({applicantId:a.id,displayName:a.displayName,verificationCode:a.verificationCode,status:a.status})),
-            ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(linked ? {name:linked.name} : {})} } : {}) });
+            ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(linked ? {name:linked.name} : {})} } : {}),
+            ...(inv.status === 'approved' && myPrefs ? { myPrefs } : {}) });
         }
         return { story:{id:story.id,title:story.title}, chapters:chapters.map(c=>({id:c.id,title:c.title})), invitations,
           ...(input.includePeople === true ? {bookPeople:true,familyId:story.familyId,copyAvailable:copyReceiveEnabled === true,
@@ -184,8 +233,8 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEna
           await rate(tx,ctx.principalId,time);
           const token = crypto.randomBytes(24).toString('hex'), id = digest(token);
           await tx.set('story_invitations', previousId, {...previous,status:'revoked'});
-          await tx.set('story_invitations', id, {...previous,status:'approved',targetMemberId:claim.memberId,
-            chapterIds:[...input.chapterIds],permissions,expiresAtMs:time+TTL});
+          await tx.set('story_invitations', id, withPrefs({...previous,status:'approved',targetMemberId:claim.memberId,
+            chapterIds:[...input.chapterIds],permissions,expiresAtMs:time+TTL}));
           await tx.set('story_grants', gid, {...grant,status:'active',version:grant.version+1,invitationId:id,
             scope:{type:'chapters',chapterIds:[...input.chapterIds]},permissions});
           await tx.set('story_invite_indexes',directoryId,{ids:[...retained.filter(oldId=>oldId!==previousId),id]});
@@ -211,19 +260,32 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEna
       await rate(tx,ctx.principalId,time);
       for (const item of replaced) await tx.set('story_invitations',item.id,{...item.invitation,status:'revoked'});
       const token = crypto.randomBytes(24).toString('hex'), id = digest(token);
-      const inv = {familyId:story.familyId,storyId:story.id,ownerPrincipalId:space.principalId,creatorPrincipalId:ctx.principalId,
+      const inv = withPrefs({familyId:story.familyId,storyId:story.id,ownerPrincipalId:space.principalId,creatorPrincipalId:ctx.principalId,
         chapterIds:[...input.chapterIds],permissions,inviteeName:name,relation,status:'pending',expiresAtMs:time+TTL,applicants:[],
-        ...(target ? {targetMemberId:targetId} : {}), ...(parentGrantVersion ? {parentGrantVersion} : {})};
-      await tx.set('story_invitations',id,inv);
+        ...(target ? {targetMemberId:targetId} : {}), ...(parentGrantVersion ? {parentGrantVersion} : {}),
+        ...NEW_INVITE_PREFS});
+      await tx.set('story_invitations',id,withPrefs(inv));
       await tx.set('story_invite_indexes',directoryId,{ids:[...activeIds,id]});
       return {invitationId:id,token,expiresAtMs:inv.expiresAtMs};
     }
-    const byToken = action === 'inviteGet' || action === 'inviteApply' || action === 'inviteAccept';
-    if (byToken ? !TOKEN.test(input.token || '') : !ID.test(input.invitationId || '')) fail();
-    const id = byToken ? digest(input.token) : input.invitationId;
-    const inv = await tx.get('story_invitations',id);
+    const relationshipCall = action === 'inviteSetPrefs' || action === 'inviteLeave';
+    // 阅读页没有邀请票据：只带 (familyId, storyId)，在事务内反查自己的关系。
+    const byGrant = relationshipCall && !input.token && !input.invitationId;
+    const byToken = !byGrant && (action === 'inviteGet' || action === 'inviteApply' || action === 'inviteAccept' || action === 'inviteLeave');
+    let id, inv;
+    if (byGrant) {
+      const found = await recipientInvitation(tx, ctx, input.familyId, input.storyId, canary);
+      if (!found) fail();
+      ({ id, inv } = found);
+    } else {
+      if (byToken ? !TOKEN.test(input.token || '') : !ID.test(input.invitationId || '')) fail();
+      id = byToken ? digest(input.token) : input.invitationId;
+      inv = await tx.get('story_invitations',id);
+    }
     if (!inv || !canary.has(inv.familyId) || !Array.isArray(inv.applicants) || inv.applicants.length > 8) fail();
-    if (!byToken && (input.familyId !== inv.familyId || input.storyId !== inv.storyId || ctx.principalId !== inv.ownerPrincipalId)) fail();
+    if (!byToken && !byGrant && (input.familyId !== inv.familyId || input.storyId !== inv.storyId ||
+        (relationshipCall ? ![inv.ownerPrincipalId, inv.recipientPrincipalId].includes(ctx.principalId)
+          : ctx.principalId !== inv.ownerPrincipalId))) fail();
     // 主人明确保存后可重新选择当前章节；未选中的新章节不自动分享。
     // 改写、收入副本仍受各自服务端开关约束；授权版本号每次 +1，旧缓存据此失效。
     if (action === 'inviteSetAccess') {
@@ -244,15 +306,30 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEna
         permissions:{ read:true, forward:false, edit:next.edit === true, copy:next.copy === true, publish:false } });
       return { ok:true };
     }
+    // 每个人只能改自己那一份偏好，绝不互相覆盖，也不带任何章节授权。
+    if (action === 'inviteSetPrefs') {
+      if (inv.status !== 'approved') fail();
+      const side = ctx.principalId === inv.ownerPrincipalId ? 'ownerPrefs'
+        : ctx.principalId === inv.recipientPrincipalId ? 'recipientPrefs' : '';
+      if (!side) fail();
+      const patch = sanitizePrefsPatch(input.prefs);
+      if (!patch) fail();
+      const sides = relationshipPrefs(inv);
+      const next = { ...sides[side], ...patch };
+      await tx.set('story_invitations',id,withPrefs({...inv,[side]:next}));
+      return { ok:true, prefs:next };
+    }
+    // 被邀请方主动退出：凭邀请通行，走与主人撤销完全相同的一套清理。
+    if (action === 'inviteLeave') {
+      if (ctx.principalId !== inv.recipientPrincipalId || inv.status !== 'approved') fail();
+      await revokeRelationship(tx,inv,id);
+      return {ok:true};
+    }
     // Revocation remains available after source deletion/expiry; it never reads the manuscript.
     if (action === 'inviteRevoke') {
       await assertSpaceOwner(tx,ctx);
       if (ctx.familyId !== inv.familyId) fail();
-      if (inv.recipientPrincipalId) {
-        const gid = grantIdFor(inv.familyId,inv.storyId,inv.recipientPrincipalId), grant = await tx.get('story_grants',gid);
-        if (grant?.invitationId === id && grant.status === 'active') await tx.set('story_grants',gid,{...grant,status:'revoked',version:grant.version+1});
-      }
-      await tx.set('story_invitations',id,{...inv,status:'revoked'});
+      await revokeRelationship(tx,inv,id);
       return {ok:true};
     }
     const {story,space} = await resource(tx,inv.familyId,inv.storyId);
@@ -309,7 +386,7 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEna
       if (typeof input.displayName !== 'string' || !input.displayName.trim() || input.displayName.length > 30 || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(input.displayName)) fail();
       await rate(tx,ctx.principalId,time);
       inv.applicants.push({id:crypto.randomBytes(12).toString('hex'),principalId:ctx.principalId,displayName:input.displayName.trim(),verificationCode:crypto.randomBytes(4).toString('hex'),status:'pending'});
-      await tx.set('story_invitations',id,inv);
+      await tx.set('story_invitations',id,withPrefs(inv));
       return ownStatus(inv,ctx.principalId);
     }
     if (action !== 'inviteDecide') fail();
@@ -337,8 +414,8 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], sharedEditEna
       inv.status='approved';inv.recipientPrincipalId=applicant.principalId;
       for (const item of inv.applicants) item.status=item.id===applicant.id?'approved':'rejected';
     }
-    await tx.set('story_invitations',id,inv);
+    await tx.set('story_invitations',id,withPrefs(inv));
     return {ok:true};
   });
 }
-module.exports = { createInvitationService };
+module.exports = { createInvitationService, recipientInvitation };

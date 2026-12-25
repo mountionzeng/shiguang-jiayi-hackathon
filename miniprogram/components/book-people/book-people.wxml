@@ -35,14 +35,18 @@
       <view class="section-title serif">{{pending ? '邀请中的章节' : '可以阅读的章节'}}</view>
       <view class="caption">新增章节不会自动开放。{{pending ? '修改这份邀请需要先撤销，再重新选择。' : '勾选后保存，权限才会生效。'}}</view>
       <checkbox-group bindchange="chooseChapters"><label class="chapter-choice" wx:for="{{chapters}}" wx:key="id"><checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{busy || pending}}" color="#4f7f6b"/><text>{{item.title || '未命名章节'}}</text></label></checkbox-group>
-      <view wx:if="{{!chapters.length}}" class="intro">先回到书里保存一个章节，再来邀请。</view>
+      <view wx:for="{{emptyHint}}" wx:key="*this" class="intro">{{item}}</view>
       <view class="permission" wx:if="{{copyAvailable}}"><text>允许保留副本、扩写和回信</text><switch checked="{{copy}}" bindchange="chooseCopy" disabled="{{busy || pending}}" color="#4f7f6b"/></view>
-      <view class="caption">扩写留在对方自己的故事里，回信由你决定是否收进原稿。已保留的副本不会因撤销邀请而删除。</view>
+      <block wx:if="{{prefsReady}}">
+        <view class="permission"><text>推送我的更新</text><switch checked="{{push}}" bindchange="choosePush" disabled="{{busy}}" color="#4f7f6b"/></view>
+        <view class="permission"><text>接收对方更新</text><switch checked="{{receive}}" bindchange="chooseReceive" disabled="{{busy}}" color="#4f7f6b"/></view>
+        <view class="caption">选完即保存，只管更新提醒和「好友来信」；彻底断读请移除这位亲友，已保留的副本不受影响。</view>
+      </block>
       <button wx:if="{{!pending && !inactive}}" class="primary" bindtap="saveAccess" loading="{{busy}}" disabled="{{busy || !chapters.length}}">{{active ? '保存章节权限' : '生成邀请'}}</button>
       <button wx:if="{{shareReady}}" class="primary" open-type="share" disabled="{{busy}}">把邀请发给本人</button>
       <view wx:if="{{pending && !shareReady}}" class="intro">等待本人接受。离开页面后邀请链接不会保留；需要重发时，请先撤销这份邀请。</view>
       <view wx:if="{{inactive}}" class="intro">这份邀请的授权已关闭。请先撤销旧邀请，再生成新的邀请。</view>
-      <button wx:if="{{pending || active || inactive}}" class="text-action danger" bindtap="revoke" disabled="{{busy}}">撤销邀请</button>
+      <button wx:if="{{pending || active || inactive}}" class="text-action danger" bindtap="revoke" disabled="{{busy}}">{{active ? '移除这位亲友' : '撤销邀请'}}</button>
     </block>
   </block>
 </view>

@@ -95,6 +95,20 @@ Page({
     }catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'撤销失败，请重试'});}
     finally{if(!this.hidden && epoch===this.epoch)this.setData({busy:false});}
   },
+  /** 被邀请方主动退出：复用同一张邀请卡，走与主人撤销相同的清理。 */
+  async leave() {
+    if(this.data.busy || !this.data.recipient || this.data.status?.status!=='approved')return;
+    const epoch=this.epoch;this.setData({busy:true,notice:''});
+    try {
+      const confirmed=await new Promise<boolean>((resolve,reject)=>wx.showModal({title:'退出这本书的协作？',content:'你将不再收到这本书的更新提醒，也不能继续读取授权的章节；你们各自的故事与已保留的副本都不受影响。',success:r=>resolve(r.confirm),fail:reject}));
+      if(!confirmed || this.hidden || epoch!==this.epoch)return;
+      const result=await storySharing.leave(this.token);
+      if(this.hidden || epoch!==this.epoch)return;
+      if(result.ok!==true)throw new Error('暂未确认退出结果，请刷新核对。');
+      this.setData({notice:'已退出这本书的协作。'});await this.refresh();
+    }catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时没能退出，请重试'});}
+    finally{if(!this.hidden && epoch===this.epoch)this.setData({busy:false});}
+  },
   openStory(){const s=this.data.status;if(s?.status==='approved' && s.familyId && s.storyId)wx.navigateTo({url:sharedReadPath(s.familyId,s.storyId)});},
   onShareAppMessage(){return this.shareToken && this.data.shareReady?{...sharingHome,title:'邀请你阅读一段故事',path:invitationPath(this.shareToken)}:sharingHome;},
   onShareTimeline(){return {title:sharingHome.title,imageUrl:sharingHome.imageUrl};},

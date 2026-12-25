@@ -6,19 +6,20 @@ type EditBlock={index:number;text:string};
 type LocalDraft={title:string;textBlocks:EditBlock[];revisionId:string;version:number;requestId:string};
 Page({
   data:{loading:false,title:'',coverUrl:'',media:{} as Record<string,string>,memories:[] as Array<{id:string;title:string;text:string;photoIds:string[]}>,chapters:[] as SharedChapter[],notice:'',canInvite:false,canEdit:false,canCopy:false,busy:false,shareReady:false,
-    editChapterId:'',editTitle:'',editBlocks:[] as EditBlock[]},
+    receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[] as EditBlock[]},
   keepRequestId:'',keepStoryId:'',
   familyId:'',storyId:'',chapterId:'',revisionId:'',version:0,draftScope:'',epoch:0,hidden:false,shareToken:'',editRequestId:'',editBaseRevisionId:'',editBaseVersion:0,
   onLoad(options:{familyId?:string;storyId?:string;chapterId?:string}={}){this.familyId=options.familyId || '';this.storyId=options.storyId || '';this.chapterId=options.chapterId || '';wx.hideShareMenu();},
   onShow(){this.hidden=false;if(!this.data.editChapterId)void this.refresh();},
-  onHide(){this.hidden=true;this.epoch++;this.shareToken='';this.revisionId='';this.version=0;this.draftScope='';this.setData({title:'',coverUrl:'',media:{},memories:[],chapters:[],loading:false,canInvite:false,canEdit:false,canCopy:false,busy:false,shareReady:false,editChapterId:'',editTitle:'',editBlocks:[]});},
+  onHide(){this.hidden=true;this.epoch++;this.shareToken='';this.revisionId='';this.version=0;this.draftScope='';this.setData({title:'',coverUrl:'',media:{},memories:[],chapters:[],loading:false,canInvite:false,canEdit:false,canCopy:false,busy:false,shareReady:false,receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[]});},
   onUnload(){this.onHide();},
   async refresh(){
-    const epoch=++this.epoch;this.shareToken='';this.setData({loading:true,title:'',coverUrl:'',media:{},memories:[],chapters:[],notice:'',canInvite:false,canEdit:false,canCopy:false,shareReady:false});
+    const epoch=++this.epoch;this.shareToken='';this.setData({loading:true,title:'',coverUrl:'',media:{},memories:[],chapters:[],notice:'',canInvite:false,canEdit:false,canCopy:false,shareReady:false,receive:true,canLeave:false});
     try {const result=await storySharing.read(this.familyId,this.storyId,this.chapterId);if(this.hidden || epoch!==this.epoch)return;
       this.revisionId=result.revisionId;this.version=result.story.version;this.draftScope=result.draftScope;
       this.setData({title:result.story.title,coverUrl:result.coverUrl || '',media:result.media || {},memories:result.memories || [],chapters:result.chapters,canInvite:result.capabilities?.requestInvitation===true,
-        canEdit:result.capabilities?.sharedEdit===true,canCopy:result.capabilities?.copy===true});}
+        canEdit:result.capabilities?.sharedEdit===true,canCopy:result.capabilities?.copy===true,
+        receive:result.myPrefs?.receive!==false,canLeave:result.canLeave===true});}
     catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时无法读取，请重试'});}
     finally{if(!this.hidden && epoch===this.epoch)this.setData({loading:false});}
   },
@@ -82,6 +83,36 @@ Page({
     const epoch=this.epoch;this.setData({busy:true});
     try {const result=await storySharing.create(this.familyId,this.storyId,this.data.chapters.map(c=>c.id),false);if(this.hidden || epoch!==this.epoch)return;this.shareToken=result.token;this.setData({shareReady:true,notice:'新邀请只申请阅读这些章节，仍需原主人核对确认。'});}
     catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时无法创建邀请'});}
+    finally{if(!this.hidden && epoch===this.epoch)this.setData({busy:false});}
+  },
+  /** 阅读页底部：只改自己那一侧的接收提醒，选完即保存、失败回滚。 */
+  chooseReceive(event:WechatMiniprogram.CustomEvent<{value:boolean}>){return this.saveReceive(event.detail.value);},
+  async saveReceive(value:boolean){
+    if(this.data.busy || this.data.loading || !this.data.canLeave)return;
+    const before=this.data.receive,epoch=this.epoch;
+    this.setData({receive:value,busy:true,notice:''});
+    try{
+      const result=await storySharing.setReadPrefs(this.familyId,this.storyId,{receive:value});
+      if(this.hidden || epoch!==this.epoch)return;
+      if(result.ok!==true)throw new Error('暂未确认保存结果，请刷新核对。');
+      this.setData({notice:value?'已接收更新提醒。':'已暂停接收更新提醒。'});
+    }catch(error){if(!this.hidden && epoch===this.epoch)
+      this.setData({receive:before,notice:(error instanceof Error?error.message:'设置未保存')+'；已撤销刚才的选择，请重试。'});}
+    finally{if(!this.hidden && epoch===this.epoch)this.setData({busy:false});}
+  },
+  /** 主动退出：本人二次确认后走与主人撤销相同的清理，再回到首页。 */
+  async leaveStory(){
+    if(this.data.busy || this.data.loading || !this.data.canLeave)return;
+    const epoch=this.epoch;
+    try{
+      const confirmed=await new Promise<boolean>((resolve,reject)=>wx.showModal({title:'退出这本书的协作？',content:'你将不再收到这本书的更新提醒，也不能继续读取授权的章节；你们各自的故事与已保留的副本都不受影响。',success:r=>resolve(r.confirm),fail:reject}));
+      if(!confirmed || this.hidden || epoch!==this.epoch)return;
+      this.setData({busy:true,notice:''});
+      const result=await storySharing.leaveStory(this.familyId,this.storyId);
+      if(this.hidden || epoch!==this.epoch)return;
+      if(result.ok!==true)throw new Error('暂未确认退出结果，请刷新核对。');
+      wx.reLaunch({url:'/pages/index/index'});
+    }catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时没能退出，请重试'});}
     finally{if(!this.hidden && epoch===this.epoch)this.setData({busy:false});}
   },
   onShareAppMessage(){return this.shareToken && this.data.shareReady?{...sharingHome,title:'邀请你阅读一段故事',path:invitationPath(this.shareToken)}:sharingHome;},

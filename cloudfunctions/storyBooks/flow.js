@@ -399,10 +399,12 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     // and point-read the submitted revision ID to preserve collision rejection.
     const writesManuscript=input.action==='save' || input.action==='create' && Boolean(input.revision);
     const bounded=writesManuscript && !input.restoreRevisionId;
-    // Linking memories or renaming a book only changes one book's metadata.
-    // Those actions need stories, current manuscripts and current memories,
-    // not every historical draft; a full read outgrows the 20s function limit.
-    const metadataOnly=input.action==='link' || input.action==='update';
+    // Linking memories, renaming a book, or creating an EMPTY book only changes
+    // one book's metadata. Those actions need stories, current manuscripts and
+    // current memories, not every historical draft; a full read outgrows the
+    // 20s function limit. Migration state, collision checks and idempotency all
+    // still run below on the same bounded projection.
+    const metadataOnly=input.action==='link' || input.action==='update' || (input.action==='create' && !input.revision);
     // Soft deletion changes only this book's metadata. Never fetch every
     // manuscript and memory just to mark one book deleted.
     let previous;

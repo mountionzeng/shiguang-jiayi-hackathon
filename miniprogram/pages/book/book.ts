@@ -38,6 +38,7 @@ import {
 import { BiographyFallbackReason, generateBiographyWithStatus } from "../../services/biographyService";
 import { appendContributionRemoteFirst, deleteStoryRemoteFirst, loadCurrentMemberRemoteFirst, loadRoomStateRemoteFirst, roomDataModeLabel, stageRoomStateForStories, takeStagedRoomStateForBook, usesCloudStorage } from "../../services/roomRepository";
 import { cachedAccountScope } from "../../services/cloudRoomStorage";
+import { chapterChoiceText, recentChapterId, recentChapterKey, type RecentChapterRecord } from "../../services/storyChapterChoice";
 import { currentManuscript, makeRevision, manuscriptHistory, saveManuscriptRevision } from "../../services/manuscript";
 import {
   contentFromDelta, contentToDelta, isStoryImageId, isStoryImageReference, readLocalPhoto, readLocalPhotos, saveLocalPhoto, discardLocalPhotos,
@@ -153,7 +154,7 @@ Page({
     view: "" as "" | "contents" | "chapter",
     chapterRows: [] as Array<{ id: string; label: string; title: string; localOnly: boolean; memoryCount: number; photoCount: number; hasReturn: boolean }>,
     swipeOpenChapterId: "", draggingChapterId: "",
-    chapterLabelText: "", chapterAiLabelText: "", editChapterTitle: "",
+    chapterLabelText: "", chapterAiLabelText: "", editChapterTitle: "", historyChapterText: "",
     unassigned: [] as MemoryRow[], chapterMemories: [] as MemoryRow[],
     storyOptions: [] as Array<{ title: string; count: number }>, assignMemoryId: "",
     // AI organizing: choose memories, choose a chapter, write it in directly; undo restores the version before.
@@ -429,6 +430,7 @@ Page({
         this.articleBase = { revisionId: result.revisionId, version: result.version };
         this.chapters = this.chapters.map(c => c.id === attempt.chapter.id ? attempt.chapter : c);
         this.articleAttempt = null;
+        this.markRecentChapter(attempt.chapter.id);
         this.refreshBlockInfo();
         if (this.articlePending === attempt.chapter) {
           this.articlePending = null;
@@ -1495,7 +1497,22 @@ Page({
       this.selectionEpoch++;
       this.articleCaretEpoch++;
     }
+    const rows = visibleChapters.map((chapter, index) => {
+      let local = this.articlePending?.id === chapter.id ? this.articlePending : undefined;
+      if (!local && this.story) {
+        try { local = wx.getStorageSync(this.articleKey(chapter.id))?.chapter; }
+        catch { /* A failed local read must not hide the confirmed directory. */ }
+      }
+      return {
+        id: chapter.id, label: chapterLabel(index + 1), title: local?.id === chapter.id ? local.title : chapter.title,
+        localOnly: local?.id === chapter.id,
+        memoryCount: chapter.memoryIds.filter(id => known.has(id)).length, photoCount: chapterPhotoIds(chapter).length,
+        hasReturn: returned.has(chapter.id),
+      };
+    });
+    const recentId = recentChapterId(visibleChapters, rows, this.recentChapterRecord(), this.activeChapterId);
     return {
+      historyChapterText: chapterChoiceText(rows.find(row => row.id === recentId), !!this.activeChapterId),
       ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0, articleScrollTarget: 0 } : {}),
       ...(article?.id !== this.data.article?.id ? {mediaSelectedBlock:'',companionToolsOpen:false,birdHintActive:!!article,mediaStatus:'',mediaPanelKind:'' as const,mediaPanelText:''} : {}),
       article, articleWidth: Math.max(180, (this.windowWidth || 375) - 32), articlePaths: {...this.photoPaths},
@@ -1505,19 +1522,7 @@ Page({
       bookIntroduction: this.introductionBuffer,
       protectedCanRevise: Boolean(this.story?.sourcePolicyRequired === true && active?.content.some(item => typeof item.text === "string" && item.sourceIds?.length && item.blockId)),
       protectedHasDeliveryLineage: Boolean(active?.packageLineage?.rootPackageId && active.packageLineage.receivedPackageId),
-      chapterRows: visibleChapters.map((chapter, index) => {
-        let local = this.articlePending?.id === chapter.id ? this.articlePending : undefined;
-        if (!local && this.story) {
-          try { local = wx.getStorageSync(this.articleKey(chapter.id))?.chapter; }
-          catch { /* A failed local read must not hide the confirmed directory. */ }
-        }
-        return {
-          id: chapter.id, label: chapterLabel(index + 1), title: local?.id === chapter.id ? local.title : chapter.title,
-          localOnly: local?.id === chapter.id,
-          memoryCount: chapter.memoryIds.filter(id => known.has(id)).length, photoCount: chapterPhotoIds(chapter).length,
-          hasReturn: returned.has(chapter.id),
-        };
-      }),
+      chapterRows: rows,
       chapterReturns: this.story && active
         ? returnsForChapter(this.pendingReturns, this.story.id, active.id).map(item => ({
           returnId: item.returnId, senderName: senderLabel(item), text: [
@@ -1917,8 +1922,25 @@ Page({
     void this.loadHistory();
     void this.loadFieldHistory();
   },
-  /** 目录页还没进某一章时，默认看第一章；进了某章就看当前这章。 */
-  fieldChapterId() { return this.activeChapterId || this.chapters[0]?.id || ""; },
+  /** 目录页默认看最近修改的章节；进了某章就看当前这章。 */
+  fieldChapterId() {
+    if (this.activeChapterId) return this.activeChapterId;
+    return recentChapterId(this.chapters || [], this.data.chapterRows || [], this.recentChapterRecord(), "");
+  },
+  recentChapterRecord(): RecentChapterRecord | null {
+    try {
+      const saved = wx.getStorageSync(recentChapterKey(cachedAccountScope() || "", this.data.storyId));
+      return saved && typeof saved.chapterId === "string" ? saved as RecentChapterRecord : null;
+    } catch { return null; }
+  },
+  /** 云端已确认保存的章节，留作下次目录页的默认章节；写本地失败不影响保存结果。 */
+  markRecentChapter(chapterId: string) {
+    try {
+      wx.setStorageSync(recentChapterKey(cachedAccountScope() || "", this.data.storyId),
+        { chapterId, savedAt: new Date().toISOString() });
+      this.setData({ historyChapterText: chapterChoiceText(this.data.chapterRows.find(row => row.id === chapterId), !!this.activeChapterId) });
+    } catch { /* A failed local note must not discard the confirmed save. */ }
+  },
   /** 面板里的「修改记录」：按入口过滤内容，blockId 有值时只读这一块的历史。 */
   async loadFieldHistory(focusKey = "", blockId = "") {
     const requestId = ++this.fieldRequestId;

@@ -19,7 +19,8 @@ Component({
   pageLifetimes: { hide() { this.onHide(); }, show() { if(this.properties.storyId) this.onShow(); } },
   data:{title:'这本书的人物',people:[] as PersonRow[],loading:false,busy:false,ready:false,notice:'',detail:false,
     name:'',relation:'',memberId:'',isOwner:false,isNew:false,editing:false,active:false,pending:false,inactive:false,copy:false,copyAvailable:false,
-    chapters:[] as Array<{id:string;title:string;checked:boolean}>,records:[] as Array<{id:string;label:string}>,selectedInvitationId:'',shareReady:false,candidates:[] as BookPerson[],
+    push:false,receive:true,prefsReady:false,
+    chapters:[] as Array<{id:string;title:string;checked:boolean}>,emptyHint:[] as string[],records:[] as Array<{id:string;label:string}>,selectedInvitationId:'',shareReady:false,candidates:[] as BookPerson[],
   accessStoryId:'',familyId:'',epoch:0,hidden:false,shareToken:'',model:null as ManagedBookPeople|null },
   methods: {
   onLoad(options:{storyId?:string}={}) {
@@ -29,7 +30,7 @@ Component({
   },
   onShow(){this.data.hidden=false;void this.refresh();},
   onHide(){this.data.hidden=true;this.data.epoch++;this.data.shareToken='';this.data.familyId='';this.data.model=null;
-    this.setData({title:'这本书的人物',people:[],chapters:[],records:[],candidates:[],ready:false,detail:false,shareReady:false,busy:false,loading:false,name:'',relation:'',notice:''});},
+    this.setData({title:'这本书的人物',people:[],chapters:[],emptyHint:[],records:[],candidates:[],ready:false,detail:false,shareReady:false,busy:false,loading:false,name:'',relation:'',notice:'',push:false,receive:true,prefsReady:false});},
   onUnload(){this.onHide();},
   async refresh() {
     if(this.data.busy)return;
@@ -53,18 +54,25 @@ Component({
     if(!row || !this.data.model)return;
     const invitations=this.data.model.invitations.filter((inv:Invitation)=>row.memberId?inv.memberId===row.memberId:inv.invitationId===row.invitationId);
     const current=invitations.find((inv:Invitation)=>inv.member?.active) || invitations.find((inv:Invitation)=>inv.status==='pending') || invitations[0];
-    this.data.shareToken='';this.setData({detail:true,isNew:false,editing:false,memberId:row.memberId,name:row.name,relation:row.relation,isOwner:row.isOwner,
-      records:invitations.map((inv:Invitation)=>({id:inv.invitationId,label:label(inv)})),shareReady:false,notice:''});
+    this.data.shareToken='';
+    // 先算好这一份邀请的章节与偏好，再展开详情；否则详情条件块会以空章节
+    // 初次渲染，残留「先回到书里保存一个章节」与勾选框同时出现。
     this.selectInvitation(current?.invitationId || '');
+    this.setData({detail:true,isNew:false,editing:false,memberId:row.memberId,name:row.name,relation:row.relation,isOwner:row.isOwner,
+      records:invitations.map((inv:Invitation)=>({id:inv.invitationId,label:label(inv)})),shareReady:false,notice:''});
   },
   selectRecord(event:RowEvent){if(!this.data.busy)this.selectInvitation(event.currentTarget.dataset.id || '');},
   selectInvitation(id:string) {
     const inv=this.data.model?.invitations.find((item:Invitation)=>item.invitationId===id);
     const active=inv?.member?.active===true,scope=active?inv?.member?.chapterIds:inv?.chapterIds;
+    const rows=(this.data.model?.chapters || []).map((chapter:{id:string;title:string})=>({...chapter,checked:scope?.includes(chapter.id)===true}));
+    // 空态提示与章节行都由列表渲染，自定义组件的条件块不会随 setData 重建。
+    const emptyHint=rows.length?[]:['先回到书里保存一个章节，再来邀请。'];
     this.setData({selectedInvitationId:id,active,pending:inv?.status==='pending',inactive:inv?.status==='approved' && !active,copy:active?inv?.member?.permissions?.copy===true:inv?.permissions?.copy===true,
-      chapters:(this.data.model?.chapters || []).map((chapter:{id:string;title:string})=>({...chapter,checked:scope?.includes(chapter.id)===true}))});
+      push:inv?.myPrefs?.push==='auto',receive:inv?.myPrefs?.receive!==false,prefsReady:active && !!inv?.myPrefs,
+      chapters:rows,emptyHint});
   },
-  addPerson(){if(!this.data.ready || this.data.busy)return;this.data.shareToken='';this.setData({detail:true,isNew:true,editing:true,memberId:'',name:'',relation:'',isOwner:false,records:[],shareReady:false,notice:''});this.selectInvitation('');},
+  addPerson(){if(!this.data.ready || this.data.busy)return;this.data.shareToken='';this.selectInvitation('');this.setData({detail:true,isNew:true,editing:true,memberId:'',name:'',relation:'',isOwner:false,records:[],shareReady:false,notice:''});},
   chooseExisting(event:WechatMiniprogram.CustomEvent<{value:string}>) {
     if(this.data.busy || !this.data.model)return;
     const person=this.data.candidates[Number(event.detail.value)];if(!person)return;
@@ -76,6 +84,28 @@ Component({
   enterRelation(event:WechatMiniprogram.Input){this.setData({relation:event.detail.value});},
   chooseChapters(event:WechatMiniprogram.CustomEvent<{value:string[]}>) {if(!this.data.busy && !this.data.pending)this.setData({chapters:this.data.chapters.map(chapter=>({...chapter,checked:event.detail.value.includes(chapter.id)}))});},
   chooseCopy(event:WechatMiniprogram.CustomEvent<{value:boolean}>) {if(!this.data.busy && !this.data.pending)this.setData({copy:event.detail.value});},
+  /** 偏好选完即保存，只提交自己的那一项；失败回滚，绝不顺带提交原章节授权。 */
+  choosePush(event:WechatMiniprogram.CustomEvent<{value:boolean}>){return this.savePrefs('push',event.detail.value);},
+  chooseReceive(event:WechatMiniprogram.CustomEvent<{value:boolean}>){return this.savePrefs('receive',event.detail.value);},
+  async savePrefs(field:'push'|'receive',value:boolean) {
+    if(this.data.busy || !this.data.ready || !this.data.prefsReady || !this.data.selectedInvitationId)return;
+    const before=field==='push'?this.data.push:this.data.receive;
+    const patch=field==='push'?{push:value}:{receive:value};
+    const epoch=this.data.epoch,id=this.data.selectedInvitationId;
+    this.setData({...patch,busy:true,notice:''});
+    try {
+      const result=await storySharing.setPrefs(this.data.familyId,this.data.accessStoryId,id,
+        field==='push'?{push:value?'auto':'ask'}:{receive:value});
+      if(this.data.hidden || epoch!==this.data.epoch)return;
+      if(result.ok!==true)throw new Error('暂未确认保存结果，请刷新核对。');
+      const inv=this.data.model?.invitations.find((item:Invitation)=>item.invitationId===id);
+      if(inv?.myPrefs)Object.assign(inv.myPrefs,field==='push'?{push:value?'auto':'ask'}:{receive:value});
+      this.setData({notice:field==='push'?(value?'已开启推送我的更新。':'已关闭推送我的更新。'):(value?'已接收对方更新。':'已暂停接收更新提醒。')});
+    }catch(error){if(!this.data.hidden && epoch===this.data.epoch)
+      this.setData({...(field==='push'?{push:before}:{receive:before}),
+        notice:(error instanceof Error?error.message:'设置未保存')+'；已撤销刚才的选择，请重试。'});}
+    finally{if(!this.data.hidden && epoch===this.data.epoch)this.setData({busy:false});}
+  },
   async savePerson(){
     if(this.data.busy || !this.data.ready || !this.data.memberId)return;
     const name=this.data.name.trim(),relation=this.data.relation.trim();if(!name){this.setData({notice:'请填写称呼。'});return;}
@@ -126,7 +156,7 @@ Component({
     if(this.data.busy || !this.data.ready || !this.data.selectedInvitationId)return;
     const epoch=this.data.epoch,id=this.data.selectedInvitationId;this.setData({busy:true,notice:''});
     try {
-      const confirmed=await new Promise<boolean>((resolve,reject)=>wx.showModal({title:'撤销这份邀请？',content:'对方将不能继续读取这份邀请授权的原稿。已保留的副本不会被删除。',success:result=>resolve(result.confirm),fail:reject}));
+      const confirmed=await new Promise<boolean>((resolve,reject)=>wx.showModal({title:'移除这位亲友？',content:'对方将立刻不能继续读取这本书授权的章节，本书的更新提醒也会停止；你们各自的故事与已保留的副本都不受影响。',success:result=>resolve(result.confirm),fail:reject}));
       if(!confirmed || this.data.hidden || epoch!==this.data.epoch)return;
       await storySharing.revoke(this.data.familyId,this.data.accessStoryId,id);
       if(this.data.hidden || epoch!==this.data.epoch)return;
