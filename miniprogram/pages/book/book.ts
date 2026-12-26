@@ -15,7 +15,7 @@ import { newStoryId } from '../../services/storyRecords';
 import { organizeInlineAnswer } from '../../services/memoryOrganizerService';
 import { articleChapter, prepareArticleForSave, addArticlePhoto, appendArticleText, insertArticleTextAfter, insertArticlePhotoAfter, insertArticleAudioAfter, type ArticleChapter } from '../../services/articleModules';
 import { dailyCompanionOpening, dailyOpeningMessages, dailyAnswerKind, organizeFeeling } from '../../services/xiaoyiDailyCompanion';
-import { saveArticle, isArticleRejected, type ArticleSaveRequest } from '../../services/articleService';
+import { saveArticle, addArticleChapter, isArticleRejected, type ArticleSaveRequest } from '../../services/articleService';
 import { mergeArticleChanges, mergeBookChanges, sameArticleContent, sameDraftValue, DraftMergeConflict } from '../../services/draftMerge';
 import { loadDraftRecovery, syncStoredArticle, syncRetainedDraft } from '../../services/draftRecovery';
 import { ensurePhotoUploads } from '../../services/photoCloud';
@@ -247,6 +247,7 @@ Page({
   requestedMemberId: "",
   requestedStoryKey: "",
   requestedChapterId: "",
+  requestedBlockId: "",
   requestedStoryExplicit: false,
   requestedStoryTitle: "",
   requestedMemoryIds: [] as string[],
@@ -441,7 +442,12 @@ Page({
             this.contentBuffer = attempt.chapter.content.map(block => ({...block}));
             this.bodyBuffer = plainText(this.contentBuffer).replace(/\n+$/, "");
           }
-          this.setData({ article: attempt.chapter, articleDirty: false, articleStatus: '已保存到云端', savedRevisionId: result.revisionId });
+          const articleStatus = result.notifyStatus === 'delivered'
+            ? '已保存到云端 · 已通知原作者'
+            : result.notifyStatus === 'sender-ask'
+              ? '已保存到云端 · 未自动推送（可在「人物」开启）'
+              : '已保存到云端';
+          this.setData({ article: attempt.chapter, articleDirty: false, articleStatus, savedRevisionId: result.revisionId });
         } else {
           this.backupArticle();
         }
@@ -893,7 +899,7 @@ Page({
     }
   },
 
-  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
+  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; blockId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
     if (options.filmShare) {
       this.unloaded = false;
       this.setData({ mailboxBookMode: true, forwardedFilm: true, bookFilmOpen: true,
@@ -932,6 +938,10 @@ Page({
     this.requestedStoryExplicit = Boolean(options.storyId);
     this.requestedStoryKey = options.storyId || loadCurrentStoryId();
     this.requestedChapterId = options.chapterId || "";
+    this.requestedBlockId = (() => {
+      if (!options.blockId) return "";
+      try { return decodeURIComponent(options.blockId); } catch { return options.blockId; }
+    })();
     if (options.articleSession && options.chapterTitle) this.requestedStoryTitle = options.chapterTitle;
     this.requestedMemoryIds = options.articleSession ? [options.articleSession] : (options.memoryIds || "").split(",").filter(Boolean);
     if (options.chapterId) { this.activeChapterId = options.chapterId; this.setData({ view: "chapter" }); }
@@ -977,10 +987,16 @@ Page({
   showBookStatus() {
     const retryLoad = Boolean(this.data.loadError);
     const retrySave = !this.data.saving && (this.data.articleDirty || this.data.editing);
+    const openPrefs = !retryLoad && !retrySave && Boolean(this.data.storyId) && this.data.articleStatus.includes('未自动推送');
     wx.showModal({title:retryLoad ? '加载状态' : '保存状态',
       content:this.data.loadError || this.data.articleStatus || this.data.saveNotice || '修改会自动保存。',
-      showCancel:retryLoad || retrySave, confirmText:retryLoad ? '重新加载' : retrySave ? '重试保存' : '知道了',
-      success:result=>{if(result.confirm && !this.unloaded) {if(retryLoad) this.retryLoad(); else if(retrySave) void this.saveCurrentArticle();}}});
+      showCancel:retryLoad || retrySave || openPrefs,
+      confirmText:retryLoad ? '重新加载' : retrySave ? '重试保存' : openPrefs ? '去开启' : '知道了',
+      success:result=>{if(result.confirm && !this.unloaded) {
+        if(retryLoad) this.retryLoad();
+        else if(retrySave) void this.saveCurrentArticle();
+        else if(openPrefs) wx.navigateTo({ url: `/pages/room/room?storyId=${encodeURIComponent(this.data.storyId)}` });
+      }}});
   },
   updateViewport(height?: number) {
     const keyboardHeight = height ?? this.data.keyboardHeight;
@@ -1360,14 +1376,23 @@ Page({
     }
     if (this.openOrganizeOnLoad || this.requestedMemoryIds.length) {
       this.openOrganizeOnLoad = false;
+      const requestedChapter = this.requestedChapterId
+        ? this.chapters.find(chapter => chapter.id === this.requestedChapterId)
+        : undefined;
+      const requestedBlockId = this.requestedBlockId;
+      this.requestedBlockId = "";
+      if (this.data.protectedCopy && this.data.articleSessionId) {
+        this.requestedMemoryIds = [];
+        this.requestedChapterId = "";
+        this.requestedStoryTitle = "";
+        await this.placeArticleSessionIntoCopy(requestedChapter, requestedBlockId);
+        return;
+      }
       this.showOrganize();
       if (this.requestedMemoryIds.length) this.organizeSelection = this.requestedMemoryIds.filter(id => available.some(item => item.id === id));
       this.requestedMemoryIds = [];
       const matchingChapter = this.requestedStoryTitle
         ? this.chapters.find(chapter => chapter.title.trim() === this.requestedStoryTitle)
-        : undefined;
-      const requestedChapter = this.requestedChapterId
-        ? this.chapters.find(chapter => chapter.id === this.requestedChapterId)
         : undefined;
       this.requestedChapterId = "";
       const requestedStoryHasManuscript = shelf.some(story =>
@@ -1379,7 +1404,7 @@ Page({
         organizeRows: this.data.organizeRows.map(row => ({ ...row, checked: this.organizeSelection.includes(row.id) })),
         organizeCount: this.organizeSelection.length,
       });
-      this.updateOrganizeTarget(this.data.organizeTarget);
+      this.updateOrganizeTarget(this.data.organizeTarget, requestedBlockId);
     }
   },
   openCover() {
@@ -1806,6 +1831,7 @@ Page({
     this.seedEditor();
     void this.resumeArticleMedia();
     void this.loadChapterChanges();
+    this.ensureBlockInfo();
   },
   startChapterSwipe(event: WechatMiniprogram.TouchEvent) {
     if (this.data.protectedCopy || this.chapterDrag) return;
@@ -2056,9 +2082,9 @@ Page({
     }
     if (!this.data.protectedCopy) {
       if (this.data.writingMode === "creative") actions.push({label:"AI 帮我写",action:"generate"});
-      if (this.data.view === "contents" || this.data.article) actions.push({label:"新建章节",action:"new-chapter"});
-      else if (!this.data.article) actions.push({label:"添加图片",action:"photo-menu"});
+      if (!this.data.article && this.data.view !== "contents") actions.push({label:"添加图片",action:"photo-menu"});
     }
+    if (this.data.view === "contents" || this.data.article) actions.push({label:"新建章节",action:"new-chapter"});
     if (this.data.draft) actions.push({label:"历史版本",action:"history"});
     if (!this.data.protectedCopy && this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
     if (this.data.view === "contents" && this.data.isReceivedBook && !this.data.differentWebDraft)
@@ -4207,7 +4233,7 @@ Page({
     finally{this.setData({returningOwn:false});}
   },
   async createChapter(event: { currentTarget: { dataset: { story?: string } } }) {
-    if (this.data.protectedCopy || this.data.saving || this.data.generating || this.chapterManaging || this.chapterDrag) return;
+    if (this.data.saving || this.data.generating || this.chapterManaging || this.chapterDrag) return;
     this.chapterManaging = true;
     try { await this.createPreparedChapter(event); }
     finally { this.chapterManaging = false; }
@@ -4215,11 +4241,11 @@ Page({
   async createPreparedChapter(event: { currentTarget: { dataset: { story?: string } } }) {
     if (!await this.prepareChapterManagement()) return;
     const story = event.currentTarget.dataset.story || "";
-    const memories = story ? this.memories.filter(memory => contributionStoryTitle(memory) === story) : [];
+    const memories = this.data.protectedCopy || !story ? [] : this.memories.filter(memory => contributionStoryTitle(memory) === story);
     const memoryIds = memories.map(memory => memory.id);
     let chapters: ManuscriptChapter[];
     try {
-      chapters = addChapter(this.chapters, story);
+      chapters = addChapter(this.chapters, this.data.protectedCopy ? "" : story);
       const chapterId = chapters[chapters.length - 1].id;
       for (const memory of memories) chapters = placeMemoryInChapter(chapters, memory, chapterId);
     } catch (error) {
@@ -4228,6 +4254,31 @@ Page({
     }
     const id = chapters[chapters.length - 1].id;
     const label = chapterLabel(chapters.length);
+    if (this.data.protectedCopy) {
+      const targetStory = this.story;
+      if (!targetStory?.currentRevisionId || !Number.isSafeInteger(targetStory.version)) {
+        this.setData({ saveNotice: "故事版本信息不完整，请刷新后重试" });
+        return;
+      }
+      this.setData({ saving: true, saveNotice: "" });
+      try {
+        await addArticleChapter({
+          requestId: `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+          storyId: targetStory.id,
+          revisionId: targetStory.currentRevisionId,
+          expectedVersion: targetStory.version as number,
+          chapterId: id,
+          title: "",
+        });
+        this.setData({ saving: false });
+        await this.refresh();
+        await this.openChapter({ currentTarget: { dataset: { id } } });
+        this.setData({ saveNotice: "已新开" + label + "，可以直接写下你的内容。" });
+      } catch (error) {
+        this.setData({ saving: false, saveNotice: error instanceof Error ? error.message : "新建章节失败，请重试" });
+      }
+      return;
+    }
     if (await this.saveChapters(chapters, "新开" + label)) {
       await this.openChapter({ currentTarget: { dataset: { id } } });
       this.setData({ saveNotice: "已新开" + label + (memoryIds.length ? "，已把 " + memoryIds.length + " 条记忆图文加入正文" : "") + "。" });
@@ -4449,11 +4500,74 @@ Page({
     this.organizeSelection = event.detail.value;
     this.setData({ organizeCount: this.organizeSelection.length, organizeRows: this.data.organizeRows.map(row => ({ ...row, checked: this.organizeSelection.includes(row.id) })) });
   },
-  updateOrganizeTarget(id: string) {
+  async placeArticleSessionIntoCopy(preferredChapter?: ManuscriptChapter, preferredBlockId = "") {
+    const sessionId = this.data.articleSessionId;
+    if (!sessionId || !this.data.protectedCopy) return;
+    let target = preferredChapter;
+    if (!target && this.chapters.length === 1) target = this.chapters[0];
+    if (!target && this.chapters.length > 1 && this.chapters.length <= 6) {
+      const index = await new Promise<number>(resolve => wx.showActionSheet({
+        itemList: this.chapters.map((chapter, i) => `${chapterLabel(i + 1)}${chapter.title ? " · " + chapter.title : ""}`),
+        success: result => resolve(result.tapIndex),
+        fail: () => resolve(-1),
+      }));
+      if (index < 0 || this.unloaded) return;
+      target = this.chapters[index];
+    }
+    if (!target) {
+      this.setData({ saveNotice: "请先点开要补充的章节，再继续写入" });
+      return;
+    }
+    await this.openChapter({ currentTarget: { dataset: { id: target.id } } });
+    if (this.unloaded || !this.data.article || this.data.article.id !== target.id) return;
+    const loaded = await WritingSession.open(sessionId, () => {});
+    await loaded.session.flush();
+    const text = loaded.snapshot?.draftText?.trim() || "";
+    if (!loaded.session.canWrite || !text) {
+      this.setData({ saveNotice: "文章尚未同步，请回到聊天核对后重试" });
+      return;
+    }
+    const base = this.articlePending || this.data.article!;
+    const beforeIds = new Set(base.content.map(block => block.blockId));
+    const updated = preferredBlockId
+      ? insertArticleTextAfter(base, preferredBlockId, text)
+      : appendArticleText(base, text);
+    const inserted = updated.content.find(block => !beforeIds.has(block.blockId));
+    this.onArticleChange({ detail: { chapter: updated } });
+    const ok = await this.flushArticle();
+    if (!this.unloaded) {
+      if (ok) {
+        this.setData({ articleSessionId: "", saveNotice: preferredBlockId ? "已补充在对应段落下方" : "已补充在本章末尾" });
+        if (inserted?.blockId) {
+          wx.nextTick?.(() => {
+            const editor = this.selectComponent?.("#article-editor") as { showBlock?: (id: string) => void } | null;
+            editor?.showBlock?.(inserted.blockId);
+          });
+        }
+      } else {
+        this.setData({ saveNotice: this.data.articleStatus || "修改已留在本机，请稍后重试保存" });
+      }
+    }
+  },
+  updateOrganizeTarget(id: string, preferredBlockId = "") {
     const target = this.chapters.find(chapter => chapter.id === id);
     const points = target ? chapterInsertionPoints(target.content) : [];
+    let insertionIndex = Math.max(0, points.length - 1);
+    let insertionPoint = "end";
+    if (preferredBlockId && target) {
+      const blockIndex = target.content.findIndex(item => item.blockId === preferredBlockId);
+      if (blockIndex >= 0) {
+        let matched = -1;
+        points.forEach((point, index) => { if (point.contentIndex === blockIndex) matched = index; });
+        if (matched >= 0) {
+          insertionIndex = matched;
+          insertionPoint = points[matched].id;
+        }
+      }
+    }
     this.setData({ organizeTarget: id, organizeMethod: "insert", insertionPoint: "end", organizeWritingInstruction: "",
       insertionPoints: points, insertionIndex: Math.max(0, points.length - 1),
+      ...(insertionPoint !== "end" ? { insertionPoint, insertionIndex } : {}),
       organizeOriginal: target ? target.content.map(item => item.text ?? "\n〔照片或插图，原位置保留〕\n").join("") : "",
     });
   },

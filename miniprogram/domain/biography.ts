@@ -88,6 +88,7 @@ export function accountOwner(members: FamilyMember[]): FamilyMember | undefined 
 }
 
 export interface MemoryContribution {
+  sourcePolicyRequired?: boolean;
   id: string;
   authorMemberId: string;
   authorName: string;
@@ -300,6 +301,17 @@ export interface DeletedStory {
 export interface Story {
   /** Server-owned marker; ownership does not override source distribution restrictions. */
   sourcePolicyRequired?: boolean;
+  /** 保留自亲友分享时记录的源故事信息，用于首页去重与好友来信置顶。 */
+  receivedSources?: Array<{
+    sourceFamilyId?: string;
+    sourceStoryId?: string;
+    destinationChapterId?: string;
+    sourceChapterId?: string;
+  }>;
+  /** Read-only source people metadata enriched for authorized retained copies. */
+  participantCount?: number;
+  sourcePeopleCount?: number;
+  sourcePeople?: Array<{ name: string; relation: string; avatarText: string }>;
   id: string;
   familyId: string;
   /** 同一账号内不重名（去掉首尾空格后比较，不含已删除的故事）。 */

@@ -137,12 +137,28 @@ test('read permission alone, guessed chapters, stale revisions and caller-suppli
   }
   const f=await setup();await assert.rejects(receiveTextCopy(f.repo,f.stranger,f.input, {approveText:async()=>true}));
 });
-test('missing or unauthorized photos and backdrops reject the entire copy instead of silently dropping media',async()=>{
-  for(const modify of [c=>{c.content.push({photoId:'photo-original'});},c=>{c.backdropImageId='family_owner_img_req-example12';}]){
+test('existing unauthorized photos and backdrops reject the copy while missing or deleted legacy refs are skipped',async()=>{
+  for(const mode of ['unmoderated-photo','bad-backdrop']){
     const f=await setup(),draft=f.tables.get('biography_drafts:family_owner_revision-source').revision.draft;
-    modify(draft.chapters[1]);Object.assign(draft,core.flatten(draft.chapters));const before=structuredClone(f.tables);
+    if(mode==='unmoderated-photo'){
+      draft.chapters[1].content.push({photoId:'photo-pending'});
+      f.tables.set('photos:family_owner__photo-pending',{familyId:'family_owner',photoId:'photo-pending',_openid:'owner',displayFileID:'cloud://env/user-photos/family_owner/photo-pending/display.jpg',moderation:{ok:false,suggest:'review'}});
+    }else{
+      draft.chapters[1].backdropImageId='family_owner_img_req-example12';
+      f.tables.set('story_images:family_owner_img_req-example12',{familyId:'family_owner',storyId:'story-original',chapterId:'chapter-three',purpose:'backdrop',moderation:'pending',fileID:'cloud://env/story-images/family_owner/story-original/req-example12.jpg'});
+    }
+    Object.assign(draft,core.flatten(draft.chapters));const before=structuredClone(f.tables);
     await assert.rejects(receiveTextCopy(f.repo,f.reader,f.input, {approveText:async()=>true}),{code:'STORY_FORBIDDEN'});assert.deepEqual(f.tables,before);
   }
+  const f=await setup(),draft=f.tables.get('biography_drafts:family_owner_revision-source').revision.draft;
+  draft.chapters[1].content.push({photoId:'photo-missing-legacy'});
+  draft.chapters[1].backdropImageId='family_owner_img_req-deleted123';
+  f.tables.set('story_images:family_owner_img_req-deleted123',{familyId:'family_owner',storyId:'story-original',chapterId:'chapter-three',purpose:'backdrop',moderation:'pass',deletedAtMs:1,fileID:'cloud://env/story-images/family_owner/story-original/req-deleted123.jpg'});
+  Object.assign(draft,core.flatten(draft.chapters));
+  const result=await receiveTextCopy(f.repo,f.reader,f.input, {approveText:async()=>true});
+  assert.ok(result.firstChapterId,'returns firstChapterId for direct open');
+  const savedContent=copied(f).revision.draft.chapters[0].content;
+  assert.equal(savedContent.some(block=>block.photoId!==undefined),false,'missing or deleted legacy images are skipped without bad blocks');
 });
 test('duplicate target title, target version conflict and transactional write failure leave no partial copy',async()=>{
   for(const mode of ['title','version','failure']){
@@ -165,7 +181,9 @@ test('identity and source access are checked inside the write transaction',async
 test('completed replay cannot bypass identity revocation or resurrect a deleted destination',async()=>{
   const f=await setup();await receiveTextCopy(f.repo,f.reader,f.input, {approveText:async()=>true});
   f.tables.get('stories:family_reader_story-copy').deletedAt='2026-09-18';
-  assert.equal((await receiveTextCopy(f.repo,f.reader,f.input, {approveText:async()=>true})).alreadyReceived,true);
+  const replayed=await receiveTextCopy(f.repo,f.reader,f.input, {approveText:async()=>true});
+  assert.equal(replayed.alreadyReceived,true);
+  assert.equal(replayed.deleted,true);
   assert.equal(f.tables.get('stories:family_reader_story-copy').deletedAt,'2026-09-18');
   f.tables.get('story_identity_aliases:'+f.reader.aliasId).status='revoked';
   await assert.rejects(receiveTextCopy(f.repo,f.reader,f.input, {approveText:async()=>true}),{code:'STORY_FORBIDDEN'});
@@ -249,4 +267,59 @@ test('a rejected return preserves private edits and creates no recipient-visible
  const input={storyId:copy.story.id,revisionId:copy.story.currentRevisionId,expectedVersion:copy.story.version,chapterId,requestId:'return-outgoing-test'};
  await assert.rejects(sendOwnReturn(f.repo,f.reader,input,{approveText:async()=>false}),{code:'CONTENT_REJECTED'});
  assert.deepEqual(f.tables,before);
+});
+
+test('authorized copy preserves source introduction and writingMode, and moderates introduction',async()=>{
+ const f=await setup();
+ const srcStory=f.tables.get('stories:family_owner_story-original');
+ srcStory.writingMode='creative';
+ f.tables.get('biography_drafts:family_owner_revision-source').revision.draft.introduction='这是原书的专属简介。';
+ const before=structuredClone(f.tables);
+ await assert.rejects(receiveTextCopy(f.repo,f.reader,f.input,{approveText:async text=>!text.includes('专属简介')}),{code:'CONTENT_REJECTED'});
+ assert.deepEqual(f.tables,before);
+ await receiveTextCopy(f.repo,f.reader,f.input,{approveText:async()=>true});
+ const {story,revision}=copied(f);
+ assert.equal(story.writingMode,'creative');
+ assert.equal(revision.draft.introduction,'这是原书的专属简介。');
+});
+
+test('flow.state exposes sourcePolicyRequired and fills missing introduction for authorized legacy copies only',async()=>{
+ const {createHandlers}=require('../cloudfunctions/storyBooks/flow');
+ const f=await setup();
+ f.tables.get('biography_drafts:family_owner_revision-source').revision.draft.introduction='我是流动的，不同的人构成了不同的我。';
+ // Set distinct owner display names so we verify senderName uses the source owner, not the recipient.
+ f.tables.set('user_accounts:'+f.owner.accountId,{accountId:f.owner.accountId,displayName:'岱',avatarText:'岱',status:'active'});
+ f.tables.set('user_accounts:'+f.reader.accountId,{accountId:f.reader.accountId,displayName:'Jane',avatarText:'J',status:'active'});
+ f.tables.set('family_members:family_reader_owner',{familyId:'family_reader',memberId:'owner',id:'owner',name:'岱',relation:'自己',avatarText:'岱',role:'owner',kind:'recording-profile'});
+ f.tables.set('family_members:family_owner_member-mom',{familyId:'family_owner',memberId:'member-mom',id:'member-mom',name:'妈妈',relation:'母亲',avatarText:'妈',role:'contributor',kind:'person'});
+ const srcStory=f.tables.get('stories:family_owner_story-original');
+ srcStory.protagonistMemberIds=['member-mom'];
+ await receiveTextCopy(f.repo,f.reader,f.input,{approveText:async()=>true});
+ const copy=copied(f);
+ assert.equal(f.tables.get('story_copies:'+copy.story.receivedSources[0].copyId)?.senderName,'岱','story_copies.senderName should record the source author');
+ // Simulate an older copy persisted before introduction copying existed.
+ delete f.tables.get('biography_drafts:family_reader_'+copy.story.currentRevisionId).revision.draft.introduction;
+ const handlers=createHandlers(f.repo);
+ // Also verify contribution projection directly with a synthetic protected memory.
+ f.tables.set('memories:family_reader_memory-copy-test',{
+  familyId:'family_reader',frontendContributionId:'memory-copy-test',id:'memory-copy-test',
+  authorMemberId:'owner',text:'受保护测试记忆',scope:'personal',visibility:'private',reviewStatus:'confirmed',
+  createdAt:'2026-12-26T05:00:00Z',sourcePolicyRequired:true,
+ });
+ const withMemory=await handlers.state(f.reader,{view:'home'});
+ assert.equal(withMemory.members.find(m=>m.role==='owner').name,'Jane','owner member name should align with account displayName');
+ assert.equal(withMemory.members.find(m=>m.role==='owner').avatarText,'J');
+ assert.equal(withMemory.contributions.find(m=>m.id==='memory-copy-test').sourcePolicyRequired,true);
+ const rev=withMemory.manuscriptRevisions.find(r=>r.id===copy.story.currentRevisionId);
+ assert.equal(rev.draft.introduction,'我是流动的，不同的人构成了不同的我。');
+ const loadedCopy=withMemory.stories.find(s=>s.id===copy.story.id);
+ assert.equal(loadedCopy.sourcePeopleCount,1);
+ assert.equal(loadedCopy.sourcePeople[0].name,'妈妈');
+ // Once read grant is revoked, flow.state must not enrich introduction or source people.
+ for(const [key,row] of f.tables.entries()){
+  if(key.startsWith('story_grants:'))row.status='revoked';
+ }
+ const revoked=await handlers.state(f.reader,{view:'home'});
+ assert.equal(revoked.manuscriptRevisions.find(r=>r.id===copy.story.currentRevisionId).draft.introduction,undefined);
+ assert.equal(revoked.stories.find(s=>s.id===copy.story.id).sourcePeopleCount,undefined);
 });

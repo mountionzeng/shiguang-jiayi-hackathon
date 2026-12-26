@@ -14,10 +14,16 @@ export function stageBookPeople(state:FamilyRoomState|undefined,storyId:string) 
     ids.add(memory.authorMemberId);
     for(const id of memory.relatedMemberIds || [])ids.add(id);
   }
-  entry={storyId,familyId:story.familyId,title:story.title,scope:cachedAccountScope(),at:Date.now(),
-    people:state.members.filter(member=>!member.deletedAt && ids.has(member.id)).map(member=>({
-      id:member.id,name:member.name,relation:member.relation,avatarText:member.avatarText,isOwner:member.role==='owner',
-    }))};
+  const people=state.members.filter(member=>!member.deletedAt && ids.has(member.id)).map(member=>({
+    id:member.id,name:member.name,relation:member.relation,avatarText:member.avatarText,isOwner:member.role==='owner',
+  }));
+  const seenNames=new Set(people.map(person=>person.name));
+  for(const [index,person] of (story.sourcePeople || []).entries()) {
+    if(!person?.name || seenNames.has(person.name))continue;
+    seenNames.add(person.name);
+    people.push({id:'source:'+index,name:person.name,relation:person.relation || '原书人物',avatarText:person.avatarText || Array.from(person.name)[0] || '忆',isOwner:false});
+  }
+  entry={storyId,familyId:story.familyId,title:story.title,scope:cachedAccountScope(),at:Date.now(),people};
 }
 export function takeBookPeople(storyId:string):Entry|undefined {
   const value=entry;entry=undefined;

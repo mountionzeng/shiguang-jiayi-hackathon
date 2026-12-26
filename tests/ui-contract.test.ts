@@ -106,3 +106,11 @@ test("the film page exposes version switching and one-shot editing controls", ()
   assert.match(styles, /\.film-textarea\s*\{/);
   assert.match(styles, /\.film-version-current\s*\{/);
 });
+
+test("home renders friend letters before the daily question only when letters exist", () => {
+  const lettersIndex = homeMarkup.indexOf('wx:if="{{friendLetters.length}}" class="friend-letters"');
+  const recommendedIndex = homeMarkup.indexOf('<view class="recommended"');
+  assert.ok(lettersIndex >= 0, "friend-letters block keeps wx:if condition");
+  assert.ok(recommendedIndex >= 0, "recommended block exists");
+  assert.ok(lettersIndex < recommendedIndex, "friend-letters appears before daily question");
+});

@@ -250,7 +250,7 @@ module.exports = {status: status};
           <text class="chapter-arrow" aria-hidden="true">›</text>
         </view>
       </view>
-      <button wx:if="{{!protectedCopy}}" class="contents-add-inline" data-action="new-chapter" bindtap="selectTool" disabled="{{saving || generating}}"><view class="action-icon icon-new" aria-hidden="true"></view>新建章节</button>
+      <button class="contents-add-inline" data-action="new-chapter" bindtap="selectTool" disabled="{{saving || generating}}"><view class="action-icon icon-new" aria-hidden="true"></view>新建章节</button>
       <block wx:if="{{unassigned.length}}">
         <view class="contents-section serif">还没写进书的记忆<text class="contents-count">最近的在前</text></view>
         <view class="contents-memory" wx:for="{{unassigned}}" wx:key="id">

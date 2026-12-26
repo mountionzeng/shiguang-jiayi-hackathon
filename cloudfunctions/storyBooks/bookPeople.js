@@ -20,7 +20,7 @@ async function bookPeople(repo, story, invitations, members) {
   for (const invitation of invitations) if (invitation.memberId) ids.add(invitation.memberId);
   const available = members.filter(member => member && member.familyId === story.familyId && !member.deletedAt).map(member => ({
     id: member.memberId || member.id, name: member.name, relation: member.relation,
-    avatarText: member.avatarText, isOwner: member.role === 'owner',
+    avatarText: member.avatarText, isOwner: member.role === 'owner', bound: Boolean(member.accountId),
   }));
   return {people:available.filter(member => ids.has(member.id)),availablePeople:available.filter(member => !member.isOwner)};
 }

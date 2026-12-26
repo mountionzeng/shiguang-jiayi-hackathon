@@ -1,5 +1,6 @@
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
-import { sharedReadPath, storySharing, type FriendLetter } from '../../services/storySharing';
+import { loadCurrentAccount } from '../../services/accountService';
+import { sharedReadPath, storySharing, type FriendLetter, type SharedBook } from '../../services/storySharing';
 import {dailyQuestionAvailable, dailyQuestionCache, dailyFailureText, generateDailyQuestion} from "../../services/dailyQuestion";
 import {homeReturnNotice, loadPendingReturns} from "../../services/storyReturnsInbox";
 import {hasAiConsent, requestAiConsent} from "../../services/aiConsent";
@@ -69,6 +70,8 @@ interface BookSlideView {
   bookArtUrl?: string;
   sharedCoverUrl?: string;
   hasSourceUpdate?: boolean;
+  sharedFamilyId?: string;
+  sharedStoryId?: string;
   memoryCount: number;
   chapterCount: number;
   peopleCount: number;
@@ -196,7 +199,7 @@ function bookSlidesFor(input: {
       coverUrl: "",
       memoryCount: story.memoryIds.length,
       chapterCount: story.chapterCount,
-      peopleCount: peopleCountFor(memories, input.activeMemberIds),
+      peopleCount: coverStory?.participantCount ?? Math.max(peopleCountFor(memories, input.activeMemberIds), coverStory?.sourcePeopleCount ?? 0),
     };
   });
 
@@ -235,6 +238,65 @@ function bookSlidesFor(input: {
   }
 
   return slides;
+}
+
+function sharedBookSlides(books: SharedBook[]): BookSlideView[] {
+  return books.map((book) => ({
+    key: `shared:${book.id}`,
+    title: book.title,
+    subtitle: `${book.ownerName}分享 · ${book.chapterCount} 章`,
+    storyTitle: "",
+    storyKey: "",
+    storyId: "",
+    sharedFamilyId: book.familyId,
+    sharedStoryId: book.storyId,
+    manuscriptMemberId: "",
+    coverImageId: "",
+    coverUrl: "",
+    memoryCount: 0,
+    chapterCount: book.chapterCount,
+    peopleCount: 0,
+  }));
+}
+
+function mergeBookSlides(owned: BookSlideView[], shared: BookSlideView[]): BookSlideView[] {
+  const onlyEmptyLoose = owned.length === 1 && owned[0].key === "loose" && owned[0].memoryCount === 0;
+  return onlyEmptyLoose && shared.length ? [...shared, ...owned] : [...owned, ...shared];
+}
+
+function receivedSourceKeys(stories?: FamilyRoomState["stories"]): Set<string> {
+  const keys = new Set<string>();
+  for (const story of stories ?? []) {
+    if (story.deletedAt) continue;
+    for (const src of story.receivedSources ?? []) {
+      if (src.sourceFamilyId && src.sourceStoryId) keys.add(`${src.sourceFamilyId}:${src.sourceStoryId}`);
+    }
+  }
+  return keys;
+}
+
+function visibleSharedBooks(books: SharedBook[], stories?: FamilyRoomState["stories"]): SharedBook[] {
+  const copied = receivedSourceKeys(stories);
+  return copied.size ? books.filter(book => !copied.has(book.id)) : books;
+}
+
+function prioritizeFriendLetters(letters: FriendLetter[], slide?: BookSlideView, stories?: FamilyRoomState["stories"]): FriendLetter[] {
+  if (!slide || letters.length < 2) return letters;
+  const matchedSources = new Set<string>();
+  if (slide.sharedFamilyId && slide.sharedStoryId) matchedSources.add(`${slide.sharedFamilyId}:${slide.sharedStoryId}`);
+  if (slide.storyId) {
+    const owned = (stories ?? []).find(story => story.id === slide.storyId && !story.deletedAt);
+    for (const src of owned?.receivedSources ?? []) {
+      if (src.sourceFamilyId && src.sourceStoryId) matchedSources.add(`${src.sourceFamilyId}:${src.sourceStoryId}`);
+    }
+  }
+  const matches = (letter: FriendLetter) => matchedSources.has(`${letter.familyId}:${letter.storyId}`)
+    || (Boolean(slide.storyId) && letter.storyId === slide.storyId);
+  return [...letters.filter(matches), ...letters.filter((letter) => !matches(letter))];
+}
+
+function isProtectedMemory(memory?: MemoryContribution): boolean {
+  return Boolean(memory?.sourcePolicyRequired || memory?.id?.startsWith("memory-copy-"));
 }
 
 function latestContribution(
@@ -323,8 +385,15 @@ function dailyQuestionPlacement(state: FamilyRoomState | undefined, storyId: str
   const hits = anchor.length >= 4 ? chapters.filter(item => chapterPlainText(item).includes(anchor)) : [];
   // 题目依据某段记忆时，显式的章级归属最可靠；章节正文出的题没有记忆 id，才靠逐字原文唯一命中反查。
   const chapter = byMemory ?? (hits.length === 1 ? hits[0] : undefined);
+  if (story.sourcePolicyRequired && !chapter) return "";
+  const matchedBlock = chapter && anchor.length >= 4
+    ? chapter.content.find(item => typeof item.text === "string" && item.text.includes(anchor))
+    : undefined;
   const query = ["storyId=" + encodeURIComponent(story.id)];
-  if (chapter) query.push("chapterId=" + encodeURIComponent(chapter.id), "chapterTitle=" + encodeURIComponent(chapter.title || ""));
+  if (chapter) {
+    query.push("chapterId=" + encodeURIComponent(chapter.id), "chapterTitle=" + encodeURIComponent(chapter.title || ""));
+    if (matchedBlock?.blockId) query.push("blockId=" + encodeURIComponent(matchedBlock.blockId));
+  }
   return query.join("&");
 }
 
@@ -383,21 +452,76 @@ Page({
     hasRecentStories: false,
   },
 
+  accountAvatarText: "",
+  accountSequence: 0,
+  ownedSlides: [] as BookSlideView[],
+  sharedBooks: [] as SharedBook[],
+  allFriendLetters: [] as FriendLetter[],
   sharesSequence: 0,
   friendLettersSequence: 0,
+  activeSharedSlide(): BookSlideView | undefined {
+    const slide = (this.data.bookSlides as BookSlideView[])[this.data.activeBookIndex];
+    return slide?.sharedFamilyId && slide.sharedStoryId ? slide : undefined;
+  },
+  applyBooksAndLetters(preferredKey?: string) {
+    const owned = this.ownedSlides.length ? this.ownedSlides : (this.data.bookSlides as BookSlideView[]).filter(slide => !slide.sharedFamilyId);
+    const filteredShared = visibleSharedBooks(this.sharedBooks, this.roomSnapshot?.stories);
+    const merged = mergeBookSlides(owned, sharedBookSlides(filteredShared));
+    const currentKey = preferredKey ?? (this.data.bookSlides as BookSlideView[])[this.data.activeBookIndex]?.key;
+    const onlyEmptyLoose = owned.length === 1 && owned[0].key === "loose" && owned[0].memoryCount === 0;
+    const targetIndex = (onlyEmptyLoose && filteredShared.length && (!currentKey || currentKey === "loose"))
+      ? 0
+      : Math.max(0, currentKey ? merged.findIndex(slide => slide.key === currentKey) : 0);
+    const active = merged[targetIndex] ?? merged[0];
+    const patch: Record<string, unknown> = {
+      friendLetters: prioritizeFriendLetters(this.allFriendLetters, active, this.roomSnapshot?.stories),
+    };
+    if (merged.length && (filteredShared.length || (this.data.bookSlides as BookSlideView[]).some(slide => slide.sharedFamilyId))) {
+      patch.bookSlides = merged;
+      patch.activeBookIndex = targetIndex;
+      if (active) {
+        Object.assign(patch, {
+          coverTitle: active.title,
+          coverSubtitle: active.subtitle,
+          coverUrl: active.coverUrl,
+          coverImageId: active.coverImageId,
+          storyKey: active.storyKey,
+          storyId: active.storyId,
+          storyMemoryCount: active.memoryCount,
+          storyChapterCount: active.chapterCount,
+          storyPeopleCount: active.peopleCount,
+          storyManuscriptMemberId: active.manuscriptMemberId,
+          currentStoryTitle: active.storyTitle,
+          currentStoryLabel: active.title || "先随便聊聊",
+        });
+      }
+    }
+    this.setData(patch);
+  },
   async refreshFriendLetters() {
     const sequence = ++this.friendLettersSequence;
-    this.setData({ friendLetters: [] });
     try {
-      const letters = await storySharing.friendLetters();
-      if (sequence === this.friendLettersSequence) this.setData({ friendLetters: letters });
+      const feed = await storySharing.homeFeed();
+      if (sequence !== this.friendLettersSequence) return;
+      this.allFriendLetters = feed.letters;
+      this.sharedBooks = feed.sharedBooks;
+      this.applyBooksAndLetters();
     } catch (error) {
       if (sequence === this.friendLettersSequence) logLoadError("friend-letters", error);
     }
   },
   openFriendLetter(event: { currentTarget: { dataset: { id: string } } }) {
     const letter = this.data.friendLetters.find(item => item.id === event.currentTarget.dataset.id);
-    if (letter) wx.navigateTo({ url: sharedReadPath(letter.familyId, letter.storyId, letter.chapterId) });
+    if (letter) {
+      wx.navigateTo({
+        url: sharedReadPath(letter.familyId, letter.storyId, letter.chapterId, {
+          direction: letter.direction,
+          sourceFamilyId: letter.sourceFamilyId,
+          sourceStoryId: letter.sourceStoryId,
+          targetChapterId: letter.targetChapterId,
+        }),
+      });
+    }
   },
   async refreshShares() {
     const sequence = ++this.sharesSequence;
@@ -407,7 +531,20 @@ Page({
   openSharedPerson(event: { currentTarget: { dataset: { account: string } } }) {
     wx.navigateTo({ url: '/pages/room/room?account=' + encodeURIComponent(event.currentTarget.dataset.account) });
   },
+  async refreshAccountAvatar() {
+    const sequence = ++this.accountSequence;
+    try {
+      const account = await loadCurrentAccount();
+      if (sequence !== this.accountSequence) return;
+      const avatar = account.avatarText || Array.from(account.displayName)[0] || "";
+      if (avatar) {
+        this.accountAvatarText = avatar;
+        this.setData({ ownerAvatarText: avatar });
+      }
+    } catch { /* Offline or unlinked account falls back to local member avatar. */ }
+  },
   onShow() {
+    void this.refreshAccountAvatar();
     void this.refreshFriendLetters();
     void this.refreshShares();
     this.setData({ bookOpening: false });
@@ -415,6 +552,7 @@ Page({
   },
 
   onHide() {
+    this.accountSequence++;
     this.friendLettersSequence++;
     this.sharesSequence++;
     this.dailyRequestId += 1;
@@ -453,7 +591,7 @@ Page({
       ? pool.filter(memory => storedStory.memoryIds.includes(memory.id))
       : pool.filter((memory) => contributionStoryTitle(memory) === currentStoryTitle);
     const recommendedQuestion = recommendedQuestionFor(
-      latestContribution(inCurrentStory),
+      latestContribution(inCurrentStory.filter(memory => !isProtectedMemory(memory))),
       this.recommendationOffset,
     );
     const recentStories = recentStoriesFor(visiblePool);
@@ -471,8 +609,14 @@ Page({
       looseMemories: inCurrentStory,
     });
     const currentKey = currentStory?.key ?? (currentStoryTitle ? `new:${currentStoryTitle}` : "loose");
-    const activeBookIndex = Math.max(0, bookSlides.findIndex((slide) => slide.key === currentKey));
-    const activeBook = bookSlides[activeBookIndex] ?? bookSlides[0];
+    this.ownedSlides = bookSlides;
+    const filteredShared = visibleSharedBooks(this.sharedBooks, currentState.stories);
+    const mergedSlides = mergeBookSlides(bookSlides, sharedBookSlides(filteredShared));
+    const onlyEmptyLoose = bookSlides.length === 1 && bookSlides[0].key === "loose" && bookSlides[0].memoryCount === 0;
+    const activeBookIndex = onlyEmptyLoose && filteredShared.length && (!currentKey || currentKey === "loose")
+      ? 0
+      : Math.max(0, mergedSlides.findIndex((slide) => slide.key === currentKey));
+    const activeBook = mergedSlides[activeBookIndex] ?? mergedSlides[0];
 
     if (coverRefreshId !== this.coverRefreshId) return;
     this.roomSnapshot = currentState;
@@ -494,7 +638,7 @@ Page({
       homeLoading:false, homeLoadError:false,
       coverUrl: activeBook?.coverUrl || "", coverImageId: activeBook?.coverImageId || "",
       hasProfile: Boolean(owner),
-      ownerAvatarText: owner?.avatarText ?? "",
+      ownerAvatarText: this.accountAvatarText || owner?.avatarText || "",
       coverTitle: activeBook?.title || "先随便聊聊",
       coverSubtitle: activeBook?.subtitle || "先说一句，聊完再放进故事",
       storyKey: activeBook?.storyKey ?? "",
@@ -504,7 +648,8 @@ Page({
       storyPeopleCount: activeBook?.peopleCount ?? 0,
       storyManuscriptMemberId: activeBook?.manuscriptMemberId ?? "",
       activeBookIndex,
-      bookSlides,
+      bookSlides: mergedSlides,
+      friendLetters: prioritizeFriendLetters(this.allFriendLetters, activeBook, currentState.stories),
       storyOptions: storyOptionsFor(shelf, currentStoryTitle),
       currentStoryTitle,
       currentStoryLabel: activeBook?.title || "先随便聊聊",
@@ -631,8 +776,10 @@ Page({
     const slide = (this.data.bookSlides as BookSlideView[])[index];
     if (!slide || index === this.data.activeBookIndex) return;
     this.dailyRequestId += 1;
-    saveCurrentStoryTitle(slide.storyTitle);
-    saveCurrentStoryId(slide.storyId || "");
+    if (!slide.sharedFamilyId) {
+      saveCurrentStoryTitle(slide.storyTitle);
+      saveCurrentStoryId(slide.storyId || "");
+    }
     this.recommendationOffset = 0;
     this.dailyQuestionAnchor = "";
     const state = this.roomSnapshot;
@@ -641,9 +788,10 @@ Page({
       ? storyShelf(state).find(story => story.key === slide.key) : undefined;
     const memories = selectedStory ? pool.filter(memory => selectedStory.memoryIds.includes(memory.id))
       : pool.filter(memory => contributionStoryTitle(memory) === slide.storyTitle);
-    const recommended = recommendedQuestionFor(latestContribution(memories), this.recommendationOffset);
+    const recommended = recommendedQuestionFor(latestContribution(memories.filter(memory => !isProtectedMemory(memory))), this.recommendationOffset);
     this.setData({
       activeBookIndex: index,
+      friendLetters: prioritizeFriendLetters(this.allFriendLetters, slide, this.roomSnapshot?.stories),
       storyChooserOpen: false,
       coverTitle: slide.title,
       coverSubtitle: slide.subtitle,
@@ -759,11 +907,15 @@ Page({
   },
 
   openStoryMemories() {
+    const shared = this.activeSharedSlide();
+    if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     wx.navigateTo({ url: this.storyUrl() });
   },
 
   /** 这个故事整理好的章节；还没整理过就先打开这个故事。 */
   openStoryChapters() {
+    const shared = this.activeSharedSlide();
+    if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     if (this.data.storyId) {
       saveCurrentStoryId(this.data.storyId);
       stageRoomStateForBook(this.roomSnapshot);
@@ -782,6 +934,8 @@ Page({
   },
 
   openStoryImages() {
+    const shared = this.activeSharedSlide();
+    if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     const query = this.data.storyId ? 'storyId=' + encodeURIComponent(this.data.storyId)
       : this.data.storyManuscriptMemberId ? 'memberId=' + encodeURIComponent(this.data.storyManuscriptMemberId) : '';
     if (!query) { wx.showToast({title:'先为这个故事整理一个章节，再添加图像',icon:'none'}); return; }
@@ -796,6 +950,8 @@ Page({
 
   /** 人物名单与正在查看的书绑定，授权由云端重新确认。 */
   openPeople() {
+    const shared = this.activeSharedSlide();
+    if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     stageRoomStateForRoom(this.roomSnapshot);
     if (this.data.storyId) stageBookPeople(this.roomSnapshot,this.data.storyId);
     const url = "/pages/room/room" + (this.data.storyId ? "?storyId=" + encodeURIComponent(this.data.storyId) : "");
@@ -821,14 +977,13 @@ Page({
       return;
     }
     const story = state.stories?.find(story => story.id === this.data.storyId && !story.deletedAt);
-    if (story?.sourcePolicyRequired) return;
     const memoryId = this.data.recommendedSourceId;
     if (!story && !memoryId) {
       this.setData({dailyStatus: "留下一段记忆后，小忆会顺着你的故事来问"});
       return;
     }
     const memories = memoryPool(state.contributions).filter(memory => story ? story.memoryIds.includes(memory.id) : memory.id === memoryId);
-    const version = JSON.stringify([story?.currentRevisionId, story?.version, story?.updatedAt, memories.map(memory => [memory.id,memory.text]), state.manuscriptRevisions?.find(revision => revision.id === story?.currentRevisionId)?.draft]);
+    const version = JSON.stringify([story?.currentRevisionId, story?.version, story?.updatedAt, story?.sourcePolicyRequired ? 'v2-perspective' : '', memories.map(memory => [memory.id,memory.text]), state.manuscriptRevisions?.find(revision => revision.id === story?.currentRevisionId)?.draft]);
     const scope = story ? `${story.familyId}:${story.id}` : `memory:${memoryId}`;
     const requestId = ++this.dailyRequestId;
     this.setData({dailyLoading:true, dailyStatus:""});
@@ -837,9 +992,14 @@ Page({
         generateDailyQuestion(story ? {storyId:story.id} : {memoryId}, previous, manual,topics));
       if (requestId !== this.dailyRequestId) return;
       this.dailyQuestionAnchor = question.anchor || "";
+      const recommendedQuestionContext = question.sourceAuthor
+        ? `从${question.sourceAuthor}写的「${question.anchor}」接着聊`
+        : question.sourceAuthor === '' || !story?.sourcePolicyRequired
+          ? `从你写的「${question.anchor}」接着聊`
+          : `从故事里的「${question.anchor}」接着聊`;
       this.setData({dailyAi:true, hasRecommendedQuestion:true, recommendedQuestion:question.text,
         recommendedSourceId:question.sourceId, recommendedDimension:question.dimension,
-        recommendedStoryTitle:this.data.currentStoryTitle, recommendedQuestionContext:`从你写的「${question.anchor}」接着聊`,
+        recommendedStoryTitle:this.data.currentStoryTitle, recommendedQuestionContext,
         dailyStatus:"已结合保存的故事更新"});
     } catch (error) {
       if (requestId !== this.dailyRequestId) return;
@@ -871,7 +1031,7 @@ Page({
     const inCurrentStory = storedStory
       ? pool.filter(memory => storedStory.memoryIds.includes(memory.id))
       : pool.filter(memory => contributionStoryTitle(memory) === this.data.currentStoryTitle);
-    const recommended = recommendedQuestionFor(latestContribution(inCurrentStory), this.recommendationOffset);
+    const recommended = recommendedQuestionFor(latestContribution(inCurrentStory.filter(memory => !isProtectedMemory(memory))), this.recommendationOffset);
     this.setData({
       dailyAi: false,
       dailyQuestion: dailyQuestionFor(this.recommendationOffset),
@@ -897,15 +1057,17 @@ Page({
 
   continueRecommendedQuestion() {
     const sourceId = this.data.recommendedSourceId || "";
-    if (!sourceId && !this.data.dailyAi) {
+    const source = sourceId ? this.roomSnapshot?.contributions.find(memory => memory.id === sourceId) : undefined;
+    const safeSourceId = isProtectedMemory(source) || sourceId.startsWith("memory-copy-") ? "" : sourceId;
+    if (!safeSourceId && !this.data.dailyAi && !this.data.recommendedQuestion) {
       wx.showToast({ title: "还没有可追问的记忆", icon: "none" });
       return;
     }
 
     // 把用户点的这个问题、以及它所属的书和章一起带过去。
-    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, this.data.recommendedStoryTitle, sourceId, this.dailyQuestionAnchor);
+    const placement = dailyQuestionPlacement(this.roomSnapshot, this.data.storyId, this.data.recommendedStoryTitle, safeSourceId, this.dailyQuestionAnchor);
     wx.navigateTo({
-      url: interviewUrl(sourceId, this.data.recommendedStoryTitle || "", {
+      url: interviewUrl(safeSourceId, this.data.recommendedStoryTitle || "", {
         text: this.data.recommendedQuestion || "",
         dimension: this.data.recommendedDimension || "",
       }) + (placement ? `&${placement}` : ""),
@@ -917,8 +1079,17 @@ Page({
   }) {
     const storyTitle = event.currentTarget.dataset.title || "";
     const sourceId = event.currentTarget.dataset.id || "";
+    const source = sourceId ? this.roomSnapshot?.contributions.find(memory => memory.id === sourceId) : undefined;
     // 接着聊哪个故事，首页回来时就停在哪个故事。
     saveCurrentStoryTitle(storyTitle);
+    if (isProtectedMemory(source) || sourceId.startsWith("memory-copy-")) {
+      wx.navigateTo({
+        url: storyTitle
+          ? `/pages/interview/interview?storyTitle=${encodeURIComponent(storyTitle)}`
+          : "/pages/interview/interview?memoryType=memoir",
+      });
+      return;
+    }
     wx.navigateTo({ url: interviewUrl(sourceId, storyTitle) });
   },
   onShareAppMessage() { return { title: "拾光家忆｜把重要的故事慢慢写下来", path: "/pages/index/index" }; },

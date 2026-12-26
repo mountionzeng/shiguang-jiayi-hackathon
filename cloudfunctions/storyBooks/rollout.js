@@ -6,6 +6,15 @@
  * 接纳记录由 inviteAccept 在同一个事务里写入，客户端不能直写。
  */
 const ADMISSIONS = 'story_rollout_admissions';
+const FAMILY_ID_RE = /^family_[0-9A-Za-z_-]{1,120}$/;
+
+function createCanaryGate(familyIds, allowAll = false) {
+  const allowed = new Set(familyIds || []);
+  if (!allowAll && !allowed.has('*')) return allowed;
+  return {
+    has: familyId => typeof familyId === 'string' && FAMILY_ID_RE.test(familyId),
+  };
+}
 
 async function isAdmitted(reader, familyId) {
   const record = await reader.get(ADMISSIONS, familyId);
@@ -16,4 +25,4 @@ async function isRolledOut(reader, canary, familyId) {
   return canary.has(familyId) || await isAdmitted(reader, familyId);
 }
 
-module.exports = { ADMISSIONS, isAdmitted, isRolledOut };
+module.exports = { ADMISSIONS, isAdmitted, isRolledOut, createCanaryGate };

@@ -89,6 +89,7 @@ interface InterviewLoadOptions {
   storyId?: string;
   chapterId?: string;
   chapterTitle?: string;
+  blockId?: string;
   sourceId?: string;
   storyTitle?: string;
   memoryType?: string;
@@ -263,6 +264,7 @@ Page({
   sourceStoryTitle:"",
   sourceChapterId:"",
   sourceChapterTitle:"",
+  sourceBlockId:"",
   sessionInitializing: false,
   sourceText: "",
   researchText: "",
@@ -299,6 +301,7 @@ Page({
     this.sourceStoryId = requestedStoryId;
     this.sourceChapterId = decodeQueryValue(options.chapterId);
     this.sourceChapterTitle = decodeQueryValue(options.chapterTitle);
+    this.sourceBlockId = decodeQueryValue(options.blockId);
     const requestedStory = !sharedFamilyId && requestedStoryId
       ? (state.stories ?? []).find(story => story.id === requestedStoryId && !story.deletedAt)
       : undefined;
@@ -369,6 +372,7 @@ Page({
         ? "先把这一刻想到的留下来吧。几句话也可以，聊完后再决定放进哪个故事。"
         : `${requestedQuestion || question.text}\n想到自己、家人或朋友都可以。先慢慢讲，聊完后再决定放进哪个故事。`;
 
+    const selectableStory = requestedStory?.sourcePolicyRequired ? undefined : requestedStory;
     this.setData({
       captureEntry,
       memberName: member.name,
@@ -379,15 +383,15 @@ Page({
       askedDimensions: requestedQuestion && requestedDimension ? [requestedDimension] : [],
       dateLabel: today(),
       storyTitle,
-      storyId: requestedStory?.id || "",
+      storyId: selectableStory?.id || "",
       writingMode: requestedStory?.writingMode || "creative",
-      selectedStoryKey: requestedStory?.id || "",
+      selectedStoryKey: selectableStory?.id || "",
       storyOptions: sharedFamilyId
         ? storyOptionsFor(state.contributions, storyTitle, true, (state.deletedStories ?? []).map(story => story.title))
         : storyShelf(state).filter(item => !state.stories?.some(story => story.id === item.storyId && story.sourcePolicyRequired)).map(item => ({
           key: item.key, storyId: item.storyId, memberId: item.storyId ? undefined : item.manuscriptMemberId,
           title: item.title, count: item.memoryIds.length, chapterCount: item.chapterCount,
-          selected: requestedStory ? item.storyId === requestedStory.id : false,
+          selected: selectableStory ? item.storyId === selectableStory.id : false,
         })),
       relatedOptions: memberOptionsFor(state.members, member.id),
       audienceOptions: memberOptionsFor(state.members, member.id),
@@ -536,6 +540,7 @@ Page({
       params.push("storyId=" + encodeURIComponent(this.sourceStoryId));
       if(this.sourceChapterId)params.push("chapterId=" + encodeURIComponent(this.sourceChapterId));
       if(this.sourceChapterTitle)params.push("chapterTitle=" + encodeURIComponent(this.sourceChapterTitle));
+      if(this.sourceBlockId)params.push("blockId=" + encodeURIComponent(this.sourceBlockId));
     }
     wx.navigateTo({url:"/pages/book/book?" + params.join("&"),
       fail:()=>wx.showToast({title:"文章已保留，打开书籍失败，请重试",icon:"none"})});

@@ -1,27 +1,95 @@
-import {storySharing,SharedChapter,sharingHome,invitationPath} from '../../../../services/storySharing';
+import {storySharing,SharedChapter,CollabUpdate,sharingHome,invitationPath} from '../../../../services/storySharing';
 import {newStoryId} from '../../../../services/storyRecords';
 import {saveCurrentStoryId} from '../../../../services/storySelection';
 import {copyRequestId,storyCopies} from '../../../../services/storyCopies';
 type EditBlock={index:number;text:string};
 type LocalDraft={title:string;textBlocks:EditBlock[];revisionId:string;version:number;requestId:string};
+type ReadOptions={familyId?:string;storyId?:string;chapterId?:string;direction?:string;sourceFamilyId?:string;sourceStoryId?:string;targetChapterId?:string};
 Page({
   data:{loading:false,title:'',coverUrl:'',media:{} as Record<string,string>,memories:[] as Array<{id:string;title:string;text:string;photoIds:string[]}>,chapters:[] as SharedChapter[],notice:'',canInvite:false,canEdit:false,canCopy:false,busy:false,shareReady:false,
-    receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[] as EditBlock[]},
+    receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[] as EditBlock[],
+    collab:null as CollabUpdate|null,deciding:false},
   keepRequestId:'',keepStoryId:'',
-  familyId:'',storyId:'',chapterId:'',revisionId:'',version:0,draftScope:'',epoch:0,hidden:false,shareToken:'',editRequestId:'',editBaseRevisionId:'',editBaseVersion:0,
-  onLoad(options:{familyId?:string;storyId?:string;chapterId?:string}={}){this.familyId=options.familyId || '';this.storyId=options.storyId || '';this.chapterId=options.chapterId || '';wx.hideShareMenu();},
+  familyId:'',storyId:'',chapterId:'',direction:'',sourceFamilyId:'',sourceStoryId:'',targetChapterId:'',
+  revisionId:'',version:0,draftScope:'',epoch:0,hidden:false,shareToken:'',editRequestId:'',editBaseRevisionId:'',editBaseVersion:0,
+  onLoad(options:ReadOptions={}){
+    this.familyId=options.familyId || '';this.storyId=options.storyId || '';this.chapterId=options.chapterId || '';
+    this.direction=options.direction==='copy-to-source'?'copy-to-source':(options.direction==='source-to-copy'?'source-to-copy':'');
+    this.sourceFamilyId=options.sourceFamilyId || '';this.sourceStoryId=options.sourceStoryId || '';this.targetChapterId=options.targetChapterId || '';
+    wx.hideShareMenu();
+  },
   onShow(){this.hidden=false;if(!this.data.editChapterId)void this.refresh();},
-  onHide(){this.hidden=true;this.epoch++;this.shareToken='';this.revisionId='';this.version=0;this.draftScope='';this.setData({title:'',coverUrl:'',media:{},memories:[],chapters:[],loading:false,canInvite:false,canEdit:false,canCopy:false,busy:false,shareReady:false,receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[]});},
+  onHide(){this.hidden=true;this.epoch++;this.shareToken='';this.revisionId='';this.version=0;this.draftScope='';this.setData({title:'',coverUrl:'',media:{},memories:[],chapters:[],loading:false,canInvite:false,canEdit:false,canCopy:false,busy:false,shareReady:false,receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[],collab:null,deciding:false});},
   onUnload(){this.onHide();},
   async refresh(){
-    const epoch=++this.epoch;this.shareToken='';this.setData({loading:true,title:'',coverUrl:'',media:{},memories:[],chapters:[],notice:'',canInvite:false,canEdit:false,canCopy:false,shareReady:false,receive:true,canLeave:false});
-    try {const result=await storySharing.read(this.familyId,this.storyId,this.chapterId);if(this.hidden || epoch!==this.epoch)return;
+    const epoch=++this.epoch;this.shareToken='';
+    this.setData({loading:true,title:'',coverUrl:'',media:{},memories:[],chapters:[],notice:'',canInvite:false,canEdit:false,canCopy:false,shareReady:false,receive:true,canLeave:false,collab:null});
+    try {
+      if(this.direction==='copy-to-source' && this.chapterId){
+        const collab=await storySharing.collabInspect({
+          direction:'copy-to-source',peerFamilyId:this.familyId,peerStoryId:this.storyId,peerChapterId:this.chapterId,
+          sourceFamilyId:this.sourceFamilyId || undefined,sourceStoryId:this.sourceStoryId || undefined,targetChapterId:this.targetChapterId || undefined,
+        });
+        if(this.hidden || epoch!==this.epoch)return;
+        this.setData({title:collab.storyTitle,media:collab.media || {},chapters:collab.chapters || [],collab});
+        return;
+      }
+      const result=await storySharing.read(this.familyId,this.storyId,this.chapterId);
+      if(this.hidden || epoch!==this.epoch)return;
       this.revisionId=result.revisionId;this.version=result.story.version;this.draftScope=result.draftScope;
-      this.setData({title:result.story.title,coverUrl:result.coverUrl || '',media:result.media || {},memories:result.memories || [],chapters:result.chapters,canInvite:result.capabilities?.requestInvitation===true,
+      let collab:CollabUpdate|null=null;
+      let media=result.media || {};
+      if(this.direction==='source-to-copy' && this.chapterId){
+        try{
+          const inspected=await storySharing.collabInspect({
+            direction:'source-to-copy',peerFamilyId:this.familyId,peerStoryId:this.storyId,peerChapterId:this.chapterId,
+          });
+          if(this.hidden || epoch!==this.epoch)return;
+          if(inspected.targetStoryId){collab=inspected;media={...media,...(inspected.media || {})};}
+        }catch{/* 无本地保留副本时退回普通阅读视图 */}
+      }
+      this.setData({title:result.story.title,coverUrl:result.coverUrl || '',media,memories:result.memories || [],chapters:result.chapters,
+        canInvite:result.capabilities?.requestInvitation===true,
         canEdit:result.capabilities?.sharedEdit===true,canCopy:result.capabilities?.copy===true,
-        receive:result.myPrefs?.receive!==false,canLeave:result.canLeave===true});}
-    catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时无法读取，请重试'});}
+        receive:result.myPrefs?.receive!==false,canLeave:result.canLeave===true,collab});
+    }catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时无法读取，请重试'});}
     finally{if(!this.hidden && epoch===this.epoch)this.setData({loading:false});}
+  },
+  async decideCollab(event:WechatMiniprogram.TouchEvent){
+    const decision=String(event.currentTarget.dataset.decision || '') as 'adopt'|'dismiss';
+    const collab=this.data.collab;
+    if(!collab || this.data.deciding || this.data.busy || !['adopt','dismiss'].includes(decision))return;
+    const epoch=this.epoch;
+    this.setData({deciding:true,notice:''});
+    try{
+      const result=await storySharing.collabDecide({
+        decision,
+        direction:collab.direction,
+        peerFamilyId:collab.peerFamilyId,
+        peerStoryId:collab.peerStoryId,
+        peerChapterId:collab.peerChapterId,
+        ...(collab.direction==='copy-to-source'?{sourceFamilyId:this.sourceFamilyId || undefined,sourceStoryId:collab.targetStoryId || this.sourceStoryId || undefined}:{targetStoryId:collab.targetStoryId || undefined}),
+        targetChapterId:collab.targetChapterId || undefined,
+        expectedTargetVersion:collab.targetVersion || undefined,
+        requestId:'collab-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10),
+      });
+      if(this.hidden || epoch!==this.epoch)return;
+      if(decision==='dismiss'){
+        this.setData({collab:null,notice:'已暂不采用，原稿未改动。'});
+        wx.navigateBack({fail:()=>wx.reLaunch({url:'/pages/index/index'})});
+        return;
+      }
+      const targetStory=result.storyId || collab.targetStoryId;
+      const targetChapter=result.chapterId || collab.targetChapterId;
+      if(targetStory){
+        wx.showToast({title:result.adoptedImages?'已采用文字和图片':'已采用到你的书',icon:'none'});
+        wx.reLaunch({url:'/pages/book/book?storyId='+encodeURIComponent(targetStory)+(targetChapter?'&chapterId='+encodeURIComponent(targetChapter):'')});
+        return;
+      }
+      this.setData({collab:null,notice:'已采用这次更新。'});
+    }catch(error){
+      if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'处理失败，请重试'});
+    }finally{if(!this.hidden && epoch===this.epoch)this.setData({deciding:false});}
   },
   /**
    * 保留或扩写：一键把这份文章收成朋友自己的故事，不问章节、不问放哪、不问名字。
@@ -34,7 +102,7 @@ Page({
     const epoch=this.epoch,chapterIds=this.data.chapters.map(chapter=>chapter.id),base=(this.data.title || '亲友的故事').slice(0,36);
     this.setData({busy:true,notice:'正在收进你的书里…'});
     try{
-      let result:{storyId:string}|undefined;
+      let result:{storyId:string;deleted?:boolean;firstChapterId?:string}|undefined;
       for(let attempt=1;attempt<=3 && !result;attempt++){
         const title=attempt===1?base:`${base}·${attempt}`;
         try{result=await storyCopies.receive({sourceFamilyId:this.familyId,sourceStoryId:this.storyId,sourceRevisionId:this.revisionId,chapterIds,
@@ -42,9 +110,15 @@ Page({
         catch(error){if((error as {code?:string}).code!=='DUPLICATE_TITLE' || attempt===3)throw error;this.keepRequestId='';this.keepStoryId='';}
       }
       if(this.hidden || epoch!==this.epoch || !result)return;
+      if(result.deleted){
+        this.keepRequestId='';this.keepStoryId='';
+        this.setData({notice:'这本书你之前保留过，目前在「我的书架 → 最近删除」里，恢复后即可继续创作。'});
+        return;
+      }
       saveCurrentStoryId(result.storyId);this.keepRequestId='';this.keepStoryId='';
       const book='/pages/book/book?storyId='+encodeURIComponent(result.storyId);
-      wx.reLaunch({url:intent==='expand'?book+'&chapterId='+encodeURIComponent(this.data.chapters[0].id):'/pages/index/index'});
+      const targetChapter=result.firstChapterId || this.data.chapters[0].id;
+      wx.reLaunch({url:intent==='expand'?book+'&chapterId='+encodeURIComponent(targetChapter):book});
     }catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:(error instanceof Error?error.message:'没能收下')+'。可以直接重试，不会重复添加。'});}
     finally{if(!this.hidden && epoch===this.epoch)this.setData({busy:false});}
   },

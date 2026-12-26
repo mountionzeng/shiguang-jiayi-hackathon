@@ -91,6 +91,8 @@ Page({
   lettersById: new Map<string, PendingReturn>(),
   data: {
     accessStoryId: '',
+    accessMemberId: '',
+    accessStandalone: false,
     people: [] as PersonTab[],
     sharedArticles: [] as AccountActivity[], activityError: '', activityLoading: false, openingShare: false,
     editorOpen: false, editingId: '', nameInput: '', relationInput: '', personSaving: false,
@@ -116,7 +118,9 @@ Page({
     this.allActivity = [];
     this.requestedEdit = options.edit === 'me';
     this.requestedAccount = options.account ? 'account:' + decodeFamilyId(options.account) : '';
-    this.setData({ sharedFamilyId: decodeFamilyId(options.familyId), accessStoryId: options.storyId || '', activeId: options.account ? 'account:' + decodeFamilyId(options.account) : ME, editorOpen: false, editingId: '' });
+    const accessStoryId = options.storyId || '';
+    if (accessStoryId) wx.setNavigationBarTitle?.({ title: '亲友阅读与权限' });
+    this.setData({ sharedFamilyId: decodeFamilyId(options.familyId), accessStoryId, accessMemberId: '', accessStandalone: Boolean(accessStoryId), activeId: options.account ? 'account:' + decodeFamilyId(options.account) : ME, editorOpen: false, editingId: '' });
   },
 
   onShow() {
@@ -309,13 +313,20 @@ Page({
     wx.navigateTo({ url: `/pages/interview/interview${query}` });
   },
 
-  closeAccess() { this.setData({ accessStoryId: '' }); },
+  closeAccess() {
+    wx.setNavigationBarTitle?.({ title: '记忆之家' });
+    this.setData({ accessStoryId: '', accessMemberId: '', accessStandalone: false });
+  },
   async inviteFamilyMember() {
     const stories = this.roomSnapshot?.stories?.filter(story => !story.deletedAt) || [];
     if (!stories.length) { wx.showToast({title:'先写一个故事，再邀请亲友一起读',icon:'none'}); return; }
     try {
       const chosen = await new Promise<number>((resolve,reject) => wx.showActionSheet({itemList:stories.map(story=>story.title || '未命名故事'),success:result=>resolve(result.tapIndex),fail:reject}));
-      if(stories[chosen])this.setData({accessStoryId:stories[chosen].id});
+      if (stories[chosen]) {
+        const focusMemberId = this.data.activeId && this.data.activeId !== ME && !this.data.activeId.startsWith('account:') ? this.data.activeId : '';
+        wx.setNavigationBarTitle?.({ title: '亲友阅读与权限' });
+        this.setData({ accessStoryId: stories[chosen].id, accessMemberId: focusMemberId, accessStandalone: false, editorOpen: false });
+      }
     } catch { /* Cancel leaves the page unchanged. */ }
   },
 

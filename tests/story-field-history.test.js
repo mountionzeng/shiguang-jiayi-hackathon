@@ -529,3 +529,69 @@ test('同时间同修订的 41 个块能两页读齐，不重复且第二页结�
   assert.ok(overlap.length <= 1, '最多只重复返回边界一条，客户端去重后不重复显示');
   assert.equal(page.hasMore, false, '第二页结束');
 });
+
+test('保留副本或旧段落没有逐块回执时，blocksOnly 与单块详情返回诚实的作者与时间（不编造版号）', async () => {
+  const f = fixture();
+  const owner = f.account('owner');
+  const friend = f.account('friend');
+  f.tables.get('user_accounts:' + owner.accountId).displayName = '岱';
+  f.tables.get('user_accounts:' + friend.accountId).displayName = 'Jane';
+  const service = createStoryService(f.repo, { accessEnabled: true, rulesReady: true, bootstrapAppId: 'wx-original' });
+  const ownerCall = (action, input = {}) => service({ APPID: 'wx-original', OPENID: 'owner' }, { action, ...input });
+  const friendCall = (action, input = {}) => service({ APPID: 'wx-original', OPENID: 'friend' }, { action, ...input });
+  await ownerCall('create', { storyId: 'story-src', title: '岱', writingMode: 'objective', requestId: 'create-src-1' });
+  await friendCall('create', { storyId: 'story-copy', title: '岱', writingMode: 'objective', requestId: 'create-copy-1' });
+  const ownerPrincipalId = f.tables.get('story_principal_spaces:family_owner').principalId;
+  const sourceId = 'source-' + 'a'.repeat(64);
+  const srcBlock = 'block-' + '1'.repeat(64);
+  const ownBlock = 'block-' + '2'.repeat(64);
+  const copyStoryKey = 'stories:family_friend_story-copy';
+  const copyStory = f.tables.get(copyStoryKey);
+  f.tables.set(copyStoryKey, {
+    ...copyStory,
+    sourcePolicyRequired: true,
+    currentRevisionId: 'revision-copy-init',
+    updatedAt: '2026-12-26T05:12:31.393Z',
+    receivedSources: [{ sourceId, sourceOwnerPrincipalId: ownerPrincipalId, sourceFamilyId: 'family_owner', sourceStoryId: 'story-src' }],
+  });
+  f.tables.set('biography_drafts:family_friend_revision-copy-init', {
+    familyId: 'family_friend',
+    storyId: 'story-copy',
+    draftType: 'story-revision',
+    revision: {
+      id: 'revision-copy-init',
+      storyId: 'story-copy',
+      savedAt: '2026-12-26T05:12:31.393Z',
+      draft: {
+        provenanceVersion: 1,
+        chapters: [{
+          id: 'chapter-one',
+          title: '我',
+          memoryIds: [],
+          content: [
+            { blockId: srcBlock, sourceIds: [sourceId], text: '这是原作者写的一段话。' },
+            { blockId: ownBlock, sourceIds: [], text: '这是我后来补的一句。' },
+          ],
+        }],
+      },
+    },
+  });
+  const summary = await friendCall('history', { storyId: 'story-copy', chapterId: 'chapter-one', blocksOnly: 1 });
+  assert.equal(summary.fields.length, 2);
+  const sField = summary.fields.find(item => item.key === srcBlock);
+  const oField = summary.fields.find(item => item.key === ownBlock);
+  assert.equal(sField.latest.by, '岱');
+  assert.equal(sField.latest.bySelf, false);
+  assert.equal(sField.version, 0);
+  assert.equal(sField.versionKnown, false);
+  assert.equal(sField.latest.at, '2026-12-26T05:12:31.393Z');
+  assert.equal(oField.latest.bySelf, true);
+  assert.equal(oField.version, 0);
+  assert.equal(oField.versionKnown, false);
+
+  const detail = await friendCall('history', { storyId: 'story-copy', chapterId: 'chapter-one', blockId: srcBlock });
+  assert.equal(detail.fields.length, 1);
+  assert.equal(detail.fields[0].changes.length, 1);
+  assert.equal(detail.fields[0].changes[0].by, '岱');
+  assert.equal(detail.fields[0].changes[0].after, '这是原作者写的一段话。');
+});

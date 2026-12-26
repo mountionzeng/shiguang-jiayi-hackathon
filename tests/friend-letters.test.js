@@ -86,7 +86,7 @@ test('already shared original: saves coalesce across families, the letter opens 
 
   const { letters } = await call('friend', 'friendLetters', { principalId: 'owner', familyId: source.familyId });
   assert.equal(letters.length, 1);
-  assert.deepEqual(letters[0], { id: 'family_owner:story-summer', ...source, chapterId: publicId, editorName: '小禾',
+  assert.deepEqual(letters[0], { id: 'family_owner:story-summer', ...source, chapterId: publicId, direction: 'source-to-copy', editorName: '小禾',
     storyTitle: '外婆家的夏天', chapterTitle: '湖边', summary: '修改 1 段文字' });
   assert.deepEqual(await call('owner', 'friendLetters'), { letters: [] });
   assert.deepEqual(await call('other', 'friendLetters', { ...source }), { letters: [] });
@@ -160,4 +160,49 @@ test('既有旧关系不擅自开启自动推送；开启后才收到更新，�
     permissions: { read: true } });
   await call('friend', 'inviteAccept', { token: replacement.token });
   assert.deepEqual(await call('friend', 'friendLetters'), { letters: [] });
+});
+
+test('includeBooks 返回分享的书，主人修改章节后同步更新好友来信，撤权或退出后立即消失', async () => {
+  const { call, invite, article } = await setup();
+  const invitation = await invite([publicId]);
+  const initial = await call('friend', 'friendLetters', { includeBooks: true });
+  assert.equal(initial.sharedBooks.length, 1);
+  assert.deepEqual(
+    {
+      id: initial.sharedBooks[0].id,
+      familyId: initial.sharedBooks[0].familyId,
+      storyId: initial.sharedBooks[0].storyId,
+      title: initial.sharedBooks[0].title,
+      ownerName: initial.sharedBooks[0].ownerName,
+      chapterCount: initial.sharedBooks[0].chapterCount,
+      canCopy: initial.sharedBooks[0].canCopy,
+    },
+    {
+      id: 'family_owner:story-summer',
+      familyId: source.familyId,
+      storyId: source.storyId,
+      title: '外婆家的夏天',
+      ownerName: '小禾',
+      chapterCount: 1,
+      canCopy: true,
+    },
+  );
+  assert.deepEqual(initial.letters, []);
+
+  await call('owner', 'articleSave', article(publicId, 'request-shared-book-edit', '今天重新写下湖边的风。'));
+  const afterEdit = await call('friend', 'friendLetters', { includeBooks: true });
+  assert.equal(afterEdit.sharedBooks.length, 1);
+  assert.equal(afterEdit.letters.length, 1);
+  assert.equal(afterEdit.letters[0].storyId, source.storyId);
+  assert.match(afterEdit.letters[0].summary, /修改 1 段文字/);
+
+  await call('owner', 'inviteRevoke', { ...source, invitationId: invitation.invitationId });
+  assert.deepEqual(await call('friend', 'friendLetters', { includeBooks: true }), { letters: [], sharedBooks: [] });
+
+  const second = await call('owner', 'inviteCreate', { ...source, chapterIds: [publicId], inviteeName: '小岚（再次加入）',
+    permissions: { read: true, edit: true, copy: true } });
+  await call('friend', 'inviteAccept', { token: second.token });
+  assert.equal((await call('friend', 'friendLetters', { includeBooks: true })).sharedBooks.length, 1);
+  await call('friend', 'inviteLeave', { token: second.token });
+  assert.deepEqual(await call('friend', 'friendLetters', { includeBooks: true }), { letters: [], sharedBooks: [] });
 });

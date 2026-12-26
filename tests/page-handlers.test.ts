@@ -5303,3 +5303,357 @@ test('an auto refresh promising a replacement actually rotates on a phone-side S
  assert.notEqual(home.data.recommendedQuestion,'原来的问题');
  assert.equal(home.data.dailyLoading,false);
 });
+
+test('daily question context names the source author on retained copies instead of saying you wrote it', async context => {
+ const initial=createInitialRoomState();
+ const storyId='story-copy-perspective';
+ initial.stories=[{
+  id:storyId,familyId:'family_reader',title:'岱',memoryIds:[],version:1,
+  currentRevisionId:'rev-1',updatedAt:'2026-12-26T00:00:00Z',
+  sourcePolicyRequired:true,
+ } as any];
+ const storage=installWxMock(initial);context.after(storage.restore);
+ const priorApp=Object.getOwnPropertyDescriptor(globalThis,'getApp');
+ Object.defineProperty(globalThis,'getApp',{configurable:true,value:()=>({globalData:{cloudReady:true,aiReady:true}})});
+ context.after(()=>{if(priorApp)Object.defineProperty(globalThis,'getApp',priorApp);else delete (globalThis as any).getApp});
+ const wxMock=(globalThis as any).wx;const get=wxMock.getStorageSync;
+ wxMock.getStorageSync=(key:string)=>key==='aiConsentDecision'?{granted:true,version:1}:get(key);
+ wxMock.cloud={callFunction:async()=>({result:{
+  generationMode:'cloud-ai',dimension:'event',sourceId:'',
+  sourceAuthor:'岱',
+  anchor:'我养了两只猫',
+  text:'读到岱写养过两只猫时，你记得什么相关片段吗？',
+ }})};
+ const home=instantiate(await pageDefinition('index'));home.roomSnapshot=initial;
+ home.setData({hasProfile:true,storyId,currentStoryTitle:'岱'});
+ await callPage(home,'updateDailyQuestion',true);
+ assert.equal(home.data.recommendedQuestionContext,'从岱写的「我养了两只猫」接着聊');
+});
+
+test('home shows shared books before an empty loose card, prioritizes matching friend letters, and opens shared read directly', async context => {
+ const initial = createInitialRoomState();
+ initial.members = [{ id: 'owner', name: 'Jane', relation: '自己', avatarText: 'J', role: 'owner', kind: 'person' }];
+ initial.contributions = [];
+ const storage = installWxMock(initial);
+ context.after(storage.restore);
+
+ const originalFeed = storySharing.homeFeed;
+ const letters = [
+  { id: 'fam-a:story-other', familyId: 'fam-a', storyId: 'story-other', chapterId: 'chapter-1', editorName: '阿远', storyTitle: '另一本书', chapterTitle: '开篇', summary: '修改 1 段文字' },
+  { id: 'fam-dai:story-dai', familyId: 'fam-dai', storyId: 'story-dai', chapterId: 'chapter-2', editorName: '岱', storyTitle: '岱', chapterTitle: '冉', summary: '修改 1 段文字' },
+ ];
+ const sharedBooks = [
+  { id: 'fam-dai:story-dai', familyId: 'fam-dai', storyId: 'story-dai', title: '岱', ownerName: '岱', chapterCount: 15, updatedAt: '2026-12-26T04:00:00Z', canCopy: true, canEdit: false },
+ ];
+ storySharing.homeFeed = async () => ({ letters, sharedBooks });
+ context.after(() => { storySharing.homeFeed = originalFeed; });
+
+ const home = instantiate(await pageDefinition('index'));
+ home.setData({
+  bookSlides: [{
+   key: 'loose', title: '先随便聊聊', subtitle: '先说一句，聊完再放进故事', storyTitle: '',
+   storyKey: '', storyId: '', manuscriptMemberId: '', coverImageId: '', coverUrl: '',
+   memoryCount: 0, chapterCount: 0, peopleCount: 0,
+  }],
+  activeBookIndex: 0,
+ });
+ await callPage(home, 'refreshFriendLetters');
+
+ const slides = home.data.bookSlides as any[];
+ assert.equal(slides[0].key, 'shared:fam-dai:story-dai');
+ assert.equal(slides[0].title, '岱');
+ assert.equal(slides[0].subtitle, '岱分享 · 15 章');
+ assert.equal(slides[0].storyId, '');
+ assert.equal(home.data.activeBookIndex, 0);
+ assert.equal((home.data.friendLetters as any[])[0].storyId, 'story-dai');
+
+ storage.navigations.length = 0;
+ callPage(home, 'openStoryChapters');
+ callPage(home, 'openStoryMemories');
+ callPage(home, 'openPeople');
+ callPage(home, 'openStoryImages');
+ assert.deepEqual(storage.navigations, [
+  '/packages/story-sharing/pages/read/index?familyId=fam-dai&storyId=story-dai',
+  '/packages/story-sharing/pages/read/index?familyId=fam-dai&storyId=story-dai',
+  '/packages/story-sharing/pages/read/index?familyId=fam-dai&storyId=story-dai',
+  '/packages/story-sharing/pages/read/index?familyId=fam-dai&storyId=story-dai',
+ ]);
+
+ const writes: string[] = [];
+ const wxMock = (globalThis as any).wx;
+ const originalSet = wxMock.setStorageSync;
+ wxMock.setStorageSync = (key: string, value: unknown) => { writes.push(key); return originalSet(key, value); };
+ home.setData({ activeBookIndex: 1 });
+ await callPage(home, 'onBookSlideChange', { detail: { current: 0, source: 'touch' } });
+ assert.equal(writes.some(key => /story-?title/i.test(key)), false, '切到分享书不把别人书名写入本地当前书');
+ assert.equal((home.data.friendLetters as any[])[0].storyId, 'story-dai');
+});
+
+test('home hides duplicate read-only shared card when an active copy exists and prioritizes matching friend letters', async context => {
+ const initial = createInitialRoomState();
+ initial.members = [{ id: 'owner', name: 'Jane', relation: '自己', avatarText: 'J', role: 'owner', kind: 'person' }];
+ initial.contributions = [];
+ initial.stories = [{
+  id: 'story-copy-dai', familyId: 'family_jane', title: '岱', bookTitle: '岱',
+  sourcePolicyRequired: true,
+  receivedSources: [{ sourceFamilyId: 'fam-dai', sourceStoryId: 'story-dai' }],
+  writingMode: 'objective', protagonistMemberIds: [], memoryIds: [],
+  version: 2, currentRevisionId: 'rev-copy', createdAt: '2026-12-26T04:00:00Z', updatedAt: '2026-12-26T04:00:00Z',
+ }];
+ initial.storyMigration = { status: 'active', pending: [] } as any;
+ const storage = installWxMock(initial);
+ context.after(storage.restore);
+
+ const originalFeed = storySharing.homeFeed;
+ storySharing.homeFeed = async () => ({
+  letters: [
+   { id: 'fam-a:story-other', familyId: 'fam-a', storyId: 'story-other', chapterId: 'chapter-1', editorName: '阿远', storyTitle: '另一本书', chapterTitle: '开篇', summary: '修改 1 段文字' },
+   { id: 'fam-dai:story-dai', familyId: 'fam-dai', storyId: 'story-dai', chapterId: 'chapter-2', editorName: '岱', storyTitle: '岱', chapterTitle: '冉', summary: '修改 1 段文字' },
+  ],
+  sharedBooks: [
+   { id: 'fam-dai:story-dai', familyId: 'fam-dai', storyId: 'story-dai', title: '岱', ownerName: '岱', chapterCount: 15, updatedAt: '2026-12-26T04:00:00Z', canCopy: true, canEdit: false },
+  ],
+ });
+ context.after(() => { storySharing.homeFeed = originalFeed; });
+
+ const home = instantiate(await pageDefinition('index'));
+ home.roomSnapshot = initial;
+ home.setData({
+  bookSlides: [{
+   key: 'story-copy-dai', title: '岱', subtitle: '已整理 15 章', storyTitle: '岱',
+   storyKey: 'story-copy-dai', storyId: 'story-copy-dai', manuscriptMemberId: '', coverImageId: '', coverUrl: '',
+   memoryCount: 0, chapterCount: 15, peopleCount: 0,
+  }],
+  activeBookIndex: 0,
+ });
+ await callPage(home, 'refreshFriendLetters');
+ assert.equal((home.data.bookSlides as any[]).some(s => s.sharedFamilyId === 'fam-dai'), false, '已有自有副本时隐藏重复只读卡');
+ assert.equal((home.data.friendLetters as any[])[0].storyId, 'story-dai', '自有副本也置顶原作者的好友来信');
+});
+
+test('protected copy allows creating a new chapter via articleAddChapter', async context => {
+ const bookWxml = readFileSync('miniprogram/pages/book/book.wxml', 'utf8');
+ assert.doesNotMatch(bookWxml, /wx:if="\{\{!protectedCopy\}\}"[^>]*data-action="new-chapter"/);
+
+ const state = createInitialRoomState();
+ const storage = installWxMock(state);
+ context.after(storage.restore);
+ const calls: any[] = [];
+ (globalThis as any).wx.cloud = {
+  callFunction: async ({ data }: any) => {
+   calls.push(data);
+   return { result: { ok: true, storyId: data.storyId, chapterId: data.chapterId, revisionId: 'revision-added', version: 4 } };
+  },
+ };
+ const page = instantiate(await pageDefinition('book'));
+ (page as any).story = { id: 'story-copy-1', title: '保留的书', version: 3, currentRevisionId: 'revision-3', sourcePolicyRequired: true };
+ (page as any).chapters = [{ id: 'chapter-existing', title: '旧章', memoryIds: [], content: [{ text: '原文' }] }];
+ (page as any).prepareChapterManagement = async () => true;
+ (page as any).refresh = async () => {};
+ let openedId = '';
+ (page as any).openChapter = async (e: any) => { openedId = e.currentTarget.dataset.id; };
+ page.setData({ protectedCopy: true, saving: false, generating: false });
+ await callPage(page, 'createChapter', { currentTarget: { dataset: {} } });
+
+ const addCall = calls.find(c => c.action === 'articleAddChapter');
+ assert.ok(addCall, '受保护副本新建章节应调用 articleAddChapter');
+ assert.equal(addCall.storyId, 'story-copy-1');
+ assert.equal(addCall.expectedVersion, 3);
+ assert.equal(addCall.revisionId, 'revision-3');
+ assert.equal(openedId, addCall.chapterId);
+});
+
+test('home prefers logged-in account avatar and routes protected-copy daily question without protected memory id', async context => {
+ const state = createInitialRoomState();
+ state.members = [{ id: 'owner', name: '岱', relation: '自己', avatarText: '岱', role: 'owner', kind: 'recording-profile' }];
+ state.stories = [{
+  id: 'story-copy-dai', familyId: 'family_jane', title: '岱', bookTitle: '岱',
+  sourcePolicyRequired: true, sourcePeopleCount: 2, sourcePeople: [{ name: '妈妈', relation: '母亲', avatarText: '妈' }, { name: '爸爸', relation: '父亲', avatarText: '爸' }],
+  writingMode: 'creative', protagonistMemberIds: [], memoryIds: ['memory-copy-1'],
+  version: 1, currentRevisionId: 'rev-copy', createdAt: '2026-12-26T04:00:00Z', updatedAt: '2026-12-26T04:00:00Z',
+ }];
+ state.manuscriptRevisions = [{
+  id: 'rev-copy', storyId: 'story-copy-dai', memberId: 'owner', kind: 'version', label: '收入亲友章节',
+  savedAt: '2026-12-26T04:00:00Z', sourceFingerprint: '',
+  draft: { title: '岱', chapters: [{ id: 'ch-1', title: '我', memoryIds: ['memory-copy-1'], content: [{ text: '原文' }] }], paragraphs: ['原文'], sourceCount: 1, generatedAt: '', generationMode: 'local-demo' },
+ } as any];
+ state.contributions = [{
+  id: 'memory-copy-1', authorMemberId: 'owner', authorName: '亲友分享', relation: '亲友',
+  text: '来自亲友的受保护记忆', sourcePolicyRequired: true, createdAt: '2026-12-26T04:00:00Z', storyTitle: '岱',
+ } as any];
+ state.storyMigration = { status: 'active', pending: [] } as any;
+ const storage = installWxMock(state);
+ context.after(storage.restore);
+ const aiCalls: any[] = [];
+ const oldGetApp = (globalThis as any).getApp;
+ context.after(() => { (globalThis as any).getApp = oldGetApp; });
+ (globalThis as any).getApp = () => ({ globalData: { cloudReady: true, aiReady: true } });
+ const oldGetStorage = (globalThis as any).wx.getStorageSync;
+ (globalThis as any).wx.getStorageSync = (key: string) => key === 'aiConsentDecision'
+  ? { granted: true, version: 1, decidedAt: '2026-12-26T05:00:00Z' }
+  : oldGetStorage(key);
+ (globalThis as any).wx.cloud = {
+  callFunction: async ({ name, data }: any) => {
+   if (name === 'getOpenId' && data?.action === 'get') {
+    return { result: { accountLinked: true, account: { accountId: 'acc-jane', primaryFamilyId: 'family_jane', displayName: 'Jane', avatarText: 'J', profileComplete: true } } };
+   }
+   if (name === 'chatInterview' && data?.action === 'dailyQuestion') {
+    aiCalls.push(data);
+    return { result: { dimension: 'feeling', text: '读完这段，你最想追问哪个瞬间？', sourceId: '', anchor: '原文', generationMode: 'cloud-ai' } };
+   }
+   return { result: {} };
+  },
+ };
+
+ const home = instantiate(await pageDefinition('index'));
+ await callPage(home, 'refreshAccountAvatar');
+ assert.equal(home.data.ownerAvatarText, 'J');
+ await callPage(home, 'refresh', state);
+ assert.equal(home.data.ownerAvatarText, 'J', 'refresh 不应把本人账号头像覆盖成旧档案字');
+ assert.equal(home.data.recommendedSourceId, '', '受来源保护的复制记忆不应进入每日一问 sourceId');
+ const daiSlide = (home.data.bookSlides as Array<{ storyId: string; peopleCount: number }>).find(slide => slide.storyId === 'story-copy-dai');
+ assert.equal(daiSlide?.peopleCount, 2, '书封人物数应反映原书关联人物');
+
+ home.setData({ storyId: 'story-copy-dai' });
+ callPage(home, 'changeRecommendedQuestion');
+ await new Promise(resolve => setTimeout(resolve, 20));
+ assert.equal(aiCalls.length, 1, '受保护副本点换一个问题应触发在线 AI 每日一问');
+ assert.equal(aiCalls[0].storyId, 'story-copy-dai');
+ assert.equal(home.data.recommendedQuestion, '读完这段，你最想追问哪个瞬间？');
+
+ storage.navigations.length = 0;
+ home.setData({ recommendedSourceId: 'memory-copy-1', recommendedQuestion: '读完这段，你最想追问哪个瞬间？', recommendedDimension: 'feeling' });
+ callPage(home, 'continueRecommendedQuestion');
+ assert.equal(storage.navigations.length, 1);
+ assert.match(storage.navigations[0], /^\/pages\/interview\/interview/);
+ assert.doesNotMatch(storage.navigations[0], /memory-copy-1/, '不得带受保护记忆 id 进入对话页');
+ assert.match(storage.navigations[0], /%E8%AF%BB%E5%AE%8C%E8%BF%99%E6%AE%B5/, '应保留用户刚点击的 AI 问题');
+
+ // Even if sourcePolicyRequired is omitted on a memory-copy-* item, guard all entry points.
+ const legacyCopyState = {
+  ...state,
+  contributions: [{
+   id: 'memory-copy-legacy-1', authorMemberId: 'owner', authorName: '亲友分享', relation: '亲友',
+   text: '旧复制记忆', createdAt: '2026-12-26T04:00:00Z', storyTitle: '岱',
+  } as any],
+ };
+ await callPage(home, 'refresh', legacyCopyState);
+ assert.equal(home.data.recommendedSourceId, '');
+ callPage(home, 'rotateLocalQuestion');
+ assert.equal(home.data.recommendedSourceId, '');
+ storage.navigations.length = 0;
+ callPage(home, 'startCurrentStory');
+ assert.equal(storage.navigations.length, 1);
+ assert.doesNotMatch(storage.navigations[0], /storyId=story-copy-dai/, '受保护书不应把 storyId 传给旧每日一问保存链路');
+ storage.navigations.length = 0;
+ callPage(home, 'continueStory', { currentTarget: { dataset: { id: 'memory-copy-legacy-1', title: '岱' } } });
+ assert.equal(storage.navigations.length, 1);
+ assert.doesNotMatch(storage.navigations[0], /sourceId=memory-copy-legacy-1/);
+
+ delete (globalThis as any).wx.cloud;
+ const interview = instantiate(await pageDefinition('interview'));
+ await callPage(interview, 'onLoad', { storyId: 'story-copy-dai', storyTitle: '岱', question: '当时你心里是什么感受？' });
+ assert.equal(interview.data.storyTitle, '岱');
+ assert.equal(interview.data.storyId, '', '受保护书进入对话页不应绑定 storyId');
+ assert.equal(interview.data.selectedStoryKey, '', '受保护书进入对话页不应绑定 selectedStoryKey');
+});
+
+test('retained-copy daily question carries storyId, chapterId, chapterTitle and blockId through interview back to book', async context => {
+ const blockA = 'block-' + 'a'.repeat(64);
+ const blockB = 'block-' + 'b'.repeat(64);
+ const state = createInitialRoomState();
+ state.stories = [{
+  id: 'story-copy-dai', familyId: 'family_reader', title: '岱', writingMode: 'objective',
+  protagonistMemberIds: [], memoryIds: [], version: 1, currentRevisionId: 'rev-copy-1',
+  updatedAt: '2026-12-26T05:00:00Z', sourcePolicyRequired: true,
+ } as any];
+ state.manuscriptRevisions = [{
+  id: 'rev-copy-1', storyId: 'story-copy-dai', memberId: '', kind: 'version', label: '接收',
+  savedAt: '2026-12-26T05:00:00Z', sourceFingerprint: '',
+  draft: {
+   title: '岱', paragraphs: [], sourceCount: 0, generatedAt: '', generationMode: 'local-demo',
+   provenanceVersion: 1,
+   chapters: [
+    { id: 'chapter-1', title: '珂', memoryIds: [], content: [{ blockId: blockA, text: '珂是从小到大的朋友。', sourceIds: [] }, { blockId: blockB, text: '后来的生活各自不同。', sourceIds: [] }] },
+   ],
+  },
+ } as any];
+ const storage = installWxMock(state);
+ context.after(storage.restore);
+
+ // 1) Home daily question passes exact chapter + blockId to interview
+ const home = instantiate(await pageDefinition('index'));
+ home.roomSnapshot = state;
+ (home as any).dailyQuestionAnchor = '珂是从小到大的朋友';
+ home.setData({
+  hasProfile: true, storyId: 'story-copy-dai', currentStoryTitle: '岱',
+  dailyAi: true, recommendedStoryTitle: '岱', recommendedSourceId: '',
+  recommendedQuestion: '作为一起写的人，你想补上哪一个片段？', recommendedDimension: 'event',
+ });
+ callPage(home, 'continueRecommendedQuestion');
+ assert.equal(storage.navigations.length, 1);
+ assert.match(storage.navigations[0], /storyId=story-copy-dai/);
+ assert.match(storage.navigations[0], /chapterId=chapter-1/);
+ assert.match(storage.navigations[0], new RegExp('blockId=' + blockA));
+
+ // 2) Interview keeps blockId and forwards it when choosing 放回
+ const { WritingSession } = await import('../miniprogram/services/writingSession');
+ const origOpen = WritingSession.open;
+ context.after(() => { WritingSession.open = origOpen; });
+ WritingSession.open = async () => ({
+  session: { rootMemoryId: 'mem-reply-1', canWrite: true, flush: async () => {}, save: async () => {}, checkpoint: () => {} } as any,
+  snapshot: { draftTitle: '岱', draftText: '我想补上她们一起放学的下午。', draftOrganizationMode: 'cloud-ai' } as any,
+ });
+ const origSheet = (wx as any).showActionSheet;
+ context.after(() => { (wx as any).showActionSheet = origSheet; });
+ let sheetItems: string[] = [];
+ (wx as any).showActionSheet = ({ itemList, success }: any) => { sheetItems = itemList; success({ tapIndex: 0 }); };
+ storage.navigations.length = 0;
+ const interview = instantiate(await pageDefinition('interview'));
+ await callPage(interview, 'onLoad', {
+  storyId: 'story-copy-dai', storyTitle: '岱', chapterId: 'chapter-1', chapterTitle: '珂', blockId: blockA,
+ });
+ interview.writingSession = { rootMemoryId: 'mem-reply-1', canWrite: true, save: async () => {}, flush: async () => {} } as any;
+ interview.setData({ stage: 'save', draftTitle: '岱', draftText: '我想补上她们一起放学的下午。' });
+ await callPage(interview, 'finishArticle');
+ assert.ok(sheetItems[0].includes('放回《岱》· 珂，作为补充'));
+ assert.equal(storage.navigations.length, 1);
+ assert.match(storage.navigations[0], /articleSession=mem-reply-1/);
+ assert.match(storage.navigations[0], /storyId=story-copy-dai/);
+ assert.match(storage.navigations[0], /chapterId=chapter-1/);
+ assert.match(storage.navigations[0], new RegExp('blockId=' + blockA));
+
+ // 3) Book inserts the draft right after blockA on the retained copy and saves via articleSave
+ const savedCalls: any[] = [];
+ const priorApp = Object.getOwnPropertyDescriptor(globalThis, 'getApp');
+ Object.defineProperty(globalThis, 'getApp', { configurable: true, value: () => ({ globalData: { cloudReady: true, aiReady: true } }) });
+ context.after(() => { if (priorApp) Object.defineProperty(globalThis, 'getApp', priorApp); else delete (globalThis as any).getApp; });
+ (wx as any).cloud = {
+  callFunction: async ({ name, data }: any) => {
+   if (name === 'storyBooks' && data.action === 'articleSave') {
+    savedCalls.push(data);
+    return { result: { ok: true, storyId: data.storyId, revisionId: 'rev-copy-2', version: 2, notifyStatus: 'delivered' } };
+   }
+   return { result: { fields: [], hasMore: false, nextBefore: '' } };
+  },
+ };
+ const book = instantiate(await pageDefinition('book'));
+ await callPage(book, 'onLoad', {
+  articleSession: 'mem-reply-1', storyId: 'story-copy-dai', chapterId: 'chapter-1', chapterTitle: '珂', blockId: blockA,
+ });
+ assert.equal(book.requestedBlockId, blockA);
+ book.story = state.stories![0];
+ book.revisionId = 'rev-copy-1';
+ book.chapters = state.manuscriptRevisions![0].draft.chapters!;
+ book.setData({ protectedCopy: true, storyId: 'story-copy-dai' });
+ await callPage(book, 'placeArticleSessionIntoCopy', (book.chapters as any[])[0], blockA);
+ assert.equal(savedCalls.length, 1, '应自动通过 articleSave 保存到副本');
+ const savedContent = savedCalls[0].chapter.content;
+ assert.equal(savedContent.length, 3);
+ assert.equal(savedContent[0].blockId, blockA);
+ assert.equal(savedContent[0].text, '珂是从小到大的朋友。', '原作者原句保持不变');
+ assert.equal(savedContent[1].text, '我想补上她们一起放学的下午。', '补充内容紧跟在原句下方');
+ assert.equal(savedContent[2].blockId, blockB);
+ assert.equal(book.data.articleSessionId, '');
+ assert.equal(book.data.articleStatus, '已保存到云端 · 已通知原作者');
+});

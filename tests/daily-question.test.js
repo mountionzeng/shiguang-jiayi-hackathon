@@ -239,3 +239,81 @@ test('the entry-point guard also catches a gateway-wrapped parser failure', () =
  wrapped.stack='Error: errMsg: SyntaxError: Unexpected token <\n    at loadDailySources (/var/user/dailyQuestion.js:26:5)';
  assert.equal(_test.boundedDailyFailure(wrapped).message,'DAILY_INTERNAL_SYNTAX_DAILYQUEL26');
 });
+
+test('daily question supports authorized retained copies and keeps unknown source IDs blocked', async () => {
+ const validSourceId='source-'+'a'.repeat(64);
+ const forgedSourceId='source-'+'b'.repeat(64);
+ const baseStory={
+  familyId:'family_reader',sourcePolicyRequired:true,currentRevisionId:'r1',memoryIds:['memory-copy-1'],
+  receivedSources:[{sourceId:validSourceId}],
+ };
+ const records={
+  'stories/family_reader_story-copy':baseStory,
+  'biography_drafts/family_reader_r1':{
+   familyId:'family_reader',
+   revision:{
+    storyId:'story-copy',
+    draft:{
+     provenanceVersion:1,
+     chapters:[{
+      title:'我',
+      content:[
+       {blockId:'b1',sourceIds:[validSourceId],text:'这是保留下来的原书段落。'},
+       {blockId:'b2',sourceIds:[],text:'这是我自己补写的一句感受。'},
+      ],
+     }],
+    },
+   },
+  },
+  'memories/family_reader_memory-copy-1':{
+   familyId:'family_reader',scope:'personal',sourcePolicyRequired:true,
+   sourceIds:[validSourceId],text:'这是一段保留下来的记忆。',
+  },
+ };
+ const loaded=await loadDailySources(database(records),{familyId:'family_reader'},{storyId:'story-copy'});
+ assert.equal(loaded.isRetainedCopy,true);
+ assert.equal(loaded.sources.length,3);
+ assert.equal(loaded.sources[0].id,'chapter-0-source');
+ assert.equal(loaded.sources[0].memoryId,'');
+ assert.match(loaded.sources[0].text,/保留下来的原书段落/);
+ assert.equal(loaded.sources[1].id,'chapter-0-self');
+ assert.equal(loaded.sources[1].sourceAuthor,'');
+ assert.match(loaded.sources[1].text,/自己补写的一句感受/);
+ assert.equal(loaded.sources[2].memoryId,'','protected copied memory must not expose memoryId to WritingSession');
+ assert.match(loaded.sources[2].text,/保留下来的记忆/);
+
+ const withAuthor=await loadDailySources(database({
+  ...records,
+  'stories/family_reader_story-copy':{...baseStory,receivedSources:[{sourceId:validSourceId,sourceOwnerPrincipalId:'principal_owner'}]},
+  'story_principals/principal_owner':{accountId:'account_owner'},
+  'user_accounts/account_owner':{displayName:'岱'},
+ }),{familyId:'family_reader'},{storyId:'story-copy'});
+ assert.equal(withAuthor.sourceAuthorName,'岱');
+ assert.equal(withAuthor.sources[0].sourceAuthor,'岱');
+ assert.equal(withAuthor.sources[1].sourceAuthor,'');
+ assert.equal(withAuthor.sources[2].sourceAuthor,'岱');
+
+ const messages=dailyMessages(withAuthor,[],[]);
+ assert.match(messages[0].content,/原作者是「岱」/);
+ assert.match(messages[0].content,/绝不能把他的经历当成当前用户的亲身经历来问/);
+ const userPayload=JSON.parse(messages[1].content);
+ assert.equal(userPayload.sources[0].author,'岱');
+ assert.equal(userPayload.sources[1].author,'当前用户');
+
+ const fromSource=validateDailyQuestion(JSON.stringify([{dimension:'event',text:'读到岱写保留下来的原书段落时，你想补充什么？',sourceId:'chapter-0-source',anchor:'保留下来的原书段落'}]),withAuthor.sources,[]);
+ assert.equal(fromSource.sourceAuthor,'岱');
+ const fromSelf=validateDailyQuestion(JSON.stringify([{dimension:'feeling',text:'你写那句感受时想起了什么？',sourceId:'chapter-0-self',anchor:'自己补写的一句感受'}]),withAuthor.sources,[]);
+ assert.equal(fromSelf.sourceAuthor,'');
+
+ const badBlock={...records,'biography_drafts/family_reader_r1':{
+  familyId:'family_reader',
+  revision:{storyId:'story-copy',draft:{provenanceVersion:1,chapters:[{title:'我',content:[{blockId:'b1',sourceIds:[forgedSourceId],text:'越权'}]}]}},
+ }};
+ await assert.rejects(loadDailySources(database(badBlock),{familyId:'family_reader'},{storyId:'story-copy'}),/STORY_PROTOCOL_REQUIRED/);
+
+ const badMemory={...records,'memories/family_reader_memory-copy-1':{
+  familyId:'family_reader',scope:'personal',sourcePolicyRequired:true,
+  sourceIds:[forgedSourceId],text:'越权记忆',
+ }};
+ await assert.rejects(loadDailySources(database(badMemory),{familyId:'family_reader'},{storyId:'story-copy'}),/STORY_PROTOCOL_REQUIRED/);
+});

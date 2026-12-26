@@ -6,8 +6,8 @@ export interface InvitedMember { name:string; active:boolean; chapterIds:string[
 export interface UpdatePrefs { push:'ask'|'auto'|'off'; receive:boolean }
 export interface Invitation { invitationId:string; status:string; expiresAtMs:number; chapterIds:string[]; permissions:{read:boolean;forward:boolean;edit?:boolean;copy?:boolean}; applicants:Applicant[]; member?:InvitedMember; memberId?:string; inviteeName?:string; relation?:string; myPrefs?:UpdatePrefs }
 export interface ManagedStory { story:{id:string;title:string}; chapters:Array<{id:string;title:string}>; invitations:Invitation[] }
-export interface BookPerson { id:string; name:string; relation:string; avatarText:string; isOwner:boolean }
-export interface ManagedBookPeople extends ManagedStory { bookPeople?:boolean; familyId:string; copyAvailable:boolean; people:BookPerson[]; availablePeople:BookPerson[] }
+export interface BookPerson { id:string; name:string; relation:string; avatarText:string; isOwner:boolean; bound?:boolean; roleType?:'author'|'reader' }
+export interface ManagedBookPeople extends ManagedStory { bookPeople?:boolean; isCopyView?:boolean; sourceFamilyId?:string; sourceStoryId?:string; familyId:string; copyAvailable:boolean; people:BookPerson[]; availablePeople:BookPerson[] }
 export interface InviteStatus { status:string; expiresAtMs:number; inviteeName?:string; relation?:string; displayName?:string; applicantId?:string; verificationCode?:string; familyId?:string; storyId?:string }
 export interface ChapterChange { revisionId:string; by:string; savedAt:string; title?:{before:string;after:string}; blocks:Array<{index:number;before:string;after:string}> }
 export interface SharedChapter { id:string; title:string; content:Array<{text?:string;photoId?:string;blockIndex?:number}>;memoryIds?:string[];backdropKey?:string; textBlocks:Array<{index:number;text:string}> }
@@ -19,17 +19,72 @@ export interface FriendLetter {
   familyId: string;
   storyId: string;
   chapterId: string;
+  direction?: 'source-to-copy' | 'copy-to-source';
+  sourceFamilyId?: string;
+  sourceStoryId?: string;
+  targetChapterId?: string;
   editorName: string;
   storyTitle: string;
   chapterTitle: string;
   summary: string;
 }
+export interface CollabDiffItem {
+  kind: 'text' | 'image';
+  action: 'added' | 'changed' | 'removed' | 'unchanged';
+  before: string;
+  after: string;
+  photoId?: string;
+}
+export interface CollabUpdate {
+  direction: 'source-to-copy' | 'copy-to-source';
+  peerName: string;
+  storyTitle: string;
+  chapterTitle: string;
+  peerFamilyId: string;
+  peerStoryId: string;
+  peerChapterId: string;
+  peerRevisionId: string;
+  targetStoryId: string;
+  targetChapterId: string;
+  targetVersion: number;
+  targetRevisionId: string;
+  titleChange: { before: string; after: string } | null;
+  diffItems: CollabDiffItem[];
+  media: Record<string, string>;
+  chapters: SharedChapter[];
+  hasChanges: boolean;
+}
+export interface SharedBook {
+  id: string;
+  familyId: string;
+  storyId: string;
+  title: string;
+  ownerName: string;
+  chapterCount: number;
+  updatedAt: string;
+  canCopy: boolean;
+  canEdit: boolean;
+}
 export interface SharedExcerptInput {storyId:string;revisionId:string;expectedVersion:number;chapterId:string;text:string;recipientMemberIds:string[];requestId:string}
 export const sharingHome = {title:'拾光家忆｜把重要的故事慢慢写下来',path:'/pages/index/index',imageUrl:'/assets/illustrations/story-book-cover.png'};
 export const invitationPath = (token:string) => '/packages/story-sharing/pages/invite/index?token='+encodeURIComponent(token);
-export const sharedReadPath = (familyId:string,storyId:string,chapterId?:string) =>
-  '/packages/story-sharing/pages/read/index?familyId='+encodeURIComponent(familyId)+'&storyId='+encodeURIComponent(storyId)+
-  (chapterId ? '&chapterId='+encodeURIComponent(chapterId) : '');
+export const sharedReadPath = (
+  familyId:string,
+  storyId:string,
+  chapterId?:string,
+  extra?:{direction?:string;sourceFamilyId?:string;sourceStoryId?:string;targetChapterId?:string},
+) => {
+  const parts=[
+    'familyId='+encodeURIComponent(familyId),
+    'storyId='+encodeURIComponent(storyId),
+    ...(chapterId ? ['chapterId='+encodeURIComponent(chapterId)] : []),
+    ...(extra?.direction ? ['direction='+encodeURIComponent(extra.direction)] : []),
+    ...(extra?.sourceFamilyId ? ['sourceFamilyId='+encodeURIComponent(extra.sourceFamilyId)] : []),
+    ...(extra?.sourceStoryId ? ['sourceStoryId='+encodeURIComponent(extra.sourceStoryId)] : []),
+    ...(extra?.targetChapterId ? ['targetChapterId='+encodeURIComponent(extra.targetChapterId)] : []),
+  ];
+  return '/packages/story-sharing/pages/read/index?'+parts.join('&');
+};
 const call = createStoryCaller('当前版本暂不支持故事共享', '故事共享暂不可用，请稍后重试');
 
 export const storySharing = {
@@ -60,7 +115,15 @@ export const storySharing = {
     const result=await call<{letters:FriendLetter[]}>('friendLetters');
     return result.letters;
   },
+  homeFeed:async()=>{
+    const result=await call<{letters?:FriendLetter[];sharedBooks?:SharedBook[]}>('friendLetters',{includeBooks:true});
+    return {letters:Array.isArray(result.letters)?result.letters:[],sharedBooks:Array.isArray(result.sharedBooks)?result.sharedBooks:[]};
+  },
   read:(familyId:string,storyId:string,chapterId?:string)=>call<SharedStory>('sharedRead',{familyId,storyId,...(chapterId?{chapterIds:[chapterId]}:{})}),
+  collabInspect:(input:{direction:'source-to-copy'|'copy-to-source';peerFamilyId:string;peerStoryId:string;peerChapterId:string;sourceFamilyId?:string;sourceStoryId?:string;targetStoryId?:string;targetChapterId?:string})=>
+    call<CollabUpdate>('collabInspect',input),
+  collabDecide:(input:{decision:'adopt'|'dismiss';direction:'source-to-copy'|'copy-to-source';peerFamilyId:string;peerStoryId:string;peerChapterId:string;sourceFamilyId?:string;sourceStoryId?:string;targetStoryId?:string;targetChapterId?:string;expectedTargetVersion?:number;requestId:string})=>
+    call<{ok:true;dismissed?:boolean;storyId?:string;chapterId?:string;revisionId?:string;version?:number;adoptedImages?:number}>('collabDecide',input),
   edit:(input:{familyId:string;storyId:string;chapterId:string;revisionId:string;expectedVersion:number;requestId:string;title:string;textBlocks:Array<{index:number;text:string}>})=>
     call<{ok:true;storyId:string;chapterId:string;revisionId:string;version:number}>('sharedEdit',input),
   shareExcerpt:(input:SharedExcerptInput)=>call<{ok:true;contributionId:string;recipientMemberIds:string[]}>('shareExcerpt',{...input}),

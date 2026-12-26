@@ -1,12 +1,12 @@
 const { accountActivity } = require('./accountActivity');
-const { saveArticle } = require('./article');
+const { saveArticle, addArticleChapter } = require('./article');
 const { createHandlers } = require('./flow');
 const { measurePerformance } = require('./performance');
 const { resolveStoryIdentity, assertSpaceOwner, identityError } = require('./identity');
 const { readAuthorizedStory } = require('./access');
 const { createInvitationService, recipientInvitation } = require('./invitations');
 const { relationshipPrefs } = require('./updatePrefs');
-const { isRolledOut } = require('./rollout');
+const { isRolledOut, createCanaryGate } = require('./rollout');
 const { readStoryMedia } = require('./media');
 const { shareExcerpt } = require('./excerpts');
 const { editAuthorizedChapter } = require('./collaboration');
@@ -23,6 +23,9 @@ const { readHistory } = require('./history');
 const { readMemoryDocument, writeStoryBrief } = require('./memoryDocument');
 const { prepareInvitation } = require('./prepareInvitation');
 const { listFriendLetters, publishFriendLetters } = require('./friendLetters');
+const { inspectCollabUpdate, decideCollabUpdate } = require('./collabSync');
+const { copiedPath } = require('./copyAssets');
+const { allowsSources } = require('./provenance');
 
 function accessError(code) {
   return Object.assign(new Error(code === 'STORY_ACCESS_NOT_READY' ? '故事权限服务尚未准备好' : '故事共享尚未开放'), { code });
@@ -37,6 +40,13 @@ async function approveArticleImage(repo, ctx, id, storyId, chapterId, purpose = 
       typeof image.fileID === 'string' && image.fileID.startsWith('cloud://') &&
       ['png','jpg','jpeg','webp'].some(ext => image.fileID.endsWith(`/story-images/${ctx.familyId}/${storyId}/${id.slice(9)}.${ext}`)));
   }
+  if (/^photo-copy-[a-f0-9]{64}$/.test(id)) {
+    const asset = await repo.get('story_copy_assets', `${ctx.familyId}__${id}`);
+    return Boolean(asset && asset.familyId === ctx.familyId && asset.storyId === storyId && asset.photoId === id &&
+      asset.status === 'active' && asset.sourcePolicyRequired === true && Array.isArray(asset.sourceIds) &&
+      asset.sourceIds.length > 0 && await allowsSources(repo, asset.sourceIds, 'view') &&
+      copiedPath.test(asset.fileID || '') && asset.fileID.includes(`/copies/${asset.operationId}/`));
+  }
   const photo = await repo.get('photos', `${ctx.familyId}__${id}`);
   // This gate only saves the owner's private manuscript. Uploaded photos are
   // checked asynchronously; that result must not discard accompanying text.
@@ -49,7 +59,7 @@ async function approveArticleImage(repo, ctx, id, storyId, chapterId, purpose = 
 
 function createStoryService(repo, options = {}) {
   const accessEnabled = options.accessEnabled === true;
-  const canaryFamilies = new Set(options.sharedReadFamilyIds || []);
+  const canaryFamilies = createCanaryGate(options.sharedReadFamilyIds, options.publicRollout === true);
   const invitations = createInvitationService(repo, options);
   const rolledOut = familyId => isRolledOut(repo, canaryFamilies, familyId);
   async function dispatch(context, event = {}, phases) {
@@ -133,8 +143,17 @@ function createStoryService(repo, options = {}) {
       return result;
     }
     if (action === 'friendLetters') {
-      if (!accessEnabled || !await rolledOut(ctx.familyId)) return { letters: [] };
-      return listFriendLetters(repo, ctx, canaryFamilies, options.approveChapterText);
+      const includeBooks = event.includeBooks === true;
+      if (!accessEnabled || !await rolledOut(ctx.familyId)) return includeBooks ? { letters: [], sharedBooks: [] } : { letters: [] };
+      return listFriendLetters(repo, ctx, canaryFamilies, options.approveChapterText, { includeBooks });
+    }
+    if (action === 'collabInspect') {
+      if (!accessEnabled || !await rolledOut(ctx.familyId)) throw accessError('STORY_ACCESS_DISABLED');
+      return inspectCollabUpdate(repo, ctx, event, { canaryFamilies, approveText: options.approveChapterText, signMedia: options.signMedia });
+    }
+    if (action === 'collabDecide') {
+      if (!accessEnabled || !await rolledOut(ctx.familyId)) throw accessError('STORY_ACCESS_DISABLED');
+      return decideCollabUpdate(repo, ctx, event, { canaryFamilies, approveText: options.approveChapterText, copyStorage: options.copyStorage, now: options.now });
     }
     if (action === 'copyReceive') {
       if (!accessEnabled || options.copyReceiveEnabled !== true || !await rolledOut(ctx.familyId) || !canaryFamilies.has(event.sourceFamilyId)) throw accessError('STORY_ACCESS_DISABLED');
@@ -174,10 +193,15 @@ function createStoryService(repo, options = {}) {
       // Saving one's own article is core writing, independent of sharing rollout.
       // saveArticle still checks space ownership, sources, images and versions.
       if (!accessEnabled) throw accessError('STORY_ACCESS_DISABLED');
+      const canPublish = await rolledOut(ctx.familyId);
       return saveArticle(repo,ctx,event,{now:options.now,
-        publishLetters:canaryFamilies.has(ctx.familyId) ? publishFriendLetters : undefined,
+        publishLetters:canPublish ? (tx,c,s,r,ch)=>publishFriendLetters(tx,c,s,r,ch,canaryFamilies) : undefined,
         approveImage:(c,id)=>approveArticleImage(repo,c,id,event.storyId,event.chapter?.id),
         approveBackdrop:(c,id)=>id.startsWith(c.familyId+'_img_') && approveArticleImage(repo,c,'photo-ai-'+id.slice(id.lastIndexOf('_img_')+5),event.storyId,event.chapter?.id,'backdrop')});
+    }
+    if (action === 'articleAddChapter') {
+      if (!accessEnabled) throw accessError('STORY_ACCESS_DISABLED');
+      return addArticleChapter(repo,ctx,event,{now:options.now});
     }
     if (action === 'chapterPackageRevise') {
       // Import/revise writes only to the authenticated owner's space; shared-read rollout is unrelated.

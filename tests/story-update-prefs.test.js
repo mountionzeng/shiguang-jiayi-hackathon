@@ -158,3 +158,97 @@ test('阅读页只带 (familyId, storyId)：本人反查改偏好与退出，主
   await assert.rejects(read(), { code: 'STORY_FORBIDDEN' });
   await assert.rejects(call('friend', 'inviteLeave', source), { code: 'STORY_FORBIDDEN' }, '撤销后授权失效，不能重复退出');
 });
+
+test('主人的「接收对方更新」开关与移除关系联动朋友的回信', async () => {
+  for (const disconnect of ['inviteRevoke', 'inviteLeave']) {
+    const { call, setPrefs, invitation, tables } = await setup();
+    const ownerStory = tables.get('stories:' + source.familyId + '_' + source.storyId);
+    const copied = await call('friend', 'copyReceive', {
+      sourceFamilyId: source.familyId, sourceStoryId: source.storyId,
+      sourceRevisionId: ownerStory.currentRevisionId, chapterIds: [publicId],
+      requestId: 'receive-for-return-01', target: { mode: 'new', storyId: 'story-friend-copy', title: '我的湖边' },
+    });
+    const copyStory = tables.get('stories:family_friend_' + copied.storyId);
+    const copyChapterId = tables.get('biography_drafts:family_friend_' + copyStory.currentRevisionId).revision.draft.chapters[0].id;
+    await call('friend', 'copyAppendOwn', {
+      storyId: copyStory.id, revisionId: copyStory.currentRevisionId, expectedVersion: copyStory.version,
+      chapterId: copyChapterId, text: '我记得那年湖边有很多萤火虫。', requestId: 'append-for-return-01',
+    });
+    const afterAppend = tables.get('stories:family_friend_' + copied.storyId);
+    const sent = await call('friend', 'copyReturnOwn', {
+      storyId: afterAppend.id, revisionId: afterAppend.currentRevisionId, expectedVersion: afterAppend.version,
+      chapterId: copyChapterId, requestId: 'send-return-01',
+    });
+    assert.equal(sent.status, 'pending');
+    // 1. 默认 ownerPrefs.receive === true 时可见。
+    assert.equal((await call('owner', 'copyReturns')).returns.length, 1);
+    // 2. A 关掉「接收对方更新」后待处理回信不再打扰 A，底层记录仍保留。
+    await setPrefs('owner', { receive: false });
+    assert.deepEqual(await call('owner', 'copyReturns'), { returns: [] });
+    assert.equal(tables.get('story_returns:' + sent.returnId).status, 'pending', '底层回信记录未被删除');
+    // 3. A 重新打开后恢复可见。
+    await setPrefs('owner', { receive: true });
+    assert.equal((await call('owner', 'copyReturns')).returns.length, 1);
+    // 4. 移除亲友或对方主动退出后，待处理回信不再返回，双方书稿和副本均保留。
+    if (disconnect === 'inviteRevoke') await call('owner', 'inviteRevoke', { ...source, invitationId: invitation.invitationId });
+    else await call('friend', 'inviteLeave', { token: invitation.token });
+    assert.deepEqual(await call('owner', 'copyReturns'), { returns: [] });
+    assert.equal(tables.get('story_returns:' + sent.returnId).status, 'pending');
+    assert.ok(tables.has('stories:' + source.familyId + '_' + source.storyId));
+    assert.ok(tables.has('stories:family_friend_' + copied.storyId));
+  }
+});
+
+test('阅读态与复制态均跳过缺失的历史图片而不拦住整本书，但现存未过审图片在复制态仍严格拒绝', async () => {
+  const { readAuthorizedStory } = require('../cloudfunctions/storyBooks/access');
+  const { resolveStoryIdentity } = require('../cloudfunctions/storyBooks/identity');
+  const { repo, tables, account } = fixture();
+  account('owner'); account('friend');
+  const service = createStoryService(repo, {
+    accessEnabled: true, rulesReady: true, invitationsEnabled: true, copyReceiveEnabled: true,
+    sharedReadFamilyIds: [source.familyId], bootstrapAppId: 'wx-original',
+    approveChapterText: async () => true,
+  });
+  const call = (who, action, data = {}) => service({ APPID: 'wx-original', OPENID: who }, { ...data, action });
+  const chapters = [{ id: publicId, title: '湖边', memoryIds: [], content: [{ blockId, text: '湖边文字正常可读。' }, { photoId: 'photo-missing-legacy' }] }];
+  const draft = { title: '老书', chapters, ...flatten(chapters), sourceCount: 0, generatedAt: '', generationMode: 'local-demo' };
+  await call('owner', 'create', { storyId: source.storyId, title: draft.title, writingMode: 'objective', memoryIds: [], requestId: 'create-missing-img' });
+  await call('owner', 'save', { storyId: source.storyId, expectedVersion: 1, expectedRevisionId: '', requestId: 'save-missing-img',
+    revision: { id: 'revision-missing-img', storyId: source.storyId, kind: 'draft', draft } });
+  const inv = await call('owner', 'inviteCreate', { ...source, chapterIds: [publicId], permissions: { read: true, copy: true } });
+  await call('friend', 'inviteAccept', { token: inv.token });
+  const friendCtx = await resolveStoryIdentity(repo, { APPID: 'wx-original', OPENID: 'friend' }, { bootstrapAppId: 'wx-original' });
+  const signed = [];
+  const read = await readAuthorizedStory(repo, friendCtx, { ...source, chapterIds: [publicId] }, {
+    approveText: async () => true,
+    signMedia: async fileID => { signed.push(fileID); return 'https://example.com/ok.jpg'; },
+  });
+  assert.equal(read.chapters[0].content[0].text, '湖边文字正常可读。');
+  assert.deepEqual(signed, [], '缺失图片不会被签名或返回 URL');
+  assert.deepEqual(read.media, {});
+  const copied = await call('friend', 'copyReceive', {
+    sourceFamilyId: source.familyId, sourceStoryId: source.storyId,
+    sourceRevisionId: 'revision-missing-img', chapterIds: [publicId],
+    requestId: 'copy-missing-img-01', target: { mode: 'new', storyId: 'story-copy-ok', title: '副本' },
+  });
+  assert.equal(copied.storyId, 'story-copy-ok');
+  assert.ok(copied.firstChapterId);
+
+  // 现存但未通过审核的照片，复制态依然 fail-closed。
+  tables.set('photos:' + source.familyId + '__photo-unreviewed', {
+    familyId: source.familyId, photoId: 'photo-unreviewed', _openid: 'owner',
+    displayFileID: `cloud://env/user-photos/${source.familyId}/photo-unreviewed/display.jpg`,
+    moderation: { ok: false, suggest: 'review' },
+  });
+  const rev = tables.get('biography_drafts:' + source.familyId + '_revision-missing-img');
+  rev.revision.id = 'revision-unreviewed-img';
+  rev.revision.draft.chapters[0].content.push({ photoId: 'photo-unreviewed' });
+  Object.assign(rev.revision.draft, flatten(rev.revision.draft.chapters));
+  tables.set('biography_drafts:' + source.familyId + '_revision-unreviewed-img', rev);
+  tables.get('stories:' + source.familyId + '_' + source.storyId).currentRevisionId = 'revision-unreviewed-img';
+  await assert.rejects(call('friend', 'copyReceive', {
+    sourceFamilyId: source.familyId, sourceStoryId: source.storyId,
+    sourceRevisionId: 'revision-unreviewed-img', chapterIds: [publicId],
+    requestId: 'copy-unreviewed-img-01', target: { mode: 'new', storyId: 'story-copy-fail', title: '未过审副本' },
+  }), { code: 'STORY_FORBIDDEN' });
+});

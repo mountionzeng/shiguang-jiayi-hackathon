@@ -161,6 +161,51 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     }
   }
   const out=[...fields.values()].map(({logical,...field})=>field);
+  if((blocksOnly||blockId)&&Array.isArray(chapter?.content)&&chapter.content.length){
+    const fallbackAt=String(current?.revision?.savedAt||story.updatedAt||story.createdAt||'');
+    if(fallbackAt){
+      const isRetainedCopy=story.sourcePolicyRequired===true&&Array.isArray(story.receivedSources)&&story.receivedSources.length>0;
+      const sourceOwnerBySourceId=new Map();
+      let defaultSourceOwner='';
+      let sourceOwnerNames=new Map();
+      if(isRetainedCopy){
+        for(const src of story.receivedSources){
+          if(src?.sourceId&&src?.sourceOwnerPrincipalId)sourceOwnerBySourceId.set(src.sourceId,src.sourceOwnerPrincipalId);
+          if(!defaultSourceOwner&&src?.sourceOwnerPrincipalId)defaultSourceOwner=src.sourceOwnerPrincipalId;
+        }
+        const ownerIds=[...new Set([...sourceOwnerBySourceId.values(),defaultSourceOwner].filter(Boolean))];
+        if(ownerIds.length)sourceOwnerNames=await ownNamesByPrincipal(repo,ownerIds);
+      }
+      for(const block of chapter.content){
+        if(!block?.blockId||fields.has(block.blockId)||(blockId&&block.blockId!==blockId))continue;
+        const isImage=typeof block.photoId==='string'&&Boolean(block.photoId);
+        const isText=typeof block.text==='string';
+        if(!isText&&!isImage)continue;
+        const kind=isImage?'image':'text';
+        const inherited=isRetainedCopy&&Array.isArray(block.sourceIds)&&block.sourceIds.length>0;
+        const ownerPrincipalId=inherited
+          ?(block.sourceIds.map(sid=>sourceOwnerBySourceId.get(sid)).find(Boolean)||defaultSourceOwner)
+          :(ctx.principalId||'');
+        const by=inherited
+          ?(sourceOwnerNames.get(ownerPrincipalId)||String(story.bookTitle||story.title||'原作者'))
+          :(names.get(ctx.principalId)||'你');
+        const bySelf=!inherited;
+        const entry={
+          at:fallbackAt,by,bySelf,principalId:ownerPrincipalId,
+          action:'added',version:0,revisionId:story.currentRevisionId||'',
+          ...(blocksOnly?{}:focusText('',isText?block.text:block.photoId)),
+        };
+        out.push({
+          key:block.blockId,kind,label:labelFor(block.blockId,kind),
+          earliestAt:fallbackAt,earliestBy:by,earliestBySelf:bySelf,
+          established:false,establishedAt:'',establishedBy:'',establishedBySelf:false,
+          version:0,versionKnown:false,
+          latest:entry,
+          changes:blocksOnly?[]:[entry],
+        });
+      }
+    }
+  }
   return {fields:blocksOnly?out:out.filter(field=>field.changes.length),hasMore,nextBefore};
 }
 

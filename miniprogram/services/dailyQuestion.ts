@@ -7,7 +7,7 @@ import {hasAiConsent, requestAiConsent, currentConsentVersion} from './aiConsent
 import {promptComputeBillingFailure} from './computeBillingPrompt';
 import {withComputeRequest} from './computeRequest';
 export interface DailyTopic {anchor:string; focus:'experience'|'choice'|'feeling'|'impact'|'expression'; gap:string}
-export interface DailyQuestion {text:string; dimension:InterviewDimension; sourceId:string; anchor:string; generationMode:'cloud-ai'; focus?:DailyTopic['focus']; gap?:string}
+export interface DailyQuestion {text:string; dimension:InterviewDimension; sourceId:string; anchor:string; generationMode:'cloud-ai'; sourceAuthor?:string; focus?:DailyTopic['focus']; gap?:string}
 interface Entry {version:string; day:string; question?:DailyQuestion; history:string[]; topics?:DailyTopic[]}
 const HISTORY_LIMIT = 128;
 // The devtools compiler rewrites regex literals into runtime RegExp(...) calls.

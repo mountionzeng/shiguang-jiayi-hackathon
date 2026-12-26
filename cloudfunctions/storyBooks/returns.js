@@ -5,6 +5,8 @@ const core=require('./core');
 const {assertSpaceOwner,identityError}=require('./identity');
 const {applyBlockEdits,materializeOwnedDraft,protocolError}=require('./provenance');
 const {ownNamesByPrincipal}=require('./displayNames');
+const {grantIdFor}=require('./access');
+const {relationshipPrefs}=require('./updatePrefs');
 const digest=value=>crypto.createHash('sha256').update(core.stable(value)).digest('hex');
 const docId=(family,id)=>`${family}_${id}`;
 const exact=(value,fields)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(key=>fields.includes(key));
@@ -84,13 +86,33 @@ async function sendOwnReturn(repo,ctx,raw,{approveText,now=()=>new Date().toISOS
     return {ok:true,returnId,status:'pending',alreadySent:false};
   });
 }
+async function ownerAllowsReturn(repo,ctx,row,cache){
+  if(row.status!=='pending'||row.senderPrincipalId===ctx.principalId)return true;
+  const key=`${row.sourceStoryId}:${row.senderPrincipalId}`;
+  if(cache.has(key))return cache.get(key);
+  let allowed=true;
+  const grant=await repo.get('story_grants',grantIdFor(ctx.familyId,row.sourceStoryId,row.senderPrincipalId));
+  if(grant?.status==='revoked')allowed=false;
+  else if(grant?.status==='active'&&grant.invitationId){
+    const inv=await repo.get('story_invitations',grant.invitationId);
+    if(inv?.status==='revoked')allowed=false;
+    else if(inv?.status==='approved'&&inv.familyId===ctx.familyId&&inv.storyId===row.sourceStoryId&&inv.recipientPrincipalId===row.senderPrincipalId){
+      allowed=relationshipPrefs(inv).ownerPrefs.receive!==false;
+    }
+  }
+  cache.set(key,allowed);
+  return allowed;
+}
 async function listReturns(repo,ctx){
   await assertSpaceOwner(repo,ctx);
   const index=await repo.get('story_return_indexes',returnIndexId(ctx.familyId,ctx.principalId));
   if(index&&(index.familyId!==ctx.familyId||index.principalId!==ctx.principalId||!Array.isArray(index.returnIds)||index.returnIds.length>200))throw protocolError();
   const rows=[];for(const id of index?.returnIds||[]){if(RETURN.test(id)){const row=await repo.get('story_returns',id);if(row)rows.push({_id:id,...row});}}
   await assertSpaceOwner(repo,ctx);
-  const final=rows.filter(row=>row.sourceOwnerPrincipalId===ctx.principalId).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  const owned=rows.filter(row=>row.sourceOwnerPrincipalId===ctx.principalId);
+  const cache=new Map(),final=[];
+  for(const row of owned)if(await ownerAllowsReturn(repo,ctx,row,cache))final.push(row);
+  final.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   // 署名用发送者本人的称呼；读不到时退回送出那一刻记下的备注名。只解析最终要返回的行。
   const own=await ownNamesByPrincipal(repo,final.map(row=>row.senderPrincipalId));
   return {returns:final.map(row=>({
