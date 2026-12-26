@@ -95,8 +95,40 @@ async function prepareWebImportIdentity(repo, context, options={}) {
     if(!principalId)fail('IDENTITY_UNLINKED');
     const grantId='desktop-grant-'+hash('web-import:'+subjectFor(context.APPID,context.OPENID));
     const now=options.now?options.now():Date.now();
+    const expiresAtMs=now+30*24*60*60*1000;
+    if(options.storySession!==undefined){
+      if(!/^[a-f0-9]{64}$/.test(options.storySession)||!principalId)fail('STORY_FORBIDDEN');
+      const editId='desktop-grant-'+hash('web-originals:'+grantId+':'+options.storySession);
+      if(await tx.get('story_desktop_grants',editId))fail('STORY_FORBIDDEN');
+      await tx.set('story_desktop_grants',editId,{
+        grantId:editId,kind:'web-originals',parentGrantId:grantId,status:'active',familyId,principalId,
+        aliasId:hash(JSON.stringify([context.APPID,context.OPENID])),createdAtMs:now,expiresAtMs,
+      });
+    }
     await tx.set('story_desktop_grants',grantId,{grantId,kind:'web-import',status:'active',familyId,principalId,
-      createdAtMs:now,expiresAtMs:now+30*24*60*60*1000});
+      createdAtMs:now,expiresAtMs});
   });
 }
-module.exports={prepareDesktopBody,prepareWebImportIdentity};
+
+// Only a successful signed QR login can furnish the browser session marker.
+// Never forward it to the phone or trust a session supplied by the caller.
+async function finishWebLogin(repo,context,body,result,options){
+  if(result.outcome==='preview')return {
+    outcome:'preview',mode:result.mode,clientHint:result.clientHint,
+    ...(options.editing && result.originalEditing===true && result.mode==='login' && body.code.length===28
+      ? {originalEditing:true} : {}),
+  };
+  const response={outcome:result.outcome};
+  if(!options.importing||body.decision!=='confirm'||result.outcome!=='confirmed')return response;
+  const requested=options.editing && body.editOriginals===true && /^[A-F0-9]{28}$/.test(body.code);
+  const storySession=requested && /^[a-f0-9]{64}$/.test(result.storySession||'') ? result.storySession : undefined;
+  try{
+    await prepareWebImportIdentity(repo,context,{storySession});
+    if(requested)response.originalEditing=Boolean(storySession);
+  }catch{
+    if(requested)response.originalEditing=false;
+    console.warn('web_import_identity_not_ready');
+  }
+  return response;
+}
+module.exports={prepareDesktopBody,prepareWebImportIdentity,finishWebLogin};

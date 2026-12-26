@@ -8,7 +8,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { bridgeUrl, chapterDeliveryActionForPath, chapterDeliveryPathForAction, chapterDeliveryBody, chapterDeliveryResultShapeError,
   issueDesktopResultShapeError, signature, webLoginBody, webLoginResultShapeError } = require("./core");
-const { prepareDesktopBody, prepareWebImportIdentity } = require("./egress");
+const { prepareDesktopBody, finishWebLogin } = require("./egress");
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db=cloud.database();
@@ -255,19 +255,18 @@ async function main(event = {}) {
   }
   if (action === "confirmWebLogin") {
     const loginBody = webLoginBody(event, context, { appIdFallback: process.env.WECHAT_APP_ID });
-    if (loginBody.decision === 'confirm' && process.env.WEB_STORY_IMPORT_ENABLED === 'true') {
-      // Failure to prepare import must not prevent the established login path.
-      try { await prepareWebImportIdentity(repo, {...context,APPID:context.APPID||process.env.WECHAT_APP_ID}, {
-        bootstrapAppId:process.env.STORY_IDENTITY_BOOTSTRAP_APP_ID||process.env.WECHAT_APP_ID,
-      }); } catch { console.warn('web_import_identity_not_ready'); }
-    }
+    const importing=process.env.WEB_STORY_IMPORT_ENABLED==='true';
+    const editing=importing && process.env.STORY_DESKTOP_AUTHORITY_ENABLED==='true';
+    if(editing && loginBody.decision==='confirm' && loginBody.code.length===28 && event.editOriginals===true)
+      loginBody.editOriginals=true;
     if (loginBody.decision === 'confirm') {
       try {
         const name = await loginDisplayName(db, context);
         if (name) loginBody.displayName = name;
       } catch { console.warn('web_login_profile_not_ready'); }
     }
-    return post(baseUrl, path, loginBody, secret, webLoginResultShapeError);
+    const result=await post(baseUrl, path, loginBody, secret, webLoginResultShapeError);
+    return finishWebLogin(repo,{...context,APPID:context.APPID||process.env.WECHAT_APP_ID},loginBody,result,{importing,editing});
   }
   const body = await prepareDesktopBody(repo, event, context, {
     bootstrapAppId: process.env.STORY_IDENTITY_BOOTSTRAP_APP_ID || process.env.WECHAT_APP_ID,

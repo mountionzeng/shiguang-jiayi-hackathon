@@ -180,6 +180,7 @@ export async function createDesktopStoryCode(state: FamilyRoomState, key: string
 export const drinkingTimeAccountTest = { fingerprint, friendlyBridgeError, transferResult };
 
 export interface WebLoginPreview {
+  originalEditing?: boolean;
   clientHint: string;
   mode: "login" | "bind";
 }
@@ -195,17 +196,21 @@ export async function webLoginEntryEnabled(): Promise<boolean> {
   }
 }
 
-/** 只传 code 和 decision；身份由云函数从微信上下文计算，这里没有任何身份参数。 */
+/** 微信身份由云函数确定，扫码预览不授予原稿编辑权限。 */
 export async function previewWebLogin(code: string): Promise<WebLoginPreview> {
   const result = (await call("confirmWebLogin", { code, decision: "preview" })) as Partial<WebLoginPreview> & { outcome?: string };
   if (result.outcome !== "preview" || typeof result.clientHint !== "string" || (result.mode !== "login" && result.mode !== "bind")) {
     throw new Error("暂时无法连接电脑端");
   }
-  return { clientHint: result.clientHint, mode: result.mode };
+  return { clientHint: result.clientHint, mode: result.mode,
+    ...(result.mode==="login" && result.originalEditing===true && /^[A-F0-9]{28}$/.test(code)
+      ? {originalEditing:true} : {}) };
 }
 
-export async function decideWebLogin(code: string, decision: "confirm" | "deny"): Promise<WebLoginOutcome> {
-  const result = (await call("confirmWebLogin", { code, decision })) as { outcome?: string };
+export async function decideWebLogin(code: string, decision: "confirm" | "deny", editOriginals=false): Promise<WebLoginOutcome | "confirmed_readonly"> {
+  const consent = editOriginals && decision==="confirm" && /^[A-F0-9]{28}$/.test(code);
+  const result = (await call("confirmWebLogin", { code, decision, ...(consent ? {editOriginals:true} : {}) })) as { outcome?: string; originalEditing?: boolean };
+  if (consent && result.outcome==="confirmed" && result.originalEditing!==true) return "confirmed_readonly";
   if (result.outcome === "confirmed" || result.outcome === "denied" || result.outcome === "merge_required") return result.outcome;
   throw new Error("暂时无法连接电脑端");
 }

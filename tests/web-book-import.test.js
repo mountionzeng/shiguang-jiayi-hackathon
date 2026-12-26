@@ -1,7 +1,74 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {fixture}=require('./helpers/web-import-fixture');
 const {webImport}=require('../cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webImport');
-const {prepareWebImportIdentity}=require('../cloudfunctions/drinkingTimeBridge/egress');
+const {prepareWebImportIdentity,finishWebLogin}=require('../cloudfunctions/drinkingTimeBridge/egress');
+const session='a'.repeat(64);
+const qr={decision:'confirm',code:'B'.repeat(28),editOriginals:true};
+const login={outcome:'confirmed',storySession:session};
+const enabled={importing:true,editing:true};
+const grants=f=>[...f.data.values()].filter(g=>g.kind==='web-originals');
+test('neither preview, denied login, merge conflict, legacy code nor old login grants write access',async()=>{
+  for(const [body,result,flags] of [
+    [{...qr,decision:'preview'},{outcome:'preview',mode:'login',originalEditing:true,clientHint:'测试'}],
+    [{...qr,decision:'deny'},{outcome:'denied'}],[qr,{outcome:'merge_required'}],
+    [{...qr,code:'ABC234'},login],[{...qr,editOriginals:false},login],
+    [qr,{outcome:'confirmed'}],[qr,login,{...enabled,editing:false}],
+  ]){
+    const f=fixture();
+    const response=await finishWebLogin(f.repo,f.context,body,result,flags||enabled);
+    assert.equal(response.storySession,undefined);
+    assert.equal(grants(f).length,0);
+    if(result.outcome!=='confirmed')assert.equal(f.data.has('story_desktop_grants/'+f.grantId),false);
+  }
+});
+test('cloud original writes preserve metadata but never write the database document ID',async()=>{
+  const f=fixture();
+  f.options.originalEditing=true;
+  await finishWebLogin(f.repo,f.context,qr,login,enabled);
+  const editGrantId=grants(f)[0].grantId;
+  const key='stories/family_demo_story-demo';
+  Object.assign(f.data.get(key),{_id:'family_demo_story-demo',bookTitle:'河边'});
+  const book=await f.request({...f.ref,operation:'read',editGrantId});
+  await f.request({...f.ref,operation:'writeOriginal',editGrantId,requestId:'cloud-save-001',
+    edits:[{action:'edit',blockId:book.chapters[0].content[0].id,text:'新稿'}]});
+  assert.equal(f.data.get(key)._id,undefined);
+  assert.equal(f.data.get(key).bookTitle,'河边');
+  assert.equal(f.data.get(key).version,2);
+});
+test('QR edit grant revalidates session, alias, ownership, expiration, source policy and revocation at save',async()=>{
+  for(const scenario of ['missing','wrong','expired','revoked','wrong-parent','alias','foreign','protected','received','lineage','disabled','provenance']){
+    const f=fixture();
+    f.options.originalEditing=true;
+    const response=await finishWebLogin(f.repo,f.context,qr,login,enabled);
+    assert.deepEqual(response,{outcome:'confirmed',originalEditing:true});
+    const [grant]=grants(f);
+    const read={...f.ref,operation:'read',editGrantId:grant.grantId};
+    const book=await f.request(read);
+    assert.equal(book.editable,true);
+    assert.equal((await f.request({...f.ref,operation:'read'})).editable,undefined);
+    const request={...read,operation:'writeOriginal',requestId:'original-test-001',
+      edits:[{action:'edit',blockId:book.chapters[0].content[0].id,text:'不可覆盖'}]};
+    const story=f.data.get('stories/family_demo_story-demo');
+    const revision=f.data.get('biography_drafts/family_demo_revision-one').revision;
+    if(scenario==='missing')delete request.editGrantId;
+    if(scenario==='wrong')request.editGrantId=f.grantId;
+    if(scenario==='expired')grant.expiresAtMs=0;
+    if(scenario==='revoked')grant.status='revoked';
+    if(scenario==='wrong-parent')grant.parentGrantId='desktop-grant-'+'f'.repeat(64);
+    if(scenario==='alias')f.data.get('story_identity_aliases/'+grant.aliasId).status='revoked';
+    if(scenario==='foreign')grant.familyId='family_another';
+    if(scenario==='protected')story.sourcePolicyRequired=true;
+    if(scenario==='received')revision.receivedFromName='亲友';
+    if(scenario==='lineage')story.receivedSources=[{sourceFamilyId:'family_other'}];
+    if(scenario==='disabled')f.options.originalEditing=false;
+    if(scenario==='provenance')revision.draft=require('../cloudfunctions/storyBooks/provenance')
+      .materializeOwnedDraft(revision.draft,{familyId:'family_demo',...f.ref});
+    await assert.rejects(f.request(request),{code:'story_access_revoked'},scenario);
+    assert.equal(story.version,1);
+    assert.equal(f.data.get('stories/family_demo_story-demo').currentRevisionId,f.ref.revisionId);
+    assert.equal([...f.data.keys()].some(k=>k.startsWith('story_desktop_operations/')),false);
+  }
+});
 test('login identity preparation contains no manuscript; catalog returns only this family metadata',async()=>{
   const f=fixture();await f.ready();
   const grant=f.data.get('story_desktop_grants/'+f.grantId);assert.equal(grant.kind,'web-import');assert.equal(grant.storyId,undefined);

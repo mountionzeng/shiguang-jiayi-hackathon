@@ -42,6 +42,26 @@ test('scanning previews the browser but never confirms login automatically',asyn
     await oldLookup;
     assert.equal(live.data.clientHint,'New browser');
     assert.equal(live.data.busy,false);
+    const calls: any[]=[];
+    let mode="login";
+    (globalThis as any).wx.cloud.callFunction=async({data}:any)=>{
+      calls.push(data);
+      return {result:data.decision==="preview"
+        ? {outcome:"preview",mode,clientHint:"测试浏览器",originalEditing:true}
+        : {outcome:"confirmed",originalEditing:true}};
+    };
+    live.setData({fromQr:true,code:"D".repeat(28)});
+    await live.lookup();
+    assert.equal(live.data.originalEditing,true);
+    assert.equal(calls[0].editOriginals,undefined);
+    await live.decide({currentTarget:{dataset:{decision:"confirm"}}});
+    assert.equal(calls[1].editOriginals,true);
+    assert.match(live.data.resultText,/原稿/);
+    mode="bind";
+    await live.lookup();
+    assert.equal(live.data.originalEditing,false);
+    await live.decide({currentTarget:{dataset:{decision:"confirm"}}});
+    assert.equal(calls[3].editOriginals,undefined);
   } finally { if(wxBeforeRace)Object.defineProperty(globalThis,'wx',wxBeforeRace);else Reflect.deleteProperty(globalThis,'wx'); }
 
 });

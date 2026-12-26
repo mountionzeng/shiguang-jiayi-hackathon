@@ -7,6 +7,7 @@ Page({
     step: "input" as Step,
     code: "",
     fromQr: false,
+    originalEditing: false,
     legacyInput: false,
     busy: false,
     clientHint: "",
@@ -29,7 +30,7 @@ Page({
     if (rawScene === this.lastScene) return;
     this.lastScene = rawScene;
     this.requestRevision += 1;
-    this.setData({ step: "input", code: "", fromQr: true, busy: false, clientHint: "", resultText: "", error: "" });
+    this.setData({ step: "input", code: "", fromQr: true, originalEditing: false, busy: false, clientHint: "", resultText: "", error: "" });
     let scene = "";
     try { scene = decodeURIComponent(rawScene); } catch { /* Invalid scenes never trigger a request. */ }
     const match = /^wl_([A-F0-9]{28})$/.exec(scene);
@@ -59,7 +60,8 @@ Page({
     try {
       const preview = await previewWebLogin(this.data.code);
       if (revision !== this.requestRevision) return;
-      this.setData({ step: "confirm", clientHint: preview.clientHint, mode: preview.mode });
+      this.setData({ step: "confirm", clientHint: preview.clientHint, mode: preview.mode,
+        originalEditing: this.data.fromQr && preview.originalEditing === true });
     } catch (error) {
       if (revision !== this.requestRevision) return;
       this.setData({ error: error instanceof Error ? error.message : "暂时无法连接电脑端" });
@@ -68,16 +70,20 @@ Page({
     }
   },
   async decide(event: { currentTarget: { dataset: { decision: "confirm" | "deny" } } }) {
-    if (this.data.busy || !this.data.code) return;
+    if (this.data.busy || !this.data.code || this.data.step !== "confirm") return;
     const revision = this.requestRevision;
     this.setData({ busy: true, error: "" });
     try {
-      const outcome = await decideWebLogin(this.data.code, event.currentTarget.dataset.decision);
+      const consent = this.data.originalEditing && this.data.mode === "login";
+      const outcome = await decideWebLogin(this.data.code, event.currentTarget.dataset.decision, consent);
       if (revision !== this.requestRevision) return;
       const bind = this.data.mode === "bind";
-      const text = outcome === "confirmed"
+      const text = outcome === "confirmed_readonly"
+        ? "电脑已登录，但这次未能开通原稿编辑。可稍后重新扫码。"
+        : outcome === "confirmed"
         ? (bind
           ? "已确认绑定。手机和电脑将共用同一份网站算力；绑定不会再领取注册赠送。"
+          : consent ? "电脑已登录，可在网页「回忆」里继续编辑自己的小程序原稿。"
           : "已确认，电脑网页会自动登录。手机和电脑将共用同一份网站算力。")
         : outcome === "denied"
           ? (bind ? "已拒绝，这次没有绑定。" : "已拒绝，电脑不会登录。")
