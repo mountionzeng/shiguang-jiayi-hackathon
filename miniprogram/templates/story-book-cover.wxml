@@ -41,7 +41,7 @@
 <template name="story-book-tools">
   <view class="book-stats book-actions {{video ? 'book-actions-with-video' : ''}}" role="group" aria-label="这本书的内容入口">
     <image class="book-label-paper" src="/assets/illustrations/home-paper.jpg" mode="scaleToFill" aria-hidden="true" />
-    <button
+    <button wx:if="{{!item.web}}"
       class="book-stat-action book-stat-note"
       bindtap="openStoryMemories" disabled="{{readOnly}}"
       hover-class="none"
@@ -56,17 +56,18 @@
       hover-class="none"
       aria-label="这本书整理好的章节"
     >
-      <text class="book-stat-num">{{item.chapterCount}}</text>
+      <text wx:if="{{!item.web}}" class="book-stat-num">{{item.chapterCount}}</text>
       <text class="book-stat-label">章节</text>
     </button>
     <button
       class="book-stat-action book-stat-home"
       bindtap="openPeople" disabled="{{readOnly}}"
       hover-class="none"
-      aria-label="这本书里的人物与章节权限"
+      aria-label="{{item.web ? '查看共创更新' : '这本书里的人物与章节权限'}}"
     >
-      <text class="book-stat-num">{{item.peopleCount}}</text>
-      <text class="book-stat-label">人物</text>
+      <text wx:if="{{!item.web}}" class="book-stat-num">{{item.peopleCount}}</text>
+      <text wx:if="{{item.web}}" class="book-stat-label">共创</text>
+      <block wx:else><text class="book-stat-label">人物</text></block>
     </button>
     <button class="book-stat-action" bindtap="openStoryImages" disabled="{{readOnly && !item.hasImages}}" hover-class="none" aria-label="这本书的图像与来源">
       <text class="book-stat-label">图像</text>

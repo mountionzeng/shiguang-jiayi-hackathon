@@ -54,7 +54,8 @@
       "root": "packages/web-mailbox",
       "name": "web-mailbox",
       "pages": [
-        "pages/index/index"
+        "pages/index/index",
+        "pages/workspace/index"
       ]
     }
   ],

@@ -72,6 +72,7 @@ interface BookSlideView {
   hasSourceUpdate?: boolean;
   sharedFamilyId?: string;
   sharedStoryId?: string;
+  web?: boolean;
   memoryCount: number;
   chapterCount: number;
   peopleCount: number;
@@ -456,6 +457,41 @@ Page({
   accountSequence: 0,
   ownedSlides: [] as BookSlideView[],
   sharedBooks: [] as SharedBook[],
+  webSlides: [] as BookSlideView[],
+  webSequence: 0,
+  webKey: "",
+  async refreshWebShelf() {
+    const seq = ++this.webSequence;
+    const books = new Map<string,BookSlideView>();
+    let offset = 0;
+    try {
+      do {
+        const response = await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace",command:{op:"shelf",offset}}});
+        if (seq !== this.webSequence) return;
+        const page = response.result as {status:string;books?:{ref:string;title:string}[];nextOffset?:number|null};
+        if (page?.status === "unlinked") { books.clear(); break; }
+        if (page?.status !== "ok" || !Array.isArray(page.books)) throw new Error("shelf_unavailable");
+        for (const {ref,title} of page.books) {
+          if (!/^story-web-[1-9]\d*-[a-f0-9]{32}$/.test(ref)) continue;
+          books.set(ref,{web:true,key:ref,title,subtitle:"我的网页稿",storyTitle:"",storyKey:"",storyId:ref,
+            manuscriptMemberId:"",coverImageId:"",coverUrl:"",memoryCount:0,chapterCount:0,peopleCount:0});
+        }
+        if (!page.nextOffset || page.nextOffset<=offset) break;
+        offset = page.nextOffset;
+      } while (offset);
+    } catch { books.clear(); }
+    if(seq!==this.webSequence)return;
+    if(!books.has(this.webKey))this.webKey="";
+    this.webSlides = [...books.values()];
+    this.applyBooksAndLetters(this.webKey || undefined);
+  },
+  openWebBook(section = "read", requested?: string) {
+    const ref = requested || this.data.storyId;
+    if(!ref?.startsWith("story-web-"))return false;
+    if (!this.webSlides.some(book=>book.storyId===ref)) return true;
+    wx.navigateTo({url:"/packages/web-mailbox/pages/workspace/index?ref="+ref+"&section="+section});
+    return true;
+  },
   allFriendLetters: [] as FriendLetter[],
   sharesSequence: 0,
   friendLettersSequence: 0,
@@ -464,21 +500,22 @@ Page({
     return slide?.sharedFamilyId && slide.sharedStoryId ? slide : undefined;
   },
   applyBooksAndLetters(preferredKey?: string) {
-    const owned = this.ownedSlides.length ? this.ownedSlides : (this.data.bookSlides as BookSlideView[]).filter(slide => !slide.sharedFamilyId);
+    const owned = this.ownedSlides.length ? this.ownedSlides : (this.data.bookSlides as BookSlideView[]).filter(slide => !slide.sharedFamilyId && !slide.web);
     const filteredShared = visibleSharedBooks(this.sharedBooks, this.roomSnapshot?.stories);
-    const merged = mergeBookSlides(owned, sharedBookSlides(filteredShared));
+    const merged = mergeBookSlides(owned, [...sharedBookSlides(filteredShared), ...this.webSlides]);
     const currentKey = preferredKey ?? (this.data.bookSlides as BookSlideView[])[this.data.activeBookIndex]?.key;
     const onlyEmptyLoose = owned.length === 1 && owned[0].key === "loose" && owned[0].memoryCount === 0;
-    const targetIndex = (onlyEmptyLoose && filteredShared.length && (!currentKey || currentKey === "loose"))
+    const targetIndex = (onlyEmptyLoose && (filteredShared.length || this.webSlides.length) && (!currentKey || currentKey === "loose"))
       ? 0
       : Math.max(0, currentKey ? merged.findIndex(slide => slide.key === currentKey) : 0);
     const active = merged[targetIndex] ?? merged[0];
     const patch: Record<string, unknown> = {
       friendLetters: prioritizeFriendLetters(this.allFriendLetters, active, this.roomSnapshot?.stories),
     };
-    if (merged.length && (filteredShared.length || (this.data.bookSlides as BookSlideView[]).some(slide => slide.sharedFamilyId))) {
+    if (filteredShared.length || this.webSlides.length || (this.data.bookSlides as BookSlideView[]).some(slide => slide.sharedFamilyId || slide.web)) {
       patch.bookSlides = merged;
       patch.activeBookIndex = targetIndex;
+      if (!active) Object.assign(patch,{storyId:"",coverTitle:"",coverSubtitle:"",currentStoryLabel:""});
       if (active) {
         Object.assign(patch, {
           coverTitle: active.title,
@@ -545,6 +582,7 @@ Page({
   },
   onShow() {
     void this.refreshAccountAvatar();
+    void this.refreshWebShelf();
     void this.refreshFriendLetters();
     void this.refreshShares();
     this.setData({ bookOpening: false });
@@ -552,6 +590,11 @@ Page({
   },
 
   onHide() {
+    this.webSequence++;
+    if(this.webSlides.length){
+      this.webSlides=[];
+      this.applyBooksAndLetters();
+    }
     this.accountSequence++;
     this.friendLettersSequence++;
     this.sharesSequence++;
@@ -611,9 +654,11 @@ Page({
     const currentKey = currentStory?.key ?? (currentStoryTitle ? `new:${currentStoryTitle}` : "loose");
     this.ownedSlides = bookSlides;
     const filteredShared = visibleSharedBooks(this.sharedBooks, currentState.stories);
-    const mergedSlides = mergeBookSlides(bookSlides, sharedBookSlides(filteredShared));
+    const mergedSlides = mergeBookSlides(bookSlides, [...sharedBookSlides(filteredShared), ...this.webSlides]);
     const onlyEmptyLoose = bookSlides.length === 1 && bookSlides[0].key === "loose" && bookSlides[0].memoryCount === 0;
-    const activeBookIndex = onlyEmptyLoose && filteredShared.length && (!currentKey || currentKey === "loose")
+    const activeBookIndex = this.webKey && mergedSlides.some(s=>s.key===this.webKey)
+      ? mergedSlides.findIndex(s=>s.key===this.webKey)
+      : onlyEmptyLoose && (filteredShared.length || this.webSlides.length) && (!currentKey || currentKey === "loose")
       ? 0
       : Math.max(0, mergedSlides.findIndex((slide) => slide.key === currentKey));
     const activeBook = mergedSlides[activeBookIndex] ?? mergedSlides[0];
@@ -669,7 +714,7 @@ Page({
 
     this.preloadBookCovers(activeBookIndex);
     void this.updateDailyQuestion();
-    void this.updateReturnNotice(coverRefreshId, activeBook?.storyId ?? "", activeBook?.storyTitle || currentStoryTitle);
+    if(!activeBook?.web) void this.updateReturnNotice(coverRefreshId, activeBook?.storyId ?? "", activeBook?.storyTitle || currentStoryTitle);
     // 称呼由用户在“我的”中主动修改，首页浏览不要求完善账号资料。
   },
 
@@ -776,7 +821,8 @@ Page({
     const slide = (this.data.bookSlides as BookSlideView[])[index];
     if (!slide || index === this.data.activeBookIndex) return;
     this.dailyRequestId += 1;
-    if (!slide.sharedFamilyId) {
+    this.webKey = slide.web ? slide.key : "";
+    if (!slide.sharedFamilyId && !slide.web) {
       saveCurrentStoryTitle(slide.storyTitle);
       saveCurrentStoryId(slide.storyId || "");
     }
@@ -821,6 +867,7 @@ Page({
   },
 
   startInterview() {
+    if (this.openWebBook()) return;
     if (!this.data.hasProfile) {
       wx.showToast({ title: "先写下你的名字", icon: "none" });
       wx.navigateTo({ url: "/pages/profiles/profiles?mode=new-book" });
@@ -840,6 +887,7 @@ Page({
   async chooseStory(event: {
     currentTarget: { dataset: { title: string; key?: string } };
   }) {
+    this.webKey = "";
     saveCurrentStoryTitle(event.currentTarget.dataset.title || "");
     if (event.currentTarget.dataset.key?.startsWith("story-")) saveCurrentStoryId(event.currentTarget.dataset.key);
     this.recommendationOffset = 0;
@@ -894,7 +942,7 @@ Page({
   openCoverVideo(event: { currentTarget: { dataset: { story?: string } } }) {
     const storyId = event.currentTarget.dataset.story;
     if (storyId && !this.data.bookOpening && this.data.bookSlides.some(slide => slide.storyId === storyId)) {
-      wx.navigateTo({ url: ownedBookVideoPath(storyId) });
+      if (!this.openWebBook("media",storyId)) wx.navigateTo({ url: ownedBookVideoPath(storyId) });
     }
   },
 
@@ -907,6 +955,7 @@ Page({
   },
 
   openStoryMemories() {
+    if (this.openWebBook()) return;
     const shared = this.activeSharedSlide();
     if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     wx.navigateTo({ url: this.storyUrl() });
@@ -914,6 +963,7 @@ Page({
 
   /** 这个故事整理好的章节；还没整理过就先打开这个故事。 */
   openStoryChapters() {
+    if (this.openWebBook()) return;
     const shared = this.activeSharedSlide();
     if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     if (this.data.storyId) {
@@ -934,6 +984,7 @@ Page({
   },
 
   openStoryImages() {
+    if (this.openWebBook("media")) return;
     const shared = this.activeSharedSlide();
     if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     const query = this.data.storyId ? 'storyId=' + encodeURIComponent(this.data.storyId)
@@ -950,6 +1001,7 @@ Page({
 
   /** 人物名单与正在查看的书绑定，授权由云端重新确认。 */
   openPeople() {
+    if (this.openWebBook("updates")) return;
     const shared = this.activeSharedSlide();
     if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     stageRoomStateForRoom(this.roomSnapshot);
@@ -964,6 +1016,7 @@ Page({
   },
 
   async updateDailyQuestion(manual = false) {
+    if (this.data.bookSlides[this.data.activeBookIndex]?.web) return;
     const state = this.roomSnapshot;
     if (!state || !this.data.hasProfile || !dailyQuestionAvailable()) return;
     if (!manual && !hasAiConsent()) {

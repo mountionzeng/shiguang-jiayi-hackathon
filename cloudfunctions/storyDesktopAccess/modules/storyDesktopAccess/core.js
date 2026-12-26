@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { canonicalJson } = require('../drinkingTimeBridge/core');
-const { materializeOwnedDraft, applyBlockEdits, allowsSources, protocolError } = require('../storyBooks/provenance');
+const { materializeOwnedDraft, applyBlockEdits, allowsSources, assertLegacyWritable, protocolError } = require('../storyBooks/provenance');
+const { flatten } = require('../storyBooks/core');
 
 const READ_PATH = '/v1/story/read';
 const WRITE_PATH = '/v1/story/write';
@@ -45,7 +46,10 @@ async function claimNonce(tx, timestampMs, nonce) {
 
 async function normalizeDraft(tx, grant, story, revision) {
   let draft=revision.draft;
-  if(draft?.provenanceVersion===undefined)draft=materializeOwnedDraft(draft,{familyId:grant.familyId,storyId:story.id,revisionId:revision.id});
+  if(draft?.provenanceVersion===undefined){
+    assertLegacyWritable(story,draft);
+    draft=materializeOwnedDraft(draft,{familyId:grant.familyId,storyId:story.id,revisionId:revision.id});
+  }
   else if(draft?.provenanceVersion===1)draft=applyBlockEdits(draft,[],{familyId:grant.familyId,storyId:story.id,requestId:'desktop-read-validate'});
   else throw protocolError();
   const roots=[...new Set(draft.chapters.flatMap(chapter=>chapter.content.flatMap(block=>block.sourceIds)))];
@@ -107,12 +111,24 @@ async function writeAuthoritativeStory(repo,request,options){
     const base=await normalizeDraft(tx,grant,story,revision);
     const draft=applyBlockEdits(base,input.edits,{familyId:grant.familyId,storyId:story.id,requestId:input.requestId});
     if(canonicalJson(draft)===canonicalJson(base))fail('invalid_input');
+    // The desktop projection adds empty source lists for editing. Do not turn
+    // an independently owned manuscript into a protected received copy.
+    const own=revision.draft.provenanceVersion===undefined;
+    if(own){
+      for(const chapter of draft.chapters)for(const block of chapter.content){
+        if(!Array.isArray(block.sourceIds)||block.sourceIds.length)throw protocolError();
+        delete block.sourceIds;
+      }
+      delete draft.provenanceVersion;
+      Object.assign(draft,flatten(draft.chapters));
+      assertLegacyWritable(story,draft);
+    }
     const savedAt=(options.isoNow?options.isoNow():new Date(options.now()).toISOString());
     const revisionId='revision-desktop-'+digest([grant.principalId,input.requestId].join(':')).slice(0,32);
     if(await tx.get('biography_drafts',`${grant.familyId}_${revisionId}`))fail('version_conflict');
     const nextRevision={...record.revision,id:revisionId,storyId:story.id,savedAt,draft,kind:'draft',label:'电脑端编辑',sourceRevisionId:input.revisionId,
       expectedStoryVersion:story.version,editedByPrincipalId:grant.principalId};
-    const nextStory={...story,currentRevisionId:revisionId,version:story.version+1,updatedAt:savedAt,sourcePolicyRequired:true};
+    const nextStory={...story,currentRevisionId:revisionId,version:story.version+1,updatedAt:savedAt,...(own?{}:{sourcePolicyRequired:true})};
     const result={ok:true,storyId:story.id,revisionId,version:nextStory.version};
     await tx.set('biography_drafts',`${grant.familyId}_${revisionId}`,{familyId:grant.familyId,storyId:story.id,draftType:'story-revision',revision:nextRevision});
     await tx.set('stories',`${grant.familyId}_${story.id}`,nextStory);

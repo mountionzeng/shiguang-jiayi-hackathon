@@ -105,7 +105,7 @@
       </button>
     </view>
 
-    <view class="recommended" wx:if="{{hasProfile}}">
+    <view class="recommended" wx:if="{{hasProfile && !bookSlides[activeBookIndex].web}}">
       <view class="recommended-head">
         <text class="recommended-title serif">每日一问</text>
         <button

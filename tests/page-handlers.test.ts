@@ -638,6 +638,41 @@ function swipeRoomState(): FamilyRoomState {
   return state;
 }
 
+test("网页卡和同名本机故事独立，点击进入本人的视频或正文，断网和换号后清除旧卡",async context=>{
+  const initial=swipeRoomState(),storage=installWxMock(initial);
+  context.after(storage.restore);
+  const home=instantiate(await pageDefinition("index"));
+  await callPage(home,"refresh",initial);
+  const before=structuredClone(home.data.bookSlides);
+  const ref="story-web-52-"+"c".repeat(32);
+  let status="ok";
+  (globalThis as any).wx.cloud={callFunction:async()=>{
+    if(status==="offline")throw Error("offline");
+    return {result:{status,books:[{ref,title:"母亲的收音机"}]}};
+  }};
+  await callPage(home,"refreshWebShelf");
+  const slides=home.data.bookSlides as Array<Record<string,any>>;
+  const current=slides.findIndex(s=>s.storyId===ref);
+  assert.equal(slides.length,(before as unknown[]).length+1);
+  assert.ok(current>=0);
+  await callPage(home,"onBookSlideChange",{detail:{current,source:"touch"}});
+  await callPage(home,"openStoryChapters");
+  assert.equal(last(storage.navigations),"/packages/web-mailbox/pages/workspace/index?ref="+ref+"&section=read");
+  await callPage(home,"openCoverVideo",{currentTarget:{dataset:{story:ref}}});
+  assert.match(last(storage.navigations)!,/section=media$/);
+  await callPage(home,"openPeople");
+  assert.match(last(storage.navigations)!,/section=updates$/);
+  for(const next of ["offline","unlinked"]){
+    status=next;
+    await callPage(home,"refreshWebShelf");
+    assert.deepEqual(home.data.bookSlides,before);
+    assert.notEqual(home.data.storyId,ref);
+    status="ok";await callPage(home,"refreshWebShelf");
+  }
+  await callPage(home,"onHide");
+  assert.deepEqual(home.data.bookSlides,before);
+});
+
 test("swiping loaded books offline preserves covers without reloading room data", async context => {
   const initial = swipeRoomState();
   const storage = installWxMock(initial);

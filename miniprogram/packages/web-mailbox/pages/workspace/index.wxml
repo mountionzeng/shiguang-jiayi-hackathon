@@ -1,0 +1,97 @@
+<template name="file">
+  <view class="row">
+    <button class="link" bindtap="play" data-file="{{file}}" disabled="{{!file.url}}">
+      <image wx:if="{{file.kind === 'image' && file.url}}" class="thumb" src="{{file.url}}" mode="aspectFill" lazy-load/>
+      <text wx:if="{{file.time}}" class="stamp">{{file.time}}　</text>
+      <text>{{file.kind === 'image' ? '图片' : file.kind === 'audio' ? '声音' : file.kind === 'subtitle' ? '字幕' : '视频'}} {{file.label || (file.shot ? '第 ' + file.shot + ' 镜' : '')}}</text>
+      <text class="stamp">{{file.change === 'removed' ? ' · 已移除' : file.url ? '　›' : ''}}</text>
+    </button>
+    <button wx:if="{{thread && file.revision && file.change !== 'removed'}}" class="choice" data-file="{{file}}" data-thread="{{thread}}" bindtap="decide" disabled="{{busy}}">采用</button>
+  </view>
+</template>
+<view class="workspace">
+  <view class="eyebrow">拾光家忆　 /　我的网页稿</view>
+  <view class="heading serif">{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '共创记录' : '我的故事')}}</view>
+  <view wx:if="{{!editing}}" class="tabs">
+    <button data-section="read" class="{{section === 'read' ? 'active' : ''}}" bindtap="section">正文</button>
+    <button data-section="media" class="{{section === 'media' ? 'active' : ''}}" bindtap="section">视频与素材</button>
+    <button data-section="updates" class="{{section === 'updates' ? 'active' : ''}}" bindtap="section">好友来信{{unread ? ' · 新' : ''}}</button>
+  </view>
+  <view wx:if="{{notice}}" role="alert" class="notice">{{notice}}</view>
+  <view wx:if="{{player}}">
+    <view wx:if="{{player.kind === 'audio'}}" class="caption">正在试听　{{player.label}}</view>
+    <video wx:else id="preview" class="preview" src="{{player.url}}" initial-time="{{player.sourceStart || 0}}" controls autoplay bindtimeupdate="playback" bindended="stop" binderror="playerFailed"/>
+    <button bindtap="stop" class="choice">收起预览</button>
+  </view>
+  <block wx:if="{{editing}}">
+    <view class="caption">{{cueId ? '修改字幕 · 保留时间位置' : '修改正文'}}</view>
+    <block wx:if="{{conflict}}">
+      <view class="section">另一端保存的新版</view>
+      <text class="paragraph" user-select>{{latest}}</text>
+      <view class="section">我的草稿</view>
+    </block>
+    <textarea class="edit" value="{{draft}}" bindinput="input" auto-height maxlength="{{cueId ? 2000 : 12000}}" disabled="{{busy}}" cursor-spacing="110" show-confirm-bar="{{false}}"/>
+    <view class="actions">
+      <button bindtap="cancel" disabled="{{busy}}">取消</button>
+      <button wx:if="{{conflict}}" class="save" bindtap="reconcile">核对后继续</button>
+      <button wx:else class="save" bindtap="save" loading="{{busy}}" disabled="{{busy}}">保存</button>
+    </view>
+  </block>
+  <block wx:elif="{{section === 'read'}}">
+    <scroll-view scroll-x class="chapters">
+      <button wx:for="{{chapters}}" wx:key="id" data-index="{{index}}" bindtap="select" class="{{item.id === chapterId ? 'current' : ''}}">{{item.title || '未命名章节'}}</button>
+    </scroll-view>
+    <block wx:if="{{loaded && chapterId >= 0 && chapters.length}}">
+      <view class="row"><text class="stamp">版本 {{version}}</text><button class="choice" bindtap="begin">修改正文</button></view>
+      <text class="paragraph serif" user-select>{{body || '这章还没有正文。'}}</text>
+    </block>
+    <view wx:elif="{{loaded && !notice}}" class="caption">还没有正文，可以查看视频与素材。</view>
+  </block>
+  <block wx:elif="{{section === 'media'}}">
+    <button class="row" bindtap="film">成片与分镜版本　›</button>
+    <view class="section" wx:if="{{cuts.length}}">当前剪辑 · {{cuts.length}} 个片段</view>
+    <view class="caption" wx:if="{{cuts.length}}">按时间顺序预览原片片段。合成效果请查看成片。</view>
+    <block wx:for="{{cuts}}" wx:key="id"><template is="file" data="{{file:item}}" /></block>
+    <view class="section" wx:if="{{shots.length}}">分镜稿</view>
+    <view wx:for="{{shots}}" wx:key="shotNo" class="paragraph">
+      <text class="stamp">第 {{item.shotNo}} 镜　{{item.title}}</text>
+      <view>{{item.scriptText}}</view><view wx:if="{{item.dialogue}}">{{item.dialogue}}</view>
+    </view>
+    <view class="section" wx:if="{{cues.length}}">字幕</view>
+    <button class="row" wx:for="{{cues}}" wx:key="id" bindtap="begin" data-index="{{index}}" disabled="{{item.readOnly}}">
+      <text class="stamp">{{item.time}}</text><text class="link">{{item.text}}</text><text class="stamp">{{item.readOnly ? '导入字幕' : '修改'}}</text>
+    </button>
+    <view class="section" wx:if="{{assets.length}}">素材</view>
+    <block wx:for="{{assets}}" wx:key="id"><template is="file" data="{{file:item}}" /></block>
+    <view wx:if="{{loaded && !assets.length && !cuts.length && !cues.length && !notice}}" class="caption">暂无可预览的素材。</view>
+  </block>
+  <block wx:else>
+    <view class="caption">好友的修改单独保留。选择采用后才会更新你的版本。</view>
+    <view wx:for="{{preferences}}" wx:key="threadId">
+      <view class="section">{{item.authorName}} · 更新设置</view>
+      <label class="row">推送我的更新<switch color="#346244" checked="{{item.push}}" disabled="{{busy}}" data-thread="{{item.threadId}}" data-field="push" bindchange="preference"/></label>
+      <label class="row">接收对方更新<switch color="#346244" checked="{{item.receive}}" disabled="{{busy}}" data-thread="{{item.threadId}}" data-field="receive" bindchange="preference"/></label>
+    </view>
+    <view wx:if="{{loaded && !letters.length && !tracks.length && !notice}}" class="section">还没有好友更新</view>
+    <block wx:for="{{letters}}" wx:key="entryId" wx:for-item="letter">
+      <button class="row" bindtap="review" data-index="{{index}}"><text>{{letter.authorName}} · {{letter.joined ? '加入共创' : '更新了故事'}}</text><text class="stamp">{{letter.seen ? '已读' : '查看对比'}} ›</text></button>
+      <block wx:if="{{entryId === letter.entryId}}">
+        <view wx:for="{{review}}" wx:key="id">
+          <view class="section">{{item.title}}</view>
+          <view class="caption">我的正文</view><text class="paragraph" user-select>{{item.mine || '暂无'}}</text>
+          <view class="caption">好友的修改</view><text class="paragraph" user-select>{{item.removed ? '已移除' : item.after}}</text>
+          <button wx:if="{{item.version >= 0 && !item.removed && item.after !== item.mine}}" class="choice" bindtap="decide" data-index="{{index}}" disabled="{{busy}}">采用这一章</button>
+        </view>
+        <view class="caption" wx:if="{{!review.length}}">这次没有正文差异。</view>
+        <button class="choice" bindtap="decide" disabled="{{busy}}">标为已读</button>
+      </block>
+    </block>
+    <block wx:for="{{tracks}}" wx:key="id" wx:for-item="track">
+      <view class="section">{{track.authorName}} · 剪辑改动</view>
+      <block wx:for="{{track.clips}}" wx:key="id"><template is="file" data="{{file:item, thread:track.id}}"/></block>
+      <view class="caption" wx:if="{{track.assets.length}}">新增素材</view>
+      <block wx:for="{{track.assets}}" wx:key="id"><template is="file" data="{{file:item, thread:track.id}}"/></block>
+    </block>
+  </block>
+  <text class="caption" wx:if="{{!loaded && !notice}}">正在读取最新版本…</text>
+</view>

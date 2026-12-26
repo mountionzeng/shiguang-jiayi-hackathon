@@ -1,5 +1,6 @@
 const { subjectFor } = require("./core");
 const actions = {
+  mailboxWorkspace: "workspace",
   mailboxPreview: "preview",
   mailboxConfirm: "confirm",
   mailboxList: "list",
@@ -30,6 +31,18 @@ function mailboxBody(event, context) {
     throw new Error("invalid_input");
   const subject = subjectFor(context.APPID, context.OPENID),
     body = { subject, action };
+  if (action === "workspace") {
+    const cmd = event.command;
+    if (!cmd || typeof cmd !== "object" || Array.isArray(cmd) ||
+        !["shelf","read","chapter","write","subtitle","media","updates","unread","review","dismiss","adopt","place","prefs"].includes(cmd.op) ||
+        Object.keys(cmd).some(k => !(cmd.op==="prefs" ? ["op","ref","threadId","field","enabled"] :
+          ["op","ref","offset","scope","version","chapterId","text","cueId","textRevision","threadId","clipId","revision","entryId"]).includes(k)) ||
+        Object.entries(cmd).some(([key,v]) => key==="enabled" ? typeof v!=="boolean" : typeof v !== "string" && !Number.isSafeInteger(v)) ||
+        (cmd.op==="prefs" && (!["push","receive"].includes(cmd.field)||typeof cmd.enabled!=="boolean")) ||
+        (cmd.op !== "shelf" && !/^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/.test(cmd.ref || "")) ||
+        Buffer.byteLength(JSON.stringify(cmd)) > 45000) throw new Error("invalid_input");
+    body.command = cmd;
+  }
   if (["preview", "confirm"].includes(action)) {
     if (!/^[A-F0-9]{28}$/.test(event.code || ""))
       throw new Error("invalid_input");
@@ -354,6 +367,18 @@ function mailboxDisplayDocument(doc) {
 
 async function runMailbox(event, context, { post, moderate }) {
   const body = mailboxBody(event, context);
+  if (body.action === "workspace") {
+    const cmd = body.command;
+    if (["write","subtitle"].includes(cmd.op)) {
+      if (typeof cmd.text !== "string" || cmd.text.length > (cmd.op === "write" ? 12000 : 2000))
+        throw new Error("invalid_input");
+      if (cmd.text.trim() && (await moderate(cmd.text,context.OPENID,"保存故事",context)) !== true)
+        return {status:"rejected"};
+    }
+    return post(PATH, body, (type, result) =>
+      /^application\/json/i.test(type || "") && ["ok","conflict","unlinked","invalid","disabled","layout"].includes(result?.status)
+        ? "" : "invalid_workspace");
+  }
   if (body.action === "share") {
     const result = await post(
       PATH,
