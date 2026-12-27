@@ -3556,6 +3556,28 @@ test('home shows loading and recoverable errors instead of first-profile setup d
 });
 
 
+test('home keeps the book the reader swiped to when the page refreshes after returning', async (context) => {
+  const empty = createInitialRoomState();
+  empty.contributions = [];
+  const storage = installWxMock(empty);
+  context.after(storage.restore);
+  const home = instantiate(await pageDefinition('index'));
+  const webRef = 'story-web-1-' + 'a'.repeat(32);
+  (globalThis as any).wx.cloud = { callFunction: async () => ({ result: { status: 'ok', nextOffset: null,
+    books: [{ ref: webRef, title: '满城', updatedAt: '2026-12-27T00:00:00Z' }] } }) };
+  await callPage(home, 'refresh', empty);
+  await callPage(home, 'refreshWebShelf');
+  const slides = home.data.bookSlides as Array<{ key: string; web?: boolean }>;
+  const nativeIndex = slides.findIndex(slide => !slide.web);
+  assert.ok(nativeIndex >= 0 && slides.some(slide => slide.web));
+  // The reader swipes to the empty native book, opens a page, and onShow refreshes on return.
+  await callPage(home, 'onBookSlideChange', { detail: { current: nativeIndex, source: 'touch' } });
+  await callPage(home, 'refresh', empty);
+  const active = (home.data.bookSlides as Array<{ key: string; web?: boolean }>)[home.data.activeBookIndex as number];
+  assert.equal(Boolean(active.web), false, 'refresh must not move the reader back to the web book');
+  assert.equal(active.key, slides[nativeIndex].key);
+});
+
 test('shelf spine colour follows the selected cover after reordering and skips books without covers', async (context) => {
   const state = createInitialRoomState();
   state.stories = ['a', 'b', 'c'].map((id, index) => ({

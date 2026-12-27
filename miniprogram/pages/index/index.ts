@@ -468,6 +468,7 @@ Page({
   webSlides: [] as BookSlideView[],
   webSequence: 0,
   webKey: "",
+  pickedKey: "",
   async refreshWebShelf() {
     const seq = ++this.webSequence;
     const books = await loadWebShelf(async offset =>
@@ -498,7 +499,7 @@ Page({
     const merged = mergeBookSlides(owned, [...sharedBookSlides(filteredShared), ...this.webSlides]);
     const currentKey = preferredKey ?? (this.data.bookSlides as BookSlideView[])[this.data.activeBookIndex]?.key;
     const onlyEmptyLoose = owned.length === 1 && owned[0].key === "loose" && owned[0].memoryCount === 0;
-    const targetIndex = (onlyEmptyLoose && (filteredShared.length || this.webSlides.length) && (!currentKey || currentKey === "loose"))
+    const targetIndex = (onlyEmptyLoose && (filteredShared.length || this.webSlides.length) && (!currentKey || (currentKey === "loose" && !this.pickedKey)))
       ? 0
       : Math.max(0, currentKey ? merged.findIndex(slide => slide.key === currentKey) : 0);
     const active = merged[targetIndex] ?? merged[0];
@@ -649,7 +650,9 @@ Page({
     const filteredShared = visibleSharedBooks(this.sharedBooks, currentState.stories);
     const mergedSlides = mergeBookSlides(bookSlides, [...sharedBookSlides(filteredShared), ...this.webSlides]);
     const onlyEmptyLoose = bookSlides.length === 1 && bookSlides[0].key === "loose" && bookSlides[0].memoryCount === 0;
-    const activeBookIndex = this.webKey && mergedSlides.some(s=>s.key===this.webKey)
+    const activeBookIndex = this.pickedKey && mergedSlides.some(s=>s.key===this.pickedKey)
+      ? mergedSlides.findIndex(s=>s.key===this.pickedKey)
+      : this.webKey && mergedSlides.some(s=>s.key===this.webKey)
       ? mergedSlides.findIndex(s=>s.key===this.webKey)
       : onlyEmptyLoose && (filteredShared.length || this.webSlides.length) && (!currentKey || currentKey === "loose")
       ? 0
@@ -815,6 +818,7 @@ Page({
     if (!slide || index === this.data.activeBookIndex) return;
     this.dailyRequestId += 1;
     this.webKey = slide.web ? slide.key : "";
+    this.pickedKey = slide.key;
     if (!slide.sharedFamilyId && !slide.web) {
       saveCurrentStoryTitle(slide.storyTitle);
       saveCurrentStoryId(slide.storyId || "");
@@ -881,6 +885,7 @@ Page({
     currentTarget: { dataset: { title: string; key?: string } };
   }) {
     this.webKey = "";
+    this.pickedKey = "";
     saveCurrentStoryTitle(event.currentTarget.dataset.title || "");
     if (event.currentTarget.dataset.key?.startsWith("story-")) saveCurrentStoryId(event.currentTarget.dataset.key);
     this.recommendationOffset = 0;
