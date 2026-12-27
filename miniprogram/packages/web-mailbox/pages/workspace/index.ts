@@ -1,6 +1,7 @@
-import { ownedBookVideoPath } from "../../../../services/bookFilm";
+import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
 type Chapter = { scope?: string; id: number; title: string; version: number };
 type Clip = {
+  shot?: number;
   id: string;
   kind: string;
   label?: string;
@@ -13,6 +14,7 @@ type Clip = {
   sourceEnd?: number;
 };
 type Cue = {
+  durationMs?: number;
   readOnly?: boolean;
   id: string;
   text: string;
@@ -80,6 +82,47 @@ const timed = <T extends { startMs?: number }>(item: T) => ({
   ...item,
   time: clock(item.startMs),
 });
+type Line = { startMs: number; endMs: number; time: string; text: string; shot: number; cue: number };
+
+// Exported shot positions take priority over the editable timeline. Keep cue indexes
+// from the server so sorting the display never changes the target of an edit.
+function filmLines(r: Result, ranges: FilmShot[] = [], duration?: number) {
+  const titles = new Map(r.shots?.map(s => [s.shotNo, s.title]));
+  const shots: Line[] = (ranges.length ? ranges : r.cuts.map(c => ({
+    shotNo: c.shot ?? 0, startMs: c.startMs ?? 0,
+    endMs: (c.startMs ?? 0) + (c.durationMs ?? 0), description: "",
+  }))).map(s => ({
+    startMs: s.startMs, endMs: s.endMs, time: clock(s.startMs), shot: s.shotNo,
+    text: s.description || titles.get(s.shotNo) || "", cue: -1,
+  }));
+  const cues = r.cues.map((c, cue) => ({
+    startMs: c.startMs, endMs: c.durationMs ? c.startMs + c.durationMs : 0,
+    time: clock(c.startMs), text: c.text, cue, shot: 0,
+  }));
+  return shots.concat(cues).filter(l => !duration || l.startMs < duration * 1000)
+    .sort((a,b) => a.startMs - b.startMs)
+    .map((line, key) => ({ ...line, key }));
+}
+
+function positionAt(lines: Line[], seconds: number) {
+  const ms = Math.round(seconds * 1000);
+  let lo = 0, hi = lines.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].startMs <= ms) lo = mid + 1;
+    else hi = mid;
+  }
+  let shot = -1, cue = -1;
+  for (let i = lo - 1; i >= 0 && (shot < 0 || cue < 0); i--) {
+    if (lines[i].cue < 0 && shot < 0) shot = i;
+    if (lines[i].cue >= 0 && cue < 0) cue = i;
+  }
+  const active = (i: number) => i >= 0 && (!lines[i].endMs || lines[i].endMs > ms) ? i : -1;
+  const activeCue = active(cue);
+  // Several quick cuts can share one sentence. Keep that sentence visible.
+  const anchor = activeCue >= 0 ? Math.min(activeCue, lo - 2) : lo - 2;
+  return { activeShot: active(shot), activeCue, followId: "line-" + Math.max(0, anchor) };
+}
 const notice: Record<string, string> = {
   unlinked: "当前微信未关联这个网页账号。",
   disabled: "书稿暂未开放。",
@@ -111,6 +154,12 @@ Page({
     cuts: [] as Clip[],
     cues: [] as Cue[],
     timelineVersion: 0,
+    filmUrl: "",
+    lines: [] as ReturnType<typeof filmLines>,
+    ...positionAt([], 0),
+    resumeAt: 0,
+    filmEndMs: 0,
+    filmNotice: "",
     player: null as Clip | null,
     preferences: [] as Preference[],
     letters: [] as Letter[],
@@ -121,6 +170,10 @@ Page({
   ref: "",
   epoch: 0,
   visible: false,
+  playingFilm: false,
+  filmPosition: 0,
+  exportTime: 0,
+  urlTime: 0,
   timer: undefined as ReturnType<typeof setInterval> | undefined,
   edit: null as Draft | null,
   sound: null as WechatMiniprogram.InnerAudioContext | null,
@@ -143,7 +196,7 @@ Page({
         !this.data.busy &&
         !this.data.editing &&
         !this.data.entryId &&
-        !this.data.player
+        !this.data.player && !this.playingFilm
       ) {
         void this.refresh(this.data.loaded);
         void this.checkUnread();
@@ -169,9 +222,18 @@ Page({
     this.clearView();
   },
   clearView() {
+    this.playingFilm = false;
+    this.exportTime = 0;
+    this.filmPosition = 0;
     this.edit = null;
     this.setData({
       loaded: false,
+      filmUrl: "",
+      lines: [],
+      ...positionAt([], 0),
+      resumeAt: 0,
+      filmEndMs: 0,
+      filmNotice: "",
       unread: false,
       conflict: false,
       cueId: "",
@@ -220,11 +282,14 @@ Page({
   },
   async refresh(quiet = false, requestedId?: number) {
     const chapterId = requestedId ?? this.data.chapterId;
-    if (this.data.editing || this.data.busy) return;
+    if (this.data.editing || this.data.busy || this.playingFilm) return;
     const seq = ++this.epoch;
     const section = this.data.section;
     if (!quiet) this.setData({ notice: "", loaded: false });
     try {
+      const film = section === "media" ? readBookFilmState(this.ref).catch(() => null) : null;
+      const info = section === "media" && !this.data.title
+        ? this.request("read").catch(() => null) : null;
       const r = await this.request(section);
       if (seq !== this.epoch) return;
       this.setData({ notice: "" });
@@ -263,8 +328,26 @@ Page({
         });
         this.restore("");
       } else if (section === "media") {
+        const [state, story] = await Promise.all([film, info]);
+        if (seq !== this.epoch || this.playingFilm) return;
+        const current = state?.capabilities.canPlay ? state.film : null;
+        const duration = state?.versions.find(v => v.createdAt === current?.exportedAt)?.durationSec;
+        // A fresh signature on the same export must not reset a paused player.
+        const keep = quiet && current?.exportedAt && this.exportTime === current.exportedAt &&
+          this.data.filmUrl && Date.now() - this.urlTime < 15 * 60_000;
+        if (!current?.exportedAt || this.exportTime !== current.exportedAt) this.filmPosition = 0;
+        this.exportTime = current?.exportedAt ?? 0;
+        if (!keep) this.urlTime = Date.now();
+        const lines = current ? filmLines(r, current.shotRanges, duration) : [];
         this.setData({
+          lines,
+          ...positionAt(lines, this.filmPosition),
           loaded: true,
+          title: story?.title || this.data.title,
+          filmUrl: keep ? this.data.filmUrl : current?.url ?? "",
+          resumeAt: this.filmPosition,
+          filmEndMs: duration && r.cues.some(c => c.startMs >= duration * 1000) ? duration * 1000 : 0,
+          filmNotice: !state ? "成片读取失败，请下拉重试。" : current ? "" : "还没有可播放的成片。",
           shots: r.shots ?? [],
           assets: r.assets,
           cuts: r.cuts.map(timed),
@@ -517,7 +600,7 @@ Page({
       return;
     }
     this.epoch++;
-    this.setData({ player: file });
+    this.setData({ player: file, resumeAt: this.filmPosition });
     if (file.kind === "audio") {
       const sound = wx.createInnerAudioContext();
       this.sound = sound;
@@ -545,6 +628,7 @@ Page({
     });
   },
   stop() {
+    this.playingFilm = false;
     this.sound?.destroy();
     this.sound = null;
     this.setData({ player: null });
@@ -560,6 +644,36 @@ Page({
   },
   film() {
     wx.navigateTo({ url: ownedBookVideoPath(this.ref) });
+  },
+  filmStarted() {
+    this.playingFilm = true;
+    this.epoch++;
+  },
+  filmPaused() {
+    this.playingFilm = false;
+  },
+  filmTime(e: { detail: { currentTime: number } }) {
+    if (this.data.player || !this.data.filmUrl) return;
+    this.filmPosition = e.detail.currentTime;
+    const next = positionAt(this.data.lines, this.filmPosition);
+    if (next.activeShot !== this.data.activeShot || next.activeCue !== this.data.activeCue ||
+        next.followId !== this.data.followId) this.setData(next);
+  },
+  seekLine(e: Tap) {
+    const line = this.data.lines[e.currentTarget.dataset.index];
+    if (!line || this.data.player || !this.data.filmUrl) return;
+    const seconds = line.startMs / 1000;
+    wx.createVideoContext("finished-film", this).seek(seconds);
+    this.filmTime({ detail: { currentTime: seconds } });
+  },
+  filmEnded() {
+    this.playingFilm = false;
+    this.filmPosition = 0;
+    this.setData({ activeCue: -1, activeShot: -1 });
+  },
+  filmFailed() {
+    this.playingFilm = false;
+    this.setData({ filmUrl: "", filmNotice: "无法播放成片，请下拉刷新后重试。" });
   },
   async preference(e: {
     currentTarget: { dataset: { field: string; thread: string } };

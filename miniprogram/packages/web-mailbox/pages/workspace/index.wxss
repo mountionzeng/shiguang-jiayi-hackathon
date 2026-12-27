@@ -125,6 +125,30 @@ page {
   height: 420rpx;
   background: #141514;
 }
+.screen {
+  display: block;
+  width: 100%;
+  height: 670rpx;
+  background: #171c19;
+  border-radius: 12rpx;
+}
+.byline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1rpx solid #dad6ca;
+}
+.transcript { height: 410rpx; border-bottom: 1rpx solid #dad6ca; }
+.line, .line .jump { display: flex; align-items: baseline; }
+.line { border-left: 5rpx solid transparent; }
+.line .jump { flex: 1; min-width: 0; padding: 18rpx 12rpx; font-size: 31rpx; }
+.line-clock { flex: none; width: 88rpx; font-size: 24rpx; font-variant-numeric: tabular-nums; }
+.line-text { min-width: 0; word-break: break-word; }
+.scene .jump { font-size: 26rpx; padding: 14rpx 12rpx; color: #786951; }
+.scene .line-text { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.line .revise { color: #716f66; font-size: 24rpx; padding: 18rpx 10rpx; }
+.line.current-line { border-color: #47735d; background: #e7eee6; }
+.current-line .jump { color: #24533f; font-weight: 600; }
 .notice {
   padding: 24rpx;
   background: #f1e9d8;
