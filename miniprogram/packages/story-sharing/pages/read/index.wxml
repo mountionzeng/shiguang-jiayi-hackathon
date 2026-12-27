@@ -36,6 +36,8 @@
       </block>
       <block wx:else>
         <view class="section-title serif">{{chapter.title || '未命名章节'}}</view>
+        <video wx:if="{{chapter.filmUrl}}" style="width:100%" src="{{chapter.filmUrl}}" controls show-casting-button="{{false}}"/>
+        <button wx:if="{{chapter.canKeepFilm}}" class="secondary" data-id="{{chapter.id}}" bindtap="keepFilm" disabled="{{busy || loading}}">保留这版做剪辑</button>
         <image wx:if="{{chapter.backdropKey && media[chapter.backdropKey]}}" class="shared-photo" src="{{media[chapter.backdropKey]}}" mode="widthFix" lazy-load />
         <block wx:for="{{chapter.content}}" wx:key="index" wx:for-item="paragraph">
           <image wx:if="{{paragraph.photoId && media[paragraph.photoId]}}" class="shared-photo" src="{{media[paragraph.photoId]}}" mode="widthFix" lazy-load />

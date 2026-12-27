@@ -96,10 +96,22 @@ Page({
    * 同一个请求号重试不会重复收；书名撞上朋友自己的另一本书时，自动加编号再试。
    * 保留 → 回到小程序首页（那里就是 ta 自己的书）；扩写 → 直接进入第一章接着写。
    */
+  async keepFilm(event:WechatMiniprogram.TouchEvent){
+    const id=event.currentTarget.dataset.id,epoch=this.epoch;
+    if(this.data.loading||this.data.busy||!this.data.chapters.some(c=>c.id===id && c.canKeepFilm))return;
+    this.setData({busy:true,notice:''});
+    try{
+      const result=await storySharing.keepFilm(this.familyId,this.storyId,id);
+      if(this.hidden||this.epoch!==epoch)return;
+      if(!/^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/.test(result.ref))throw new Error();
+      wx.navigateTo({url:'/packages/web-mailbox/pages/workspace/index?section=media&ref='+encodeURIComponent(result.ref)});
+    }catch{if(!this.hidden&&this.epoch===epoch)this.setData({notice:'暂时无法保留，请确认已用同一微信登录网页，并检查作者权限。'});}
+    finally{if(!this.hidden&&this.epoch===epoch)this.setData({busy:false});}
+  },
   async keep(event:WechatMiniprogram.TouchEvent){
     const intent=String(event.currentTarget.dataset.intent || 'keep');
     if(!this.data.canCopy || this.data.loading || this.data.busy || !this.data.chapters.length)return;
-    const epoch=this.epoch,chapterIds=this.data.chapters.map(chapter=>chapter.id),base=(this.data.title || '亲友的故事').slice(0,36);
+    const epoch=this.epoch,chapterIds=this.data.chapters.filter(chapter=>!chapter.filmUrl).map(chapter=>chapter.id),base=(this.data.title || '亲友的故事').slice(0,36);
     this.setData({busy:true,notice:'正在收进你的书里…'});
     try{
       let result:{storyId:string;deleted?:boolean;firstChapterId?:string}|undefined;

@@ -141,7 +141,7 @@ async function relationshipFor(repo, entry, cache) {
   return cache.get(key).find(invitation => invitation.recipientPrincipalId === entry.editorPrincipalId) || null;
 }
 
-async function listSharedBooks(repo, ctx, canaryFamilies) {
+async function listSharedBooks(repo, ctx, canaryFamilies, webEnabled) {
   if (typeof repo.byPrincipal !== 'function') return [];
   const grants = await repo.byPrincipal('story_grants', ctx.principalId, undefined, { status: 'active' });
   const rows = [];
@@ -149,10 +149,14 @@ async function listSharedBooks(repo, ctx, canaryFamilies) {
     if (!grant || grant.status !== 'active' || grant.principalId !== ctx.principalId ||
         grant.familyId === ctx.familyId || !canaryFamilies.has(grant.familyId)) continue;
     const space = await repo.get('story_principal_spaces', grant.familyId);
-    const story = await repo.get('stories', `${grant.familyId}_${grant.storyId}`);
+    const web=require('./webBook').webId.test(grant.storyId);
+    if(web && !webEnabled)continue;
+    // The grant is a bookmark only. Opening it rechecks the source and grant.
+    const story = web?{id:grant.storyId,familyId:grant.familyId}:await repo.get('stories', `${grant.familyId}_${grant.storyId}`);
     if (space?.status !== 'active' || !story || story.deletedAt || story.familyId !== grant.familyId || story.id !== grant.storyId) continue;
     const invitation = grant.invitationId ? await repo.get('story_invitations', grant.invitationId) : null;
-    if (!invitation || invitation.status !== 'approved' || invitation.recipientPrincipalId !== ctx.principalId) continue;
+    if (!invitation || invitation.status !== 'approved' || invitation.recipientPrincipalId !== ctx.principalId ||
+        (web && (invitation.familyId!==grant.familyId || invitation.storyId!==grant.storyId || invitation.ownerPrincipalId!==space.principalId))) continue;
     const chapterIds = grant.scope?.type === 'chapters' ? grant.scope.chapterIds : ['chapter-check'];
     if (!evaluateStoryAccess({ principalId: ctx.principalId, ownerPrincipalId: space.principalId, story, grant, action: 'read', chapterIds })) continue;
     rows.push({
@@ -160,7 +164,7 @@ async function listSharedBooks(repo, ctx, canaryFamilies) {
       storyId: grant.storyId,
       ownerPrincipalId: space.principalId,
       title: story.bookTitle || story.title || '亲友的故事',
-      chapterCount: Array.isArray(chapterIds) ? chapterIds.filter(id => id !== 'chapter-check').length : 0,
+      chapterCount: Array.isArray(chapterIds) ? chapterIds.filter(id => id !== 'chapter-check' && !(web && id.startsWith('chapter-film-'))).length : 0,
       updatedAt: String(story.updatedAt || ''),
       canCopy: evaluateStoryAccess({ principalId: ctx.principalId, ownerPrincipalId: space.principalId, story, grant, action: 'copy', chapterIds }),
       canEdit: evaluateStoryAccess({ principalId: ctx.principalId, ownerPrincipalId: space.principalId, story, grant, action: 'edit', chapterIds }),
@@ -180,7 +184,7 @@ async function listSharedBooks(repo, ctx, canaryFamilies) {
   }));
 }
 
-async function listFriendLetters(repo, ctx, canaryFamilies, approveText, { includeBooks = false } = {}) {
+async function listFriendLetters(repo, ctx, canaryFamilies, approveText, { includeBooks = false, webEnabled=false } = {}) {
   const inbox = await repo.get(INBOX, ctx.principalId);
   const letters = [];
   const shown = new Set();
@@ -245,7 +249,7 @@ async function listFriendLetters(repo, ctx, canaryFamilies, approveText, { inclu
       if (!['STORY_FORBIDDEN', 'CONTENT_REJECTED'].includes(error.code)) throw error;
     }
   }
-  return includeBooks ? { letters, sharedBooks: await listSharedBooks(repo, ctx, canaryFamilies) } : { letters };
+  return includeBooks ? { letters, sharedBooks: await listSharedBooks(repo, ctx, canaryFamilies,webEnabled) } : { letters };
 }
 
 module.exports = { listFriendLetters, publishFriendLetters };

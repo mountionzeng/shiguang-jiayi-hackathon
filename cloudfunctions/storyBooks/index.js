@@ -22,6 +22,8 @@ const repo={...createDocumentAdapter(db),
 };
 const migrationFamilyIds=String(process.env.STORY_BOOKS_MIGRATION_FAMILY_IDS || '').split(',').map(value=>value.trim()).filter(Boolean);
 const dispatch=createStoryService(repo,{
+  peoplePilot:process.env.STORY_WEB_PEOPLE_ENABLED==='true',
+  ...require('./webBookClient').webBookClient(process.env),
   migrationReady:process.env.STORY_BOOKS_MIGRATION_READY==='true',migrationFamilyIds,
   accessEnabled:process.env.STORY_ACCESS_ENABLED==='true',
   invitationsEnabled:process.env.STORY_INVITATIONS_ENABLED==='true',

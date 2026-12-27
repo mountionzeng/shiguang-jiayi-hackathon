@@ -133,7 +133,7 @@ async function revokeRelationship(tx, inv, id) {
   }
 }
 
-function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout = false, sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now } = {}) {
+function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout = false, peoplePilot = false, sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now } = {}) {
   const canary = createCanaryGate(sharedReadFamilyIds, publicRollout === true);
   return async (ctx, input, verifyCreate) => repo.transaction(async tx => {
     await assertCurrentIdentity(tx, ctx);
@@ -226,7 +226,7 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
             inviteeName:linked?.name || inv.inviteeName || DEFAULT_INVITEE, relation:linked?.relation || inv.relation || DEFAULT_RELATION,
             ...(linked && !linked.deletedAt ? {memberId:linkedId} : {}),
             expiresAtMs:inv.expiresAtMs, chapterIds:inv.chapterIds, permissions:inv.permissions,
-            applicants:inv.applicants.map(a=>({applicantId:a.id,displayName:a.displayName,verificationCode:a.verificationCode,status:a.status})),
+            applicants:inv.applicants.map(a=>({applicantId:a.id,displayName:a.displayName,verificationCode:story.webBook?'':a.verificationCode,status:a.status})),
             ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(linked ? {name:linked.name} : {})} } : {}),
             ...(inv.status === 'approved' && myPrefs ? { myPrefs } : {}) });
         }
@@ -395,28 +395,47 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
     if (inv.status !== 'approved' && inv.expiresAtMs <= time) fail();
     await sourceCheck(tx,inv,story,space,time);
     // Existing-person binding is only completed by the accepting account.
-    if (inv.targetMemberId && ['inviteApply','inviteDecide'].includes(action)) fail();
+    const web=story.webBook===true;
+    if (inv.targetMemberId && (action==='inviteApply' || (!web && action==='inviteDecide'))) fail();
     if (action === 'inviteGet') return ownStatus(inv,ctx.principalId);
-    if (action === 'inviteAccept') {
-      if (ctx.principalId === inv.ownerPrincipalId) fail();
-      const previous = inv.applicants.find(a => a.principalId === ctx.principalId);
+    if (action === 'inviteAccept' || (web && action==='inviteDecide')) {
+      const confirming=action==='inviteDecide';
+      let principalId=ctx.principalId;
+      if(confirming){
+        await assertSpaceOwner(tx,ctx);
+        const applicant=inv.applicants.find(a=>a.id===input.applicantId && a.status==='pending');
+        await rate(tx,ctx.principalId,time);
+        if(inv.status!=='pending'||ctx.familyId!==inv.familyId||input.decision!=='approve'||
+          !applicant || !applicant.verificationCode || applicant.verificationCode!==input.verificationCode)fail();
+        principalId=applicant.principalId;
+      }
+      if (principalId === inv.ownerPrincipalId) fail();
+      const previous = inv.applicants.find(a => a.principalId === principalId);
       if (previous?.status === 'rejected') fail();
       if (inv.status === 'approved' && inv.recipientPrincipalId !== ctx.principalId) fail();
       if (inv.status === 'approved') return { ...ownStatus(inv, ctx.principalId), displayName: previous?.displayName || inv.inviteeName || DEFAULT_INVITEE };
-      // 第一个点开并接受的微信成为这位家人；之后别的微信拿到链接也无法再绑定。
-      const recipient = await tx.get('story_principals', ctx.principalId);
-      if (recipient?.status !== 'active') fail();
+      const recipient = await tx.get('story_principals', principalId);
+      if (recipient?.status !== 'active' || (peoplePilot && !sharedReadFamilyIds.includes(recipient.familyId))) fail();
       const recipientAccount = await tx.get('user_accounts', recipient.accountId);
       const rawAccountName = typeof recipientAccount?.displayName === 'string' ? recipientAccount.displayName.trim() : '';
       const accountName = rawAccountName && rawAccountName.length <= 30 && !NAME_BAD.test(rawAccountName) ? rawAccountName : '';
       const target = inv.targetMemberId ? await targetMember(tx,inv.familyId,inv.targetMemberId) : undefined;
       if (target?.accountId && target.accountId !== recipient.accountId) fail();
+      if(web && !target?.accountId && !confirming){
+        if(previous)return ownStatus(inv,principalId);
+        if(inv.applicants.length>=8)fail('STORY_INVITE_LIMIT');
+        await rate(tx,principalId,time);
+        inv.applicants.push({id:crypto.randomBytes(12).toString('hex'),principalId,displayName:accountName||DEFAULT_INVITEE,
+          verificationCode:crypto.randomBytes(4).toString('hex'),status:'pending'});
+        await tx.set('story_invitations',id,inv);
+        return ownStatus(inv,principalId);
+      }
       const chapters = await currentChapters(tx, story);
       if (inv.chapterIds.some(chapterId => !chapters.some(c => c.id === chapterId))) fail();
-      const gid = grantIdFor(inv.familyId, inv.storyId, ctx.principalId), earlier = await tx.get('story_grants', gid);
+      const gid = grantIdFor(inv.familyId, inv.storyId, principalId), earlier = await tx.get('story_grants', gid);
       if (earlier?.status === 'active') fail(); // 不静默替换或放大已有授权。
-      await rate(tx, ctx.principalId, time);
-      await tx.set('story_grants', gid, { familyId:inv.familyId, storyId:inv.storyId, principalId:ctx.principalId,
+      if(!confirming)await rate(tx, principalId, time);
+      await tx.set('story_grants', gid, { familyId:inv.familyId, storyId:inv.storyId, principalId,
         ownerPrincipalId:inv.ownerPrincipalId, status:'active', version:(earlier?.version || 0) + 1,
         scope:{ type:'chapters', chapterIds:inv.chapterIds }, permissions:inv.permissions, invitationId:id });
       const memberId = inv.targetMemberId || memberIdFor(id), relation = target?.relation || inv.relation || DEFAULT_RELATION;
@@ -433,8 +452,8 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
         if (!holder) { displayName = accountName; renamedFromDefault = true; }
       }
       if (renamedFromDefault) inv.inviteeName = displayName;
-      inv.applicants = [{ id:crypto.randomBytes(12).toString('hex'), principalId:ctx.principalId, displayName, verificationCode:'', status:'approved' }];
-      inv.status = 'approved'; inv.recipientPrincipalId = ctx.principalId; inv.acceptedAtMs = time;
+      inv.applicants = [{ id:crypto.randomBytes(12).toString('hex'), principalId, displayName, verificationCode:'', status:'approved' }];
+      inv.status = 'approved'; inv.recipientPrincipalId = principalId; inv.acceptedAtMs = time;
       await tx.set('story_invitations', id, inv);
       if (target) {
         const updatedTarget = { ...target, accountId: recipient.accountId, ...(renamedFromDefault ? { name: displayName, avatarText: Array.from(displayName)[0] || '忆' } : {}) };
@@ -464,9 +483,9 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
         await tx.set('family_members', `${inv.familyId}_${memberId}`, { familyId:inv.familyId, memberId, id:memberId, accountId:recipient.accountId,
           name:displayName, relation, avatarText:Array.from(displayName)[0] || '忆', role:'contributor', kind:'person', invitationId:id });
       }
-      await tx.set(ADMISSIONS, recipient.familyId, { familyId:recipient.familyId, principalId:ctx.principalId,
+      await tx.set(ADMISSIONS, recipient.familyId, { familyId:recipient.familyId, principalId,
         status:'active', sourceFamilyId:inv.familyId, invitationId:id, createdAtMs:time });
-      return { ...ownStatus(inv, ctx.principalId), displayName };
+      return confirming ? {ok:true} : { ...ownStatus(inv, principalId), displayName };
     }
     if (action === 'inviteApply') {
       const previous = inv.applicants.find(a=>a.principalId===ctx.principalId);

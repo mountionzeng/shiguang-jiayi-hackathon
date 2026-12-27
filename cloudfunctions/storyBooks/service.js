@@ -4,6 +4,7 @@ const { createHandlers } = require('./flow');
 const { measurePerformance } = require('./performance');
 const { resolveStoryIdentity, assertSpaceOwner, identityError } = require('./identity');
 const { readAuthorizedStory } = require('./access');
+const { webBook } = require('./webBook');
 const { createInvitationService, recipientInvitation } = require('./invitations');
 const { relationshipPrefs } = require('./updatePrefs');
 const { isRolledOut, createCanaryGate } = require('./rollout');
@@ -74,6 +75,9 @@ function createStoryService(repo, options = {}) {
       ? {...await measure('state.identity',()=>resolveStoryIdentity(repo, context, { bootstrapAppId: options.bootstrapAppId })),verifiedOpenid:context.OPENID}
       : { familyId: `family_${context.OPENID}`, verifiedOpenid: context.OPENID };
     const action = String(event?.action || '');
+    // The pilot must not expand the allowlist through invitation admissions.
+    if(options.peoplePilot && (action.startsWith('invite') || ['keepGrantedFilm','copyReceive','sharedRead','sharedMedia'].includes(action)) &&
+        (options.publicRollout || !options.sharedReadFamilyIds?.includes(ctx.familyId)))throw accessError('STORY_ACCESS_DISABLED');
     if (action === 'checkOutgoingText') {
       if(!accessEnabled)throw accessError('STORY_ACCESS_DISABLED');
       await assertSpaceOwner(repo,ctx);
@@ -105,8 +109,9 @@ function createStoryService(repo, options = {}) {
         if (options.copyReceiveEnabled !== true || !canaryFamilies.has(ctx.familyId)) throw accessError('STORY_ACCESS_DISABLED');
         return prepareInvitation(repo,ctx,event,invitations,options);
       }
-      return invitations(ctx, event.action === 'inviteManage' && event.includePeople === true
-        ? {...event,familyId:ctx.familyId} : event);
+      const input=action==='inviteManage' && event.includePeople===true ? {...event,familyId:ctx.familyId} : event;
+      const source=await webBook(repo,ctx,input,options,canaryFamilies);
+      return (source===repo ? invitations : createInvitationService(source,options))(ctx,input);
     }
     if (action === 'copyMediaRead') {
       await require('./identity').assertSpaceOwner(repo,ctx);
@@ -130,12 +135,30 @@ function createStoryService(repo, options = {}) {
       if (!accessEnabled || options.sharedMediaEnabled !== true || !await rolledOut(ctx.familyId) || !canaryFamilies.has(event.familyId)) throw accessError('STORY_ACCESS_DISABLED');
       return readStoryMedia(repo,ctx,event,options.signMedia);
     }
+    if (action === 'keepGrantedFilm') {
+      if(!accessEnabled || !options.copyReceiveEnabled || !await rolledOut(ctx.familyId) || !canaryFamilies.has(event.familyId))
+        throw accessError('STORY_ACCESS_DISABLED');
+      if(typeof event.filmId!=='string'||!/^chapter-film-[1-9]\d{0,15}$/.test(event.filmId))throw identityError();
+      const input={action,familyId:event.familyId,storyId:event.storyId,chapterIds:[event.filmId]};
+      const source=await webBook(repo,ctx,input,options,canaryFamilies);
+      if(source===repo || !await recipientInvitation(repo,ctx,input.familyId,input.storyId,canaryFamilies))throw identityError();
+      const checked=await readAuthorizedStory(source,ctx,input,{approveText:options.approveChapterText,copyReceiveEnabled:true,signMedia:options.signMedia});
+      if(!checked.capabilities.copy)throw identityError();
+      return source.keepFilm();
+    }
     if (action === 'sharedRead') {
       if (!accessEnabled || !await rolledOut(ctx.familyId) || !canaryFamilies.has(event.familyId)) throw accessError('STORY_ACCESS_DISABLED');
-      const result = await readAuthorizedStory(repo, ctx, event, {approveText:options.approveChapterText,sharedEditEnabled:options.sharedEditEnabled === true,copyReceiveEnabled:options.copyReceiveEnabled === true,signMedia:options.signMedia});
+      const source=await webBook(repo,ctx,event,options,canaryFamilies);
+      const result = await readAuthorizedStory(source, ctx, event, {approveText:options.approveChapterText,sharedEditEnabled:options.sharedEditEnabled === true,copyReceiveEnabled:options.copyReceiveEnabled === true,signMedia:options.signMedia});
       result.capabilities.requestInvitation = options.invitationsEnabled === true && result.capabilities.requestInvitation;
       // 已授权的被邀请方才知道自己那侧的接收偏好与可退出标识；主人和普通分享不带这两项。
       const relationship = await recipientInvitation(repo, ctx, event.familyId, event.storyId, canaryFamilies);
+      if(source!==repo){
+        if(!relationship)throw identityError();
+        await source.attachFilms(result);
+        const checked=await readAuthorizedStory(source,ctx,event,{approveText:options.approveChapterText});
+        if(JSON.stringify(checked.chapters.map(c=>c.id))!==JSON.stringify(result.chapters.map(c=>c.id)))throw identityError();
+      }
       if (relationship) {
         result.myPrefs = relationshipPrefs(relationship.inv).recipientPrefs;
         result.canLeave = true;
@@ -145,7 +168,7 @@ function createStoryService(repo, options = {}) {
     if (action === 'friendLetters') {
       const includeBooks = event.includeBooks === true;
       if (!accessEnabled || !await rolledOut(ctx.familyId)) return includeBooks ? { letters: [], sharedBooks: [] } : { letters: [] };
-      return listFriendLetters(repo, ctx, canaryFamilies, options.approveChapterText, { includeBooks });
+      return listFriendLetters(repo, ctx, canaryFamilies, options.approveChapterText, { includeBooks,webEnabled:!!options.webRead });
     }
     if (action === 'collabInspect') {
       if (!accessEnabled || !await rolledOut(ctx.familyId)) throw accessError('STORY_ACCESS_DISABLED');
@@ -159,7 +182,8 @@ function createStoryService(repo, options = {}) {
       if (!accessEnabled || options.copyReceiveEnabled !== true || !await rolledOut(ctx.familyId) || !canaryFamilies.has(event.sourceFamilyId)) throw accessError('STORY_ACCESS_DISABLED');
       const input={sourceFamilyId:event.sourceFamilyId,sourceStoryId:event.sourceStoryId,sourceRevisionId:event.sourceRevisionId,
         chapterIds:event.chapterIds,requestId:event.requestId,target:event.target};
-      try{return await receiveTextCopy(repo,ctx,input,{now:options.now,approveText:options.approveChapterText});}
+      const source=await webBook(repo,ctx,event,options,canaryFamilies);
+      try{return await receiveTextCopy(source,ctx,input,{now:options.now,approveText:options.approveChapterText});}
       catch(error){
         if(error?.code!=='STORY_COPY_MEDIA_PENDING')throw error;
         if(!options.copyStorage)throw accessError('STORY_ACCESS_NOT_READY');

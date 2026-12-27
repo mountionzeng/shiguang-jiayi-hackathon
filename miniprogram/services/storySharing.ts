@@ -10,7 +10,7 @@ export interface BookPerson { id:string; name:string; relation:string; avatarTex
 export interface ManagedBookPeople extends ManagedStory { bookPeople?:boolean; isCopyView?:boolean; sourceFamilyId?:string; sourceStoryId?:string; familyId:string; copyAvailable:boolean; people:BookPerson[]; availablePeople:BookPerson[] }
 export interface InviteStatus { status:string; expiresAtMs:number; inviteeName?:string; relation?:string; displayName?:string; applicantId?:string; verificationCode?:string; familyId?:string; storyId?:string }
 export interface ChapterChange { revisionId:string; by:string; savedAt:string; title?:{before:string;after:string}; blocks:Array<{index:number;before:string;after:string}> }
-export interface SharedChapter { id:string; title:string; content:Array<{text?:string;photoId?:string;blockIndex?:number}>;memoryIds?:string[];backdropKey?:string; textBlocks:Array<{index:number;text:string}> }
+export interface SharedChapter { id:string; title:string; filmUrl?:string; canKeepFilm?:boolean; content:Array<{text?:string;photoId?:string;blockIndex?:number}>;memoryIds?:string[];backdropKey?:string; textBlocks:Array<{index:number;text:string}> }
 export interface SharedStory { media?:Record<string,string>;coverUrl?:string;memories?:Array<{id:string;title:string;text:string;photoIds:string[]}>; story:{id:string;title:string;version:number}; revisionId:string; draftScope:string; chapters:SharedChapter[]; capabilities?:{requestInvitation?:boolean;sharedEdit?:boolean;copy?:boolean};
   /** 仅已授权的被邀请方有：自己那一侧偏好与可退出标识。 */
   myPrefs?:UpdatePrefs; canLeave?:boolean }
@@ -101,6 +101,9 @@ export const storySharing = {
   create:(familyId:string,storyId:string,chapterIds:string[],forward:boolean,edit=false,copy=false,inviteeName?:string,relation?:string)=>measurePerformance('invite.create',()=>call<{token:string;invitationId:string}>('inviteCreate',{renewPending:true,resendAccepted:true,familyId,storyId,chapterIds,permissions:{read:true,forward,edit,copy},...(inviteeName?{inviteeName}:{}),...(relation?{relation}:{})})),
   status:(token:string)=>call<InviteStatus>('inviteGet',{token}),
   accept:(token:string)=>call<InviteStatus>('inviteAccept',{token}),
+  keepFilm:(familyId:string,storyId:string,filmId:string)=>call<{ref:string}>('keepGrantedFilm',{familyId,storyId,filmId}),
+  confirmPerson:(familyId:string,storyId:string,invitationId:string,applicantId:string,verificationCode:string)=>
+    call<{ok:boolean}>('inviteDecide',{familyId,storyId,invitationId,applicantId,verificationCode,decision:'approve'}),
   revoke:(familyId:string,storyId:string,invitationId:string)=>call('inviteRevoke',{familyId,storyId,invitationId}),
   chapterChanges:(familyId:string,storyId:string,chapterId:string)=>call<{changes:ChapterChange[]}>('chapterChanges',{familyId,storyId,chapterId}),
   setAccess:(familyId:string,storyId:string,invitationId:string,permissions:{read:true;edit:boolean;copy:boolean},chapterIds?:string[])=>call('inviteSetAccess',{familyId,storyId,invitationId,permissions,...(chapterIds?{chapterIds}:{})}),
