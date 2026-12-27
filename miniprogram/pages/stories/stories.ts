@@ -59,6 +59,7 @@ Page({
   onUnload() { this.spineRefreshId++; },
   roomSnapshot: undefined as Awaited<ReturnType<typeof loadRoomStateRemoteFirst>> | undefined,
   data: {
+    webError: false,
     stories: [] as StoryRow[],
     deletedStories: [] as DeletedStoryRow[],
     managingBooks: false,
@@ -101,7 +102,9 @@ Page({
       const loaded = await loadWebShelf(async offset =>
         (await wx.cloud.callFunction({ name: "drinkingTimeBridge", data: { action: "mailboxWorkspace", command: { op: "shelf", offset } } })).result);
       if (refreshId !== this.spineRefreshId) { this.webStale = true; return; }
-      this.webBooks = loaded;
+      // A failed read keeps the last good list; the next visit or the retry note reads again.
+      if (loaded.status !== "error") this.webBooks = loaded.books;
+      this.setData({ webError: loaded.status === "error" });
     }
     const web = this.webBooks;
     const nativeRows = shelf.map(story => ({
@@ -295,6 +298,7 @@ Page({
   /** 点弹层里的内容不关，点弹层外的空白才关。 */
   keepTrashOpen() {},
   retryLoad() { this.onShow(); },
+  retryWeb() { this.webStale = true; this.onShow(); },
   editMemory(event: { currentTarget: { dataset: { id: string } } }) {
     wx.navigateTo({ url: "/pages/archive/archive?id=" + encodeURIComponent(event.currentTarget.dataset.id) });
   },

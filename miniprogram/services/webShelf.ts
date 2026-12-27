@@ -20,20 +20,25 @@ export function parseWebShelfPage(page: unknown): { unlinked: boolean; books: We
   return { unlinked: false, books, next: typeof value.nextOffset === "number" ? value.nextOffset : null };
 }
 
-/** Reads every page of the signed-in account's web works. Failure returns [] so native works still show. */
-export async function loadWebShelf(call: (offset: number) => Promise<unknown>): Promise<WebShelfBook[]> {
+export type WebShelfResult =
+  | { status: "ok"; books: WebShelfBook[] }
+  | { status: "unlinked"; books: [] }
+  | { status: "error"; books: [] };
+
+/** Reads every page of the signed-in account's web works. "error" means the read failed, which is not the same as "ok" with no works. */
+export async function loadWebShelf(call: (offset: number) => Promise<unknown>): Promise<WebShelfResult> {
   const books = new Map<string, WebShelfBook>();
   try {
     let offset = 0;
     for (let page = 0; page < MAX_PAGES; page++) {
       const result = parseWebShelfPage(await call(offset));
-      if (result.unlinked) return [];
+      if (result.unlinked) return { status: "unlinked", books: [] };
       for (const book of result.books) books.set(book.ref, book);
       if (!result.next || result.next <= offset) break;
       offset = result.next;
     }
-  } catch { return []; }
-  return [...books.values()];
+  } catch { return { status: "error", books: [] }; }
+  return { status: "ok", books: [...books.values()] };
 }
 
 /** Newest first. Rows without a time keep their relative order after dated ones. */

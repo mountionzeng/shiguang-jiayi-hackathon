@@ -469,11 +469,19 @@ Page({
   webSequence: 0,
   webKey: "",
   pickedKey: "",
+  webErrorShown: false,
   async refreshWebShelf() {
     const seq = ++this.webSequence;
-    const books = await loadWebShelf(async offset =>
+    const shelf = await loadWebShelf(async offset =>
       (await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace",command:{op:"shelf",offset}}})).result);
     if(seq!==this.webSequence)return;
+    if(shelf.status==="error"){
+      // A failed read is not "no works": keep what was shown and say so once.
+      if(!this.webErrorShown){this.webErrorShown=true;wx.showToast({title:"网页作品暂时没读到，稍后会自动重试",icon:"none"});}
+      return;
+    }
+    this.webErrorShown=false;
+    const books = shelf.books;
     this.webSlides = books.map(({ref,title,updatedAt}): BookSlideView => ({web:true,key:ref,title,subtitle:"",storyTitle:"",storyKey:"",storyId:ref,
       manuscriptMemberId:"",coverImageId:"",coverUrl:"",updatedAt,memoryCount:0,chapterCount:0,peopleCount:0}));
     if(!this.webSlides.some(book=>book.key===this.webKey))this.webKey="";

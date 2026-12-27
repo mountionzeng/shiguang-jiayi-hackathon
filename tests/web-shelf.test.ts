@@ -13,10 +13,11 @@ test("parses ok pages and drops malformed refs", () => {
     [ref(1), "满城", "2026-12-27T01:00:00.000Z"], [ref(2), "未命名故事", ""]]);
 });
 
-test("unlinked account yields an empty shelf, errors never throw", async () => {
-  assert.deepEqual(await loadWebShelf(async () => ({ status: "unlinked" })), []);
-  assert.deepEqual(await loadWebShelf(async () => { throw new Error("offline"); }), []);
-  assert.deepEqual(await loadWebShelf(async () => ({ status: "disabled" })), []);
+test("separates unlinked, failed and genuinely empty shelves", async () => {
+  assert.deepEqual(await loadWebShelf(async () => ({ status: "unlinked" })), { status: "unlinked", books: [] });
+  assert.deepEqual(await loadWebShelf(async () => { throw new Error("offline"); }), { status: "error", books: [] });
+  assert.deepEqual(await loadWebShelf(async () => ({ status: "disabled" })), { status: "error", books: [] });
+  assert.deepEqual(await loadWebShelf(async () => ({ status: "ok", books: [], nextOffset: null })), { status: "ok", books: [] });
 });
 
 test("follows pages and stops on a non-advancing cursor", async () => {
@@ -27,7 +28,8 @@ test("follows pages and stops on a non-advancing cursor", async () => {
       : { status: "ok", nextOffset: 2, books: [{ ref: ref(2), title: "b" }] };
   });
   assert.deepEqual(seen, [0, 2]);
-  assert.equal(books.length, 2);
+  assert.equal(books.status, "ok");
+  assert.equal(books.books.length, 2);
 });
 
 test("mixes sources by most recent edit, undated rows last in stable order", () => {

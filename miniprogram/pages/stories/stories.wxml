@@ -41,6 +41,7 @@
         <view wx:if="{{!stories.length}}" class="management-note">还没有书籍。</view>
       </view>
       <view wx:else class="bookshelf">
+        <view wx:if="{{webError}}" class="management-note" bindtap="retryWeb" role="button" aria-label="网页作品没有读到，点击重试">网页作品暂时没读到，点这里重试。</view>
         <view class="shelf-books">
           <button class="story-book spine spine-h-{{index % 3}} {{!item.chapterCount ? 'spine-empty' : ''}}" wx:for="{{stories}}" wx:key="key" data-key="{{item.key}}" bindtap="openStory" hover-class="spine-pressed" aria-label="打开故事：{{item.bookTitle || item.title}}，{{item.label}}">
             <view class="spine-body">

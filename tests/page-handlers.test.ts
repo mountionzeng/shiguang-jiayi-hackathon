@@ -662,13 +662,17 @@ test("网页卡和同名本机故事独立，点击进入本人的视频或正�
   assert.match(last(storage.navigations)!,/section=media$/);
   await callPage(home,"openPeople");
   assert.match(last(storage.navigations)!,/section=updates$/);
-  for(const next of ["offline","unlinked"]){
-    status=next;
-    await callPage(home,"refreshWebShelf");
-    assert.deepEqual(home.data.bookSlides,before);
-    assert.notEqual(home.data.storyId,ref);
-    status="ok";await callPage(home,"refreshWebShelf");
-  }
+  status="offline";
+  await callPage(home,"refreshWebShelf");
+  assert.ok((home.data.bookSlides as Array<Record<string,any>>).some(s=>s.storyId===ref),"a failed read is not an empty shelf: keep the last good web work");
+  assert.equal(storage.toasts.filter(t=>/网页作品/.test(JSON.stringify(t))).length,1,"tell the reader once that the read failed");
+  await callPage(home,"refreshWebShelf");
+  assert.equal(storage.toasts.filter(t=>/网页作品/.test(JSON.stringify(t))).length,1,"no repeated notices while it keeps failing");
+  status="unlinked";
+  await callPage(home,"refreshWebShelf");
+  assert.deepEqual(home.data.bookSlides,before);
+  assert.notEqual(home.data.storyId,ref);
+  status="ok";await callPage(home,"refreshWebShelf");
   await callPage(home,"onHide");
   assert.deepEqual(home.data.bookSlides,before);
 });
