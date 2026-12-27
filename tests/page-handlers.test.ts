@@ -638,7 +638,7 @@ function swipeRoomState(): FamilyRoomState {
   return state;
 }
 
-test("网页卡和同名本机故事独立，点击进入本人的视频或正文，断网和换号后清除旧卡",async context=>{
+test("同名故事互不覆盖，返回后仅同一账号能复用书架，换号与解绑清空旧卡",async context=>{
   const initial=swipeRoomState(),storage=installWxMock(initial);
   context.after(storage.restore);
   const home=instantiate(await pageDefinition("index"));
@@ -646,7 +646,9 @@ test("网页卡和同名本机故事独立，点击进入本人的视频或正�
   const before=structuredClone(home.data.bookSlides);
   const ref="story-web-52-"+"c".repeat(32);
   let status="ok";
-  (globalThis as any).wx.cloud={callFunction:async()=>{
+  let accountId="first";
+  (globalThis as any).wx.cloud={callFunction:async({name}:{name:string})=>{
+    if(name==="getOpenId")return {result:{accountLinked:true,account:{accountId,primaryFamilyId:"family"}}};
     if(status==="offline")throw Error("offline");
     return {result:{status,books:[{ref,title:"母亲的收音机"}]}};
   }};
@@ -662,12 +664,20 @@ test("网页卡和同名本机故事独立，点击进入本人的视频或正�
   assert.match(last(storage.navigations)!,/section=media$/);
   await callPage(home,"openPeople");
   assert.match(last(storage.navigations)!,/section=updates$/);
+  await callPage(home,"onHide");
+  assert.deepEqual(home.data.bookSlides,before);
   status="offline";
   await callPage(home,"refreshWebShelf");
   assert.ok((home.data.bookSlides as Array<Record<string,any>>).some(s=>s.storyId===ref),"a failed read is not an empty shelf: keep the last good web work");
   assert.equal(storage.toasts.filter(t=>/网页作品/.test(JSON.stringify(t))).length,1,"tell the reader once that the read failed");
   await callPage(home,"refreshWebShelf");
   assert.equal(storage.toasts.filter(t=>/网页作品/.test(JSON.stringify(t))).length,1,"no repeated notices while it keeps failing");
+  await callPage(home,"onHide");
+  accountId="second";
+  await callPage(home,"refreshWebShelf");
+  assert.deepEqual(home.data.bookSlides,before);
+  status="ok";
+  await callPage(home,"refreshWebShelf");
   status="unlinked";
   await callPage(home,"refreshWebShelf");
   assert.deepEqual(home.data.bookSlides,before);
@@ -675,6 +685,39 @@ test("网页卡和同名本机故事独立，点击进入本人的视频或正�
   status="ok";await callPage(home,"refreshWebShelf");
   await callPage(home,"onHide");
   assert.deepEqual(home.data.bookSlides,before);
+});
+
+test("人生之书返回时重验账号，失败只复用本人列表，成功空列表清空缓存", async context => {
+  const state = swipeRoomState(), storage = installWxMock(state);
+  context.after(storage.restore);
+  const page = instantiate(await pageDefinition("stories"));
+  const ref = "story-web-42-" + "a".repeat(32);
+  let accountId = "owner", offline = false, empty = false;
+  (globalThis as any).wx.cloud = { callFunction: async ({name}: {name:string}) => {
+    if (name === "getOpenId") return {result:{accountLinked:true,account:{accountId,primaryFamilyId:"family"}}};
+    if (offline) throw Error("offline");
+    return {result:{status:"ok",books:empty ? [] : [{ref,title:"测试书"}]}};
+  }};
+  const visible = () => (page.data.stories as Array<{key:string}>).some(row => row.key === ref);
+  const visit = async () => {
+    await callPage(page,"onHide");
+    assert.equal(visible(), false);
+    await callPage(page,"refresh",state);
+  };
+  await visit();
+  assert.ok(visible());
+  offline = true;
+  await visit();
+  assert.ok(visible() && page.data.webError);
+  accountId = "another";
+  await visit();
+  assert.ok(!visible() && page.data.webError);
+  offline = false;
+  await visit();
+  assert.ok(visible());
+  empty = true;
+  await visit();
+  assert.ok(!visible() && !page.data.webError);
 });
 
 test("swiping loaded books offline preserves covers without reloading room data", async context => {

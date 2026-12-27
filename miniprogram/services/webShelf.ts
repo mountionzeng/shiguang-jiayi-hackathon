@@ -1,4 +1,5 @@
 // 网页作品书架：首页书架与「人生之书」读取同一份列表，按最近修改时间混排。
+import { loadCurrentAccount } from "./accountService";
 export interface WebShelfBook { ref: string; title: string; updatedAt: string }
 
 const REF = /^story-web-[1-9]\d*-[a-f0-9]{32}$/;
@@ -34,11 +35,27 @@ export async function loadWebShelf(call: (offset: number) => Promise<unknown>): 
       const result = parseWebShelfPage(await call(offset));
       if (result.unlinked) return { status: "unlinked", books: [] };
       for (const book of result.books) books.set(book.ref, book);
-      if (!result.next || result.next <= offset) break;
+      if (result.next === null) return { status: "ok", books: [...books.values()] };
+      if (!Number.isSafeInteger(result.next) || result.next <= offset) break;
       offset = result.next;
     }
   } catch { return { status: "error", books: [] }; }
-  return { status: "ok", books: [...books.values()] };
+  return { status: "error", books: [] };
+}
+
+export interface ShelfSnapshot { owner: string; books: WebShelfBook[] }
+
+// Page-local only. A failed shelf request must never reveal the last account's titles.
+export async function readAccountShelf(previous?: ShelfSnapshot) {
+  const [result, owner] = await Promise.all([
+    loadWebShelf(async offset => (await wx.cloud.callFunction({
+      name: "drinkingTimeBridge", data: { action: "mailboxWorkspace", command: { op: "shelf", offset } },
+    })).result),
+    loadCurrentAccount().then(account => account.accountId).catch(() => ""),
+  ]);
+  const failed = result.status === "error";
+  const books = failed && owner && previous?.owner === owner ? previous.books : result.books;
+  return { failed, snapshot: { owner, books } };
 }
 
 /** Newest first. Rows without a time keep their relative order after dated ones. */

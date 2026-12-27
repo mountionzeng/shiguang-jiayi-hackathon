@@ -20,16 +20,26 @@ test("separates unlinked, failed and genuinely empty shelves", async () => {
   assert.deepEqual(await loadWebShelf(async () => ({ status: "ok", books: [], nextOffset: null })), { status: "ok", books: [] });
 });
 
-test("follows pages and stops on a non-advancing cursor", async () => {
+test("follows pages until the last page", async () => {
   const seen: number[] = [];
   const books = await loadWebShelf(async offset => {
     seen.push(offset);
     return offset === 0 ? { status: "ok", nextOffset: 2, books: [{ ref: ref(1), title: "a" }] }
-      : { status: "ok", nextOffset: 2, books: [{ ref: ref(2), title: "b" }] };
+      : { status: "ok", nextOffset: null, books: [{ ref: ref(2), title: "b" }] };
   });
   assert.deepEqual(seen, [0, 2]);
   assert.equal(books.status, "ok");
   assert.equal(books.books.length, 2);
+});
+
+test("a stalled cursor cannot replace the full shelf with a partial list", async () => {
+  let calls = 0;
+  const result = await loadWebShelf(async () => {
+    calls++;
+    return { status: "ok", nextOffset: 2, books: [{ref: ref(1)}] };
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.status, "error");
 });
 
 test("mixes sources by most recent edit, undated rows last in stable order", () => {

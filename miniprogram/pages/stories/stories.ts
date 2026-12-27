@@ -1,4 +1,4 @@
-import { loadWebShelf, sortByRecent } from "../../services/webShelf";
+import { readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { contributionStoryTitle, memoryAiLabel, MemoryContribution, memoryPool } from "../../domain/biography";
 import {
   deleteStoryRemoteFirst,
@@ -55,7 +55,14 @@ function deletedLabel(iso: string): string {
 Page({
   spineRefreshId: 0,
   webStale: true,
-  webBooks: [] as Array<{ ref: string; title: string; updatedAt: string }>,
+  webSnapshot: undefined as ShelfSnapshot | undefined,
+  onHide() {
+    this.spineRefreshId++;
+    this.webStale = true;
+    if (this.data.stories.some(row => row.web)) {
+      this.setData({ stories: this.data.stories.filter(row => !row.web) });
+    }
+  },
   onUnload() { this.spineRefreshId++; },
   roomSnapshot: undefined as Awaited<ReturnType<typeof loadRoomStateRemoteFirst>> | undefined,
   data: {
@@ -98,15 +105,13 @@ Page({
     const selected = shelf.find(story => story.key === this.data.selectedKey);
     // Read the web works once per visit; in-page redraws reuse them.
     if (this.webStale) {
+      const { failed, snapshot } = await readAccountShelf(this.webSnapshot);
+      if (refreshId !== this.spineRefreshId) return;
       this.webStale = false;
-      const loaded = await loadWebShelf(async offset =>
-        (await wx.cloud.callFunction({ name: "drinkingTimeBridge", data: { action: "mailboxWorkspace", command: { op: "shelf", offset } } })).result);
-      if (refreshId !== this.spineRefreshId) { this.webStale = true; return; }
-      // A failed read keeps the last good list; the next visit or the retry note reads again.
-      if (loaded.status !== "error") this.webBooks = loaded.books;
-      this.setData({ webError: loaded.status === "error" });
+      this.webSnapshot = snapshot;
+      this.setData({ webError: failed });
     }
-    const web = this.webBooks;
+    const web = this.webSnapshot?.books ?? [];
     const nativeRows = shelf.map(story => ({
         storyId: story.storyId || "",
         coverImageId: covers.get(story.storyId || "") || "",
@@ -298,7 +303,6 @@ Page({
   /** 点弹层里的内容不关，点弹层外的空白才关。 */
   keepTrashOpen() {},
   retryLoad() { this.onShow(); },
-  retryWeb() { this.webStale = true; this.onShow(); },
   editMemory(event: { currentTarget: { dataset: { id: string } } }) {
     wx.navigateTo({ url: "/pages/archive/archive?id=" + encodeURIComponent(event.currentTarget.dataset.id) });
   },
