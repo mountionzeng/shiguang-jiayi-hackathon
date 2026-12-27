@@ -28,7 +28,7 @@ import { logLoadError } from "../../services/loadErrorLog";
 import { loadCurrentStoryId } from "../../services/storySelection";
 import { InterviewDimension, InterviewTurn } from "../../domain/interview";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, XiaoyiLandKind, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 import { generateInterviewPrompt } from "../../services/interviewService";
@@ -36,7 +36,7 @@ import { organizeMemory } from "../../services/memoryOrganizerService";
 
 import { readLocalPhotos, saveLocalPhoto, isStoryImageReference } from "../../services/bookImages";
 import { ensurePhotoUploads } from "../../services/photoCloud";
-import {readAttachedMemoryMaterials} from "../../services/memoryCapture";
+import {readAttachedMemoryMaterials, captureReceiptList, pendingCaptureDrafts, materialEntryRows, type MaterialEntry} from "../../services/memoryCapture";
 
 type ArchiveTab = "note" | "memoir";
 
@@ -190,6 +190,10 @@ Page({
     storageLabel: "",
     editAiLabel: "",
     materialCaptureId: "",
+    materialEntries: [] as MaterialEntry[],
+    materialEntryError: "",
+    materialEntriesLoading: false,
+    pendingMaterialCount: 0,
     materialReadText: "",
     materialReadOpen: false,
     showOriginal: false,
@@ -221,6 +225,25 @@ Page({
   xiaoyiLandedAiText: "",
 
   openMaterialSources(){if(this.data.materialCaptureId)wx.navigateTo({url:`/pages/interview/interview?captureId=${encodeURIComponent(this.data.materialCaptureId)}`});},
+  async loadMaterialEntries(){
+    let entries:MaterialEntry[]=[],materialEntryError="";
+    try{entries=materialEntryRows(await captureReceiptList());}
+    catch(error){
+      const code=String((error as {code?:string})?.code || "");
+      materialEntryError=code==="CAPTURE_NOT_READY"
+        ? "整理服务尚未开放，云端原始记录暂不可读；你发过的照片、文字和录音仍保留在本机，不会丢。"
+        : "原始记录暂时没读到，不会清空已有内容，可以稍后重试。";
+    }
+    let pendingMaterialCount=0;
+    try{pendingMaterialCount=(await pendingCaptureDrafts()).length;}catch{}
+    if(this.archiveUnloaded)return;
+    this.setData({materialEntries:entries,materialEntryError,pendingMaterialCount,materialEntriesLoading:false});
+  },
+  openMaterialEntry(event:{currentTarget:{dataset:{id:string}}}){
+    const id=event.currentTarget.dataset.id;
+    if(id)wx.navigateTo({url:`/pages/interview/interview?captureId=${encodeURIComponent(id)}`});
+  },
+  openPendingMaterials(){wx.navigateTo({url:"/pages/interview/interview?capture=1"});},
   onLoad(options: { tab?: string; id?: string }) {
     this.setData({ activeTab: options.tab === "memoir" ? "memoir" : "note" });
     if (options.id) this.setData({ editingId: options.id });
@@ -260,6 +283,7 @@ Page({
     if (staged) this.roomSnapshot = staged;
     if (this.roomSnapshot) void this.refresh(this.roomSnapshot);
     void this.refresh().catch((error) => { logLoadError("archive", error); this.setData({ loadError: "记忆暂时未加载成功，请重试。原有记录不会被清空。" }); });
+    void this.loadMaterialEntries();
   },
 
   onHide() {
@@ -666,6 +690,7 @@ Page({
         writingMode: "compose",
         writingInstruction,
         conversation,
+        articleLength: this.data.articleLength,
         memoryType: memory.memoryType ?? "note",
         memberName: this.data.memberName,
         storyTitle: this.data.editStory.trim() || undefined,
@@ -1006,6 +1031,7 @@ Page({
   onXiaoyiWritingInstruction,
   useXiaoyiOriginal,
   organizeXiaoyiAnswer,
+  pickArticleLength,
   useXiaoyiDraft,
   /** 就地小忆共享机制的落回目标：接到 editText 末尾，仍需点“保存修改”才真正持久化。 */
   async xiaoyiLand(text: string, kind: XiaoyiLandKind): Promise<boolean> {

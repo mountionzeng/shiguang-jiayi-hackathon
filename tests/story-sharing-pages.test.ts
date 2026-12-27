@@ -124,13 +124,13 @@ async function reader(){
   p.data.title='外婆家的夏天';p.data.canCopy=true;p.data.chapters=[{id:'chapter-three',title:'井水西瓜',content:[],textBlocks:[]},{id:'chapter-five',title:'院子',content:[],textBlocks:[]}];
   return p;
 }
-test('keep: one tap saves every shared chapter as the friend\'s own new story and goes home',async()=>{
+test('keep: one tap saves every shared chapter as the friend\'s own new story and opens it directly',async()=>{
   const prior=(globalThis as any).wx;const calls:any[]=[];const navigations=readerWith(calls);
   try{const p=await reader();await p.keep({currentTarget:{dataset:{intent:'keep'}}});
     assert.equal(calls.length,1);const input=calls[0];
     assert.deepEqual(input.chapterIds,['chapter-three','chapter-five']);assert.equal(input.target.mode,'new');assert.equal(input.target.title,'外婆家的夏天');
     assert.equal(input.sourceRevisionId,'revision-a');assert.equal(JSON.stringify(input).includes('井水里'),false,'only references are sent, never text');
-    assert.deepEqual(navigations,['/pages/index/index']);}
+    assert.match(navigations[0],/^\/pages\/book\/book\?storyId=story-[^&]+$/);}
   finally{(globalThis as any).wx=prior;}
 });
 test('expand: same one tap, then opens the first chapter of the new story for writing',async()=>{

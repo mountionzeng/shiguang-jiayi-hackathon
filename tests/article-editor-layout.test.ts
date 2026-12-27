@@ -24,6 +24,8 @@ test('long manually narrowed text grows beyond the print page without clipping f
 
 test('native wrap measurements size modules, shrink after deletion and expire when text or width changes', () => {
   const chapter = articleChapter({ id: 'native', title: '', memoryIds: [], content: [{text: 'A long English paragraph '.repeat(30)}] });
+  chapter.layout.pages[0].modules.push({id:'art',kind:'image',assetId:'art',positioned:true,
+    rect:{x:48,y:1050,width:100,height:100},crop:{x:0,y:0,width:1,height:1}});
   const first = articleEditorPages(chapter, .35, {})[0].modules[0];
   const measured = { [first.id]: {key: first.measurementKey, height: 350} };
   assert.equal(articleEditorPages(chapter, .35, {}, measured)[0].modules[0].height, 358);
@@ -43,4 +45,15 @@ test('short text does not leave its old print-height as a blank gap before the i
  const page=articleEditorPages(chapter,.4,{})[0];
  const [a,b]=page.modules;
  assert.ok(b.top-a.top-a.height<=24*.4+1,'following image stays beside the actual text height');
+});
+
+test('a page break or a blank print sheet has no effect on editing styles or spacing', () => {
+  const chapter = articleChapter({id:'continuous',title:'',memoryIds:[],content:[{text:'一'},{text:'二'},{text:'三'}]});
+  const before = articleEditorPages(chapter,.4,{})[0];
+  const moved = chapter.layout.pages[0].modules.splice(1);
+  chapter.layout.pages.push({label:'2',modules:[]},{label:'3',modules:moved});
+  const after = articleEditorPages(chapter,.4,{})[0];
+  assert.equal(after.flow,true);
+  assert.deepEqual(after.modules.map(m=>[m.id,m.top,m.style]),before.modules.map(m=>[m.id,m.top,m.style]));
+  assert.ok(after.modules.every(m=>!m.style.includes('height:')));
 });

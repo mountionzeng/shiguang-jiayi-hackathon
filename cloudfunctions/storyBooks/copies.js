@@ -1,7 +1,9 @@
 const {storyMaterials}=require('./sharedMaterials');
+const {ownNamesByPrincipal}=require('./displayNames');
 const {getOwnerMemberId}=require('./memoryExports');
 const {approveOutgoingText}=require('./outgoingText');
 const {revisionAttribution}=require('./revisionAttribution');
+const {relationshipPrefs}=require('./updatePrefs');
 const crypto=require('node:crypto');
 const core=require('./core');
 const {FAMILY_ID,assertSpaceOwner,identityError}=require('./identity');
@@ -86,8 +88,9 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
     const source=await loadCopySource(repo,ctx,input);
     const materials=await storyMaterials(repo,source,'copy');
     if(materials.memories.length)ownerMemberId=await getOwnerMemberId(repo,ctx.familyId) || 'owner';
-    await approveOutgoingText(approveText,ctx,source.source.bookTitle||source.source.title,[...source.selected,...materials.memories.map(m=>({title:m.title,content:[{text:m.text}]}))]);
-    approvedSnapshot=digest([source.source.bookTitle||source.source.title,source.selected,materials.digest]);
+    const sourceIntro=typeof source.sourceRevision.draft?.introduction==='string'?source.sourceRevision.draft.introduction:'';
+    await approveOutgoingText(approveText,ctx,source.source.bookTitle||source.source.title,[...source.selected,...(sourceIntro?[{title:'内容简介',content:[{text:sourceIntro}]}]:[]),...materials.memories.map(m=>({title:m.title,content:[{text:m.text}]}))]);
+    approvedSnapshot=digest([source.source.bookTitle||source.source.title,sourceIntro,source.selected,materials.digest]);
   }
   return repo.transaction(async tx=>{
     await assertSpaceOwner(tx,ctx);
@@ -101,12 +104,15 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
       // A completed receipt survives source revocation/deletion. Do not recreate
       // a user-deleted destination or require the original grant to replay it.
       if(!request)await tx.set('story_copy_requests',requestId,{principalId:ctx.principalId,familyId:ctx.familyId,fingerprint,copyId});
-      return {ok:true,storyId:received.storyId,revisionId:received.revisionId,alreadyReceived:true};
+      const dest=await tx.get('stories',docId(ctx.familyId,received.storyId));
+      return {ok:true,storyId:received.storyId,revisionId:received.revisionId,alreadyReceived:true,
+        ...(dest?.deletedAt?{deleted:true}:{firstChapterId:dest?.receivedSources?.[0]?.destinationChapterId || ''})};
     }
     if(request)throw protocolError();
-    const sourceContext=await loadCopySource(tx,ctx,input),{space,source,grant,sourceRevision,selected,permitted}=sourceContext;
+    const sourceContext=await loadCopySource(tx,ctx,input),{sourceFamily,space,source,grant,sourceRevision,selected,permitted}=sourceContext;
     const materials=await storyMaterials(tx,sourceContext,'copy');
-    if(approvedSnapshot!==digest([source.bookTitle||source.title,selected,materials.digest]))conflict();
+    const sourceIntro=typeof sourceRevision.draft?.introduction==='string'?sourceRevision.draft.introduction:'';
+    if(approvedSnapshot!==digest([source.bookTitle||source.title,sourceIntro,selected,materials.digest]))conflict();
     let media;
     if(mediaTicket)media=await readyMedia(tx,ctx,input,sourceContext,copyId,fingerprint,mediaTicket,materials);
     if(materials.assets.some(expected=>!media?.assets.some(asset=>asset.sourcePhotoId===expected.key)))throw error('STORY_COPY_MEDIA_PENDING','这些图片尚未完成独立保留，故事没有保存');
@@ -115,9 +121,9 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
     let story,base;
     if(input.target.mode==='new'){
       if(existing)conflict();
-      const state=core.apply({contributions:[],stories:[],storyMigration:{status:'active'}},{action:'create',familyId:ctx.familyId,storyId:input.target.storyId,title:input.target.title,writingMode:'objective',memoryIds:[],requestId:input.requestId},stamp);
+      const state=core.apply({contributions:[],stories:[],storyMigration:{status:'active'}},{action:'create',familyId:ctx.familyId,storyId:input.target.storyId,title:input.target.title,writingMode:source.writingMode==='creative'?'creative':'objective',memoryIds:[],requestId:input.requestId},stamp);
       story=state.stories[0];
-      base={title:story.title,chapters:[],...core.flatten([]),sourceCount:0,generatedAt:stamp,generationMode:'local-demo',provenanceVersion:1};
+      base={title:story.title,...(sourceIntro?{introduction:sourceIntro}:{}),chapters:[],...core.flatten([]),sourceCount:0,generatedAt:stamp,generationMode:'local-demo',provenanceVersion:1};
     }else{
       if(!existing || existing.familyId!==ctx.familyId || existing.id!==input.target.storyId || existing.deletedAt)throw identityError();
       if(existing.version!==input.target.expectedVersion || (existing.currentRevisionId || '')!==input.target.expectedRevisionId)conflict();
@@ -133,6 +139,8 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
     const nameId=docId(ctx.familyId,core.hash(story.title)),name=await tx.get('story_names',nameId);
     if(name && name.storyId!==story.id)throw error('DUPLICATE_TITLE','已有同名故事，请换一个名称');
     const receipts=[],receivedSources=[];
+    const authorNames=await ownNamesByPrincipal(tx,[space.principalId]);
+    const ownerSenderName=authorNames.get(space.principalId) || (typeof sourceFamily.protagonistName==='string' && sourceFamily.protagonistName.trim() ? sourceFamily.protagonistName.trim().slice(0,30) : FALLBACK_SENDER);
     const copiedPhoto=key=>media?.assets.find(asset=>asset.sourcePhotoId===key)?.photoId;
     const memoryMap=new Map(materials.memories.map(m=>[m.id,'memory-copy-'+digest([copyId,m.id])]));
     story.memoryIds=[...new Set([...(story.memoryIds || []),...memoryMap.values()])];
@@ -152,14 +160,20 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
         sourceRevisionId:sourceRevision.id,sourceChapterId:chapter.id,sourceOwnerPrincipalId:space.principalId,
         senderName:senderName(sourceContext.invitation,ctx.principalId),
         senderMemberId:senderMemberId(grant.invitationId)});
-      const content=chapter.content.map((block,index)=>({...(typeof block.text==='string'?{text:block.text}:{photoId:copiedPhoto(block.photoId)}),blockId:'block-'+digest([copyId,chapter.id,index]),sourceIds:[sourceId]}));
-      if(chapter.backdropImageId)content.unshift({photoId:copiedPhoto('backdrop:'+chapter.id),blockId:'block-'+digest([copyId,chapter.id,'backdrop']),sourceIds:[sourceId]});
+      const content=chapter.content.flatMap((block,index)=>{
+        if(typeof block.text==='string')return [{text:block.text,blockId:'block-'+digest([copyId,chapter.id,index]),sourceIds:[sourceId]}];
+        const photoId=copiedPhoto(block.photoId);
+        return photoId?[{photoId,blockId:'block-'+digest([copyId,chapter.id,index]),sourceIds:[sourceId]}]:[];
+      });
+      const backdropPhotoId=chapter.backdropImageId?copiedPhoto('backdrop:'+chapter.id):undefined;
+      if(backdropPhotoId)content.unshift({photoId:backdropPhotoId,blockId:'block-'+digest([copyId,chapter.id,'backdrop']),sourceIds:[sourceId]});
       const inheritedCover=chapter.packageCoverAssetId?chapter.packageAssets?.[chapter.packageCoverAssetId]?.photoId:'';
       const cover=materials.coverKey || inheritedCover;
+      const coverPhotoId=cover?copiedPhoto(cover):undefined;
       const blockMap=new Map(chapter.content.map((b,i)=>[b.blockId,'block-'+digest([copyId,chapter.id,i])]));
       const audioModules=(chapter.audioModules || []).map(m=>({...m,afterBlockId:blockMap.get(m.afterBlockId)||m.afterBlockId}));
       base.chapters.push({id:destinationChapterId,title:chapter.title,...(audioModules.length?{audioModules}:{}),memoryIds:(chapter.memoryIds || []).map(id=>memoryMap.get(id)).filter(Boolean),
-        ...(cover?{packageCoverAssetId:'cover',packageAssets:{cover:{photoId:copiedPhoto(cover),aiGenerated:!!materials.coverKey}}}:{}),content});
+        ...(coverPhotoId?{packageCoverAssetId:'cover',packageAssets:{cover:{photoId:coverPhotoId,aiGenerated:!!materials.coverKey}}}:{}),content});
     }
     const pendingPolicies=new Map(receipts),policyReader={get:(table,id)=>table==='story_source_policies' && pendingPolicies.has(id)?pendingPolicies.get(id):tx.get(table,id)};
     // Validate the resulting graph, not just its parents: adding a receipt must
@@ -187,16 +201,23 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
       const id=memoryMap.get(memory.id);
       await tx.set('memories',docId(ctx.familyId,id),{...memory,id,frontendContributionId:id,familyId:ctx.familyId,
         authorMemberId:ownerMemberId,authorName:'亲友分享',relation:'亲友',scope:'personal',visibility:'private',reviewStatus:'confirmed',
-        photoIds:memory.photoIds.map(copiedPhoto),sourcePolicyRequired:true,sourceIds:roots,
+        photoIds:memory.photoIds.map(copiedPhoto).filter(Boolean),sourcePolicyRequired:true,sourceIds:roots,
         createdAt:stamp,sourceMemoryId:memory.id,sourceFamilyId:input.sourceFamilyId,storyTitle:story.title});
     }
     for(const [id,receipt] of receipts)await tx.set('story_source_policies',id,receipt);
     await tx.set('biography_drafts',docId(ctx.familyId,revisionId),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision});
     await tx.set('story_names',nameId,{familyId:ctx.familyId,storyId:story.id,title:story.title});
     await tx.set('stories',targetId,story);
-    await tx.set('story_copies',copyId,{familyId:ctx.familyId,principalId:ctx.principalId,sourcePrincipalId:receivedSources[0]?.sourceOwnerPrincipalId||'',senderName:receivedSources[0]?.senderName||'',status:'complete',storyId:story.id,revisionId,createdAt:stamp});
+    const invite=sourceContext.invitation;
+    if(grant?.invitationId && invite?.status==='approved' && invite.recipientPrincipalId===ctx.principalId){
+      const sides=relationshipPrefs(invite);
+      if(sides.recipientPrefs.push==='ask'){
+        await tx.set('story_invitations',grant.invitationId,{...invite,ownerPrefs:sides.ownerPrefs,recipientPrefs:{...sides.recipientPrefs,push:'auto'}});
+      }
+    }
+    await tx.set('story_copies',copyId,{familyId:ctx.familyId,principalId:ctx.principalId,sourcePrincipalId:receivedSources[0]?.sourceOwnerPrincipalId||'',senderName:ownerSenderName,status:'complete',storyId:story.id,revisionId,createdAt:stamp});
     await tx.set('story_copy_requests',requestId,{familyId:ctx.familyId,principalId:ctx.principalId,fingerprint,copyId});
-    return {ok:true,storyId:story.id,revisionId,alreadyReceived:false};
+    return {ok:true,storyId:story.id,revisionId,alreadyReceived:false,firstChapterId:receivedSources[0]?.destinationChapterId || ''};
   });
 }
 const receiveTextCopy=(repo,ctx,input,{now,approveText}={})=>commitCopy(repo,ctx,input,{now,approveText});

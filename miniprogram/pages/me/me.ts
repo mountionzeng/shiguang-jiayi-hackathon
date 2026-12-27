@@ -114,6 +114,10 @@ Page({
       if (this._computeVisible && epoch === this._computeEpoch && !append) this.setData({ ledgerRows: [], ledgerHint: "算力流水暂未读到，请稍后重试", ledgerHasMore: false });
     } finally { this._ledgerReading = false; }
   },
+  onCredited() {
+    void this.refreshCompute();
+    void this.refreshLedger("");
+  },
   async refreshCompute() {
     if (this._computeReading) return;
     this._computeReading = true;

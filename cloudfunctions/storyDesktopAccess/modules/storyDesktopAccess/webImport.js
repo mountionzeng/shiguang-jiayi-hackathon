@@ -1,5 +1,5 @@
-const {verifyRequest,claimNonce}=require('./core');
-const {materializeOwnedDraft,applyBlockEdits,allowsSources}=require('../storyBooks/provenance');
+const {verifyRequest,claimNonce,normalizeWrite,commitStoryEdits}=require('./core');
+const {materializeOwnedDraft,applyBlockEdits,allowsSources,assertLegacyWritable}=require('../storyBooks/provenance');
 const {canonicalJson}=require('../drinkingTimeBridge/core');
 const PATH='/v1/web-import';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
@@ -23,9 +23,11 @@ async function load(tx,grantId,input,now){
   const {grant,family}=await identity(tx,grantId,now);
   const story=await tx.get('stories',`${grant.familyId}_${input.storyId}`);
   if(!story||story.familyId!==grant.familyId||story.id!==input.storyId||story.deletedAt||story.sourcePolicyRequired)fail('story_access_revoked');
-  if(story.version!==input.version||story.currentRevisionId!==input.revisionId)fail('version_conflict');
-  const record=await tx.get('biography_drafts',`${grant.familyId}_${input.revisionId}`),revision=record?.revision;
-  if(record?.familyId!==grant.familyId||record.storyId!==story.id||revision?.id!==input.revisionId||revision.storyId!==story.id)fail('story_access_revoked');
+  // Writes check the receipt before comparing versions so a lost response is retryable.
+  if(input.operation!=='writeOriginal'&&(story.version!==input.version||story.currentRevisionId!==input.revisionId))fail('version_conflict');
+  if(!/^revision-[a-zA-Z0-9-]{1,120}$/.test(story.currentRevisionId||''))fail('story_access_revoked');
+  const record=await tx.get('biography_drafts',`${grant.familyId}_${story.currentRevisionId}`),revision=record?.revision;
+  if(record?.familyId!==grant.familyId||record.storyId!==story.id||revision?.id!==story.currentRevisionId||revision.storyId!==story.id)fail('story_access_revoked');
   const scope={familyId:grant.familyId,storyId:story.id,revisionId:revision.id,requestId:'web-import-read'};
   const draft=revision.draft?.provenanceVersion===undefined?materializeOwnedDraft(revision.draft,scope):applyBlockEdits(revision.draft,[],scope);
   // A webpage copy must not strip restrictions carried by contributed content.
@@ -35,7 +37,23 @@ async function load(tx,grantId,input,now){
     for(const action of ['view','copy','export','ai','publish','forward'])
       if(!await allowsSources(tx,block.sourceIds,action))fail('story_access_revoked');
   }
-  return {grant,family,story,revision,draft};
+  return {grant,family,story,revision,record,draft};
+}
+
+async function editGrant(tx,loaded,id,options){
+  if(options.originalEditing!==true || !/^desktop-grant-[a-f0-9]{64}$/.test(id||''))return;
+  const {grant,story,revision}=loaded;
+  if(story.id.startsWith('story-received-') || revision.receivedFromName ||
+    (story.receivedSources!==undefined && (!Array.isArray(story.receivedSources)||story.receivedSources.length)) ||
+    revision.sourcePolicyRequired || revision.draft?.provenanceVersion!==undefined)return;
+  try{assertLegacyWritable(story,revision.draft);}catch{return;}
+  const edit=await tx.get('story_desktop_grants',id);
+  if(edit?.kind!=='web-originals'||edit.grantId!==id||edit.parentGrantId!==grant.grantId||
+     edit.status!=='active'||edit.principalId!==grant.principalId||edit.familyId!==grant.familyId||
+     !Number.isSafeInteger(edit.expiresAtMs)||edit.expiresAtMs<=options.now()||
+     !/^[a-f0-9]{64}$/.test(edit.aliasId||''))return;
+  const alias=await tx.get('story_identity_aliases',edit.aliasId);
+  if(alias?.status==='active'&&alias.principalId===grant.principalId)return edit;
 }
 
 async function imageFile(tx,loaded,ref){
@@ -66,7 +84,7 @@ async function imageFile(tx,loaded,ref){
 }
 
 async function webImport(repo,request,options){
-  const verified=verifyRequest(request,options,PATH,['grantId','operation','cursor','storyId','revisionId','version','mediaRef']);
+  const verified=verifyRequest(request,options,PATH,['grantId','operation','cursor','storyId','revisionId','version','mediaRef','editGrantId','requestId','edits']);
   await repo.transaction(tx=>claimNonce(tx,verified.timestampMs,verified.nonce));
   const input=request.body;
   if(input.operation==='list'){
@@ -78,9 +96,22 @@ async function webImport(repo,request,options){
       .map(s=>({storyId:s.id,revisionId:s.currentRevisionId,version:s.version,title:String(s.title||s.bookTitle||'未命名故事'),updatedAt:String(s.updatedAt||'')})),
       nextCursor:rows.length>50?input.cursor+50:null};
   }
-  if(!['read','media'].includes(input.operation)||!/^story-[a-z0-9-]{1,100}$/.test(input.storyId||'')||
+  const writing=input.operation==='writeOriginal';
+  if(!['read','media','writeOriginal'].includes(input.operation)||!/^story-[a-z0-9-]{1,100}$/.test(input.storyId||'')||
     !/^revision-[a-zA-Z0-9-]{1,120}$/.test(input.revisionId||'')||!Number.isSafeInteger(input.version)||input.version<1||
-    input.cursor!==undefined||(input.operation==='read'&&input.mediaRef!==undefined))fail('invalid_input');
+    input.cursor!==undefined||(input.operation!=='media'&&input.mediaRef!==undefined)||
+    (input.operation==='media'&&input.editGrantId!==undefined)||
+    (!writing&&(input.requestId!==undefined||input.edits!==undefined)))fail('invalid_input');
+  if(writing){
+    const write=normalizeWrite({...input,grantId:input.editGrantId,expectedVersion:input.version});
+    if(write.edits.some(e=>!['edit','appendOwn'].includes(e?.action)))fail('invalid_input');
+    return repo.transaction(async tx=>{
+      const loaded=await load(tx,verified.grantId,input,options.now());
+      const grant=await editGrant(tx,loaded,input.editGrantId,options);
+      if(!grant)fail('story_access_revoked');
+      return commitStoryEdits(tx,{...loaded,grant},write,options);
+    });
+  }
   if(input.operation==='media'){
     if(typeof input.mediaRef!=='string'||input.mediaRef.length>240)fail('invalid_input');
     const descriptor=async()=>repo.transaction(async tx=>{
@@ -118,6 +149,7 @@ async function webImport(repo,request,options){
       containsAiText:draft.generationMode==='cloud-ai'||draft.chapters.some(c=>c.containsAiText||c.generationMode==='cloud-ai'),
       ...(revision.editorName?{editorName:revision.editorName}:{}),...(revision.receivedFromName?{receivedFromName:revision.receivedFromName}:{}),
       ...(revision.changeSummary?{changeSummary:revision.changeSummary}:{}),warnings:[...warnings]};
+    if(await editGrant(tx,loaded,input.editGrantId,options))result.editable=true;
     if(Buffer.byteLength(JSON.stringify(result))>600000)fail('payload_too_large');
     return result;
   });

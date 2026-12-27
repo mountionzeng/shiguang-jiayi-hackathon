@@ -17,7 +17,7 @@ Page({
       if(this.hidden || epoch!==this.epoch)return;if(source.capabilities?.copy!==true)throw new Error('主人没有允许把这些章节收入你的故事');
       this.sourceRevisionId=source.revisionId;this.requestId='';
       this.setData({available:true,title:source.story.title,copyTitle:`我的${source.story.title}`.slice(0,40),targets,
-        targetStoryId:targets[0]?.id || '',targetIndex:0,selectedTargetTitle:targets[0]?.title || '',chapters:source.chapters.map(chapter=>({...chapter,checked:true}))});
+        targetStoryId:targets[0]?.id || '',targetIndex:0,selectedTargetTitle:targets[0]?.title || '',chapters:source.chapters.filter(chapter=>!chapter.filmUrl).map(chapter=>({...chapter,checked:true}))});
     }catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时无法接收这份故事'});}
     finally{if(!this.hidden && epoch===this.epoch)this.setData({loading:false});}
   },

@@ -1,3 +1,8 @@
+<view wx:if="{{accessStoryId && !sharedFamilyId}}" class="access-shell page-enter">
+  <button wx:if="{{!accessStandalone}}" class="quiet-action access-back" bindtap="closeAccess">‹ 返回记忆之家</button>
+  <book-people id="book-access" story-id="{{accessStoryId}}" focus-member-id="{{accessMemberId}}" />
+</view>
+<block wx:else>
 <view class="shell shell-with-bar page-enter">
   <view class="room-head">
     <view class="room-sub">点头像，看记忆和亲友分享的文章。</view>
@@ -31,7 +36,7 @@
 
   <view class="person-actions" wx:if="{{!sharedFamilyId}}">
     <button wx:if="{{canEditPerson}}" class="quiet-action" bindtap="editPerson">{{activeId === 'me' ? '我的称呼' : '编辑'}}</button>
-    <button wx:if="{{activeId === 'me'}}" class="quiet-action" bindtap="inviteFamilyMember">邀请亲友</button>
+    <button wx:if="{{activeId === 'me' || canEditPerson}}" class="quiet-action" bindtap="inviteFamilyMember">{{activeId === 'me' ? '邀请亲友' : '阅读与权限'}}</button>
   </view>
   <view class="person-editor" wx:if="{{editorOpen && !sharedFamilyId}}">
     <view class="serif">{{editingId ? '修改称呼' : '添加人物'}}</view>
@@ -43,8 +48,6 @@
       <button class="btn btn-jade" bindtap="savePerson" disabled="{{personSaving}}">{{personSaving ? '保存中…' : '保存'}}</button>
     </view>
   </view>
-
-  <view wx:if="{{accessStoryId && !sharedFamilyId}}"><button class="quiet-action" bindtap="closeAccess">收起阅读权限</button><book-people id="book-access" story-id="{{accessStoryId}}" /></view>
 
   <view class="room-sub" wx:if="{{activityLoading}}">正在同步亲友分享…</view>
   <view class="room-sub" wx:if="{{activityError}}">{{activityError}}<button class="quiet-action" bindtap="refreshActivity">重试</button></view>
@@ -109,3 +112,4 @@
 </view>
 
 <story-switcher current="family" bind:openpersonal="openPersonalStories"></story-switcher>
+</block>

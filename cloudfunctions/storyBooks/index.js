@@ -1,6 +1,6 @@
 const cloud=require('wx-server-sdk');
 const {createStoryService}=require('./service');
-const {createDocumentAdapter,readFamilyDocuments}=require('./repository');
+const {createDocumentAdapter,readFamilyDocuments,readPrincipalDocuments}=require('./repository');
 const {createCopyStorage}=require('./copyStorage');
 const {createTextModerator}=require('./moderation');
 cloud.init({env:cloud.DYNAMIC_CURRENT_ENV});
@@ -9,6 +9,8 @@ const ensuredCollections=new Set();
 const moderate=createTextModerator(cloud.openapi.security,cloud.callFunction.bind(cloud));
 const repo={...createDocumentAdapter(db),
   all:(table,familyId,fields,filter)=>readFamilyDocuments(db,table,familyId,fields,filter),
+  byPrincipal:(table,principalId,fields,filter)=>readPrincipalDocuments(db,table,principalId,fields,filter),
+  command:db.command,
   async transaction(fn){return db.runTransaction(async transaction=>fn(createDocumentAdapter(transaction)));},
   // 惰性建集合：快照集合不该依赖 bootstrap token 才能存在，否则第一次写快照就会失败。
   // createCollection 已存在时会报错，忽略即可；每个冷启动最多尝试一次。
@@ -20,6 +22,8 @@ const repo={...createDocumentAdapter(db),
 };
 const migrationFamilyIds=String(process.env.STORY_BOOKS_MIGRATION_FAMILY_IDS || '').split(',').map(value=>value.trim()).filter(Boolean);
 const dispatch=createStoryService(repo,{
+  peoplePilot:process.env.STORY_WEB_PEOPLE_ENABLED==='true',
+  ...require('./webBookClient').webBookClient(process.env),
   migrationReady:process.env.STORY_BOOKS_MIGRATION_READY==='true',migrationFamilyIds,
   accessEnabled:process.env.STORY_ACCESS_ENABLED==='true',
   invitationsEnabled:process.env.STORY_INVITATIONS_ENABLED==='true',
@@ -41,6 +45,7 @@ const dispatch=createStoryService(repo,{
   rulesReady:process.env.STORY_ACCESS_RULES_READY==='true',
   bootstrapAppId:process.env.STORY_IDENTITY_BOOTSTRAP_APP_ID,
   sharedReadFamilyIds:String(process.env.STORY_ACCESS_CANARY_FAMILY_IDS || '').split(',').map(value=>value.trim()).filter(Boolean),
+  publicRollout:process.env.STORY_ACCESS_CANARY_STRICT !== 'true',
 });
 const {errorCode}=require('./errors');
 const {moderationContext}=require('./moderationIdentity');

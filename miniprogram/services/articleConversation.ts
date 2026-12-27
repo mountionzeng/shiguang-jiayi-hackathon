@@ -104,6 +104,37 @@ export class ArticleConversation {
   }
 }
 
+const SENTENCE_NOISE = /[\s，。！？、；：,.!?;:“”"'‘’（）()]/g;
+/** 去掉稿子里原文已经有的句子，只留新写的部分；一句新的都没有就返回 undefined。 */
+export function withoutExistingSentences(text: string, source: string): string | undefined {
+  const known = String(source || '').replace(SENTENCE_NOISE, '');
+  const fresh = (String(text || '').match(/[^。！？!?\n]+[。！？!?]?/g) || [])
+    .map(sentence => sentence.trim())
+    .filter(sentence => sentence && !known.includes(sentence.replace(SENTENCE_NOISE, '')));
+  const joined = fresh.join('').trim();
+  return joined || undefined;
+}
+
+/**
+ * 让在线 AI 结合当前文字写一段可以放进文章的稿子（不进发送队列、不改对话）。
+ * 只认模型明确给出的 draft；没给出或没接上返回 undefined，调用方再决定怎么办。
+ * 不会回退到旧接口，也不会自动重发，避免重复生成。
+ */
+export async function requestArticleDraft(request: string, source: string, scope: string, config: XiaoyiConfig,
+  history: InterviewTurn[], context: ArticleWritingContext, current: () => boolean): Promise<string | undefined> {
+  const turn: ArticleTurn = {id:`article-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}`,
+    text:request.trim(), source, scope, config:{...config}, status:'sending',
+    history:turnHistory(history, true), articleWriting:context};
+  try {
+    const result = await sendArticleTurn(turn, current, () => { throw new ArticleConversationError('draft-no-legacy'); });
+    const decision = result.decision;
+    // 模型有时按「写一段」回 draft，有时把同一段写法放进 edit 的 replacement：两种都是它写好的新文字。
+    const written = decision?.kind === 'draft' ? result.reply
+      : decision?.kind === 'edit' ? decision.replacement : '';
+    return withoutExistingSentences(written, source);
+  } catch { return undefined; }
+}
+
 class ArticleConversationError extends Error {}
 function errorText(error: unknown): string {
   const value = error as {message?: unknown; errMsg?: unknown; code?: unknown} | undefined;

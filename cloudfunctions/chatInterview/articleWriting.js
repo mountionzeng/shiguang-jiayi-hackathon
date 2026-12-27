@@ -68,8 +68,19 @@ function buildArticleWritingMessages({answer, source, context, history}) {
   ];
 }
 
+// The model sometimes adds a preamble, a code fence or plain prose around its JSON.
+// A bare JSON.parse threw SyntaxError and lost an already paid reply; recover the
+// object if there is one, otherwise treat plain prose as a chat reply.
+function readModelObject(content) {
+  const raw = String(content || '').trim().replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+  try { return JSON.parse(raw); } catch { /* fall through */ }
+  const start = raw.indexOf('{'), end = raw.lastIndexOf('}');
+  if (start >= 0 && end > start) { try { return JSON.parse(raw.slice(start, end + 1)); } catch { /* fall through */ } }
+  return raw && !raw.includes('{') ? {kind:'chat', text:raw} : null;
+}
+
 function parseArticleWritingResult(content, answer, source, context) {
-  const value = JSON.parse(String(content).trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+  const value = readModelObject(content);
   const text = typeof value?.text === 'string' ? value.text.trim() : '';
   if (!text) throw new Error('INVALID_MODEL_OUTPUT');
   if (value.kind === 'chat') return {text:text.slice(0,4000)};

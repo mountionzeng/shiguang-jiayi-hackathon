@@ -292,6 +292,9 @@ async function loadRoom(event, accountId) {
         summary: memory.summary,
         memoryType: memory.memoryType,
         storyTitle: memory.storyTitle,
+        sourceArticleId: memory.sourceArticleId,
+        sourceChapterId: memory.sourceChapterId,
+        sourceBlockId: memory.sourceBlockId,
         relatedMemberIds: Array.isArray(memory.relatedMemberIds)
           ? memory.relatedMemberIds.filter(id => visibleMemberIds.has(id))
           : [],
@@ -380,6 +383,9 @@ async function submitContribution(event, accountId, openid) {
     summary: input.summary,
     memoryType: input.memoryType,
     storyTitle: input.storyTitle,
+    sourceArticleId: input.sourceArticleId,
+    sourceChapterId: input.sourceChapterId,
+    sourceBlockId: input.sourceBlockId,
     scope: "family",
     visibility: "family",
     reviewStatus: "pending",

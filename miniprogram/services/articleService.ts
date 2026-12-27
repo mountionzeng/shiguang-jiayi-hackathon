@@ -5,7 +5,7 @@ export interface ArticleSaveRequest { requestId: string; storyId: string; revisi
 export function isArticleRejected(error: unknown): boolean {
   return ['CONTENT_REJECTED', 'MODERATION_REVIEW'].includes((error as { code?: string })?.code || '');
 }
-export async function saveArticle(request: ArticleSaveRequest): Promise<{ revisionId: string; version: number }> {
+export async function saveArticle(request: ArticleSaveRequest): Promise<{ revisionId: string; version: number; notifyStatus?: string }> {
   if (!wx.cloud) throw new Error('请连接网络后重试');
   // Omitted on pre-upgrade pending requests: preserve their exact wire payload for safe retries.
   const { sourceMemoryIds, ...data } = request;
@@ -21,5 +21,12 @@ export async function saveArticle(request: ArticleSaveRequest): Promise<{ revisi
   } } });
   const result = response.result as { revisionId: string; version: number; error?: string; code?: string; message?: string };
   if (!result || result.error || !result.revisionId || !Number.isSafeInteger(result.version)) throw Object.assign(new Error(result?.message || '保存失败，修改已留在本机，请重试'), { code: result?.code || result?.error });
+  return result;
+}
+export async function addArticleChapter(request: { requestId: string; storyId: string; revisionId: string; expectedVersion: number; chapterId: string; title: string }): Promise<{ revisionId: string; version: number; chapterId: string }> {
+  if (!wx.cloud) throw new Error('请连接网络后重试');
+  const response = await wx.cloud.callFunction({ name: 'storyBooks', data: { ...request, action: 'articleAddChapter' } });
+  const result = response.result as { revisionId: string; version: number; chapterId: string; error?: string; code?: string; message?: string };
+  if (!result || result.error || !result.revisionId || !Number.isSafeInteger(result.version)) throw Object.assign(new Error(result?.message || '新建章节失败，请重试'), { code: result?.code || result?.error });
   return result;
 }

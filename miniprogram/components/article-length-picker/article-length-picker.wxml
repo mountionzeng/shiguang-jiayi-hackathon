@@ -1,0 +1,6 @@
+<view class="article-length" aria-label="文章篇幅">
+  <text class="article-length-label">篇幅</text>
+  <view class="article-length-options">
+    <button wx:for="{{options}}" wx:key="key" class="article-length-option {{value === item.key ? 'is-active' : ''}}" data-key="{{item.key}}" bindtap="choose" aria-label="文章篇幅：{{item.label}}" aria-pressed="{{value === item.key}}">{{item.label}}</button>
+  </view>
+</view>

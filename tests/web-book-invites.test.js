@@ -1,0 +1,221 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { fixture } = require("./helpers/story-access-fixture");
+const { createStoryService } = require("../cloudfunctions/storyBooks/service");
+const storyId = "story-web-1-" + "a".repeat(32),
+  base = { storyId, familyId: "family_owner" };
+const text = "chapter-web-1",
+  video = "chapter-film-1795935931786";
+test("pilot restricts both invitation endpoints even with a valid token",async()=>{
+  const {call,create}=setup({peoplePilot:true,sharedReadFamilyIds:["family_owner","family_friend"]});
+  const {token}=await create([video]);
+  await assert.rejects(call("other","inviteAccept",{token}),{code:"STORY_ACCESS_DISABLED"});
+  assert.equal((await call("friend","inviteAccept",{token})).status,"pending");
+  await assert.rejects(setup({peoplePilot:true,publicRollout:true}).create([video]),{code:"STORY_ACCESS_DISABLED"});
+});
+function setup(extra = {}) {
+  const { repo, tables, account } = fixture();
+  account("owner");
+  account("other");
+  const friend = account("friend");
+  const versions = [{ createdAt: 1795935931786, durationSec: 20 }];
+  const calls = [];
+  const service = createStoryService(repo, {
+    accessEnabled: true,
+    rulesReady: true,
+    invitationsEnabled: true,
+    copyReceiveEnabled: true,
+    bootstrapAppId: "wx-original",
+    sharedReadFamilyIds: ["family_owner"],
+    approveChapterText: async () => true,
+    signMedia: async () => {
+      throw Error("unexpected raw media");
+    },
+    webRead: async (ctx, cmd) => {
+      assert.equal(ctx.OPENID, "owner");
+      if (cmd.ref !== storyId) return { status: "invalid" };
+      const row = { title: "一", id: 1, version: 3 };
+      calls.push(cmd.op);
+      return cmd.op === "read"
+        ? { status: "ok", title: "满城", chapters: [row] }
+        : { status: "ok", ...row, text: "正文" };
+    },
+    webFilm: async (ctx, id, stamp = versions[0].createdAt) => ({
+      versions,
+      film: {
+        exportedAt: stamp,
+        url: "https://test.invalid/" + stamp,
+        storyboard: ["private"],
+      },
+    }),
+    ...extra,
+  });
+  const call = (who, action, data = {}) =>
+    service({ APPID: "wx-original", OPENID: who }, { action, ...data });
+  const create = (chapterIds, opts = {}) =>
+    call("owner", "inviteCreate", {
+      ...base,
+      chapterIds,
+      permissions: { read: true },
+      ...opts,
+    });
+  return { call, create, versions, calls, tables, friend };
+}
+test("web invitation binds one verified applicant and only the selected export", async () => {
+  const { call, create, versions, calls, tables } = setup();
+  const manage = () =>
+    call("owner", "inviteManage", { storyId, includePeople: true });
+  assert.deepEqual(
+    (await manage()).chapters.map((c) => c.id),
+    [text, video],
+  );
+  const { token, invitationId } = await create([video]);
+  const applicant = await call("friend", "inviteAccept", { token });
+  assert.equal(applicant.status, "pending");
+  assert.equal(
+    (await manage()).invitations[0].applicants[0].verificationCode,
+    "",
+  );
+  await call("other", "inviteAccept", { token });
+  await assert.rejects(call("friend", "sharedRead", base));
+  const approve = {
+    ...base,
+    invitationId,
+    applicantId: applicant.applicantId,
+    verificationCode: applicant.verificationCode,
+    decision: "approve",
+  };
+  await assert.rejects(
+    call("owner", "inviteDecide", { ...approve, verificationCode: "wrong" }),
+  );
+  await call("owner", "inviteDecide", approve);
+  const shelf = async () =>
+    (await call("friend", "friendLetters", { includeBooks: true })).sharedBooks;
+  assert.equal((await shelf())[0].storyId, storyId);
+  await assert.rejects(call("other", "inviteAccept", { token }));
+  await assert.rejects(
+    call("friend", "sharedRead", { ...base, chapterIds: [text] }),
+  );
+  versions.unshift({ createdAt: 1798378191742, durationSec: 20 });
+  const result = await call("friend", "sharedRead", base);
+  assert.deepEqual(
+    result.chapters.map((c) => c.filmUrl),
+    ["https://test.invalid/1795935931786"],
+  );
+  assert.equal(calls.includes("chapter"), false);
+  assert.doesNotMatch(JSON.stringify(result), /private|1798378191742|正文/);
+  await call("owner", "inviteSetAccess", {
+    ...base,
+    invitationId,
+    chapterIds: [text],
+    permissions: { read: true },
+  });
+  const read = await call("friend", "sharedRead", base);
+  assert.equal(read.chapters[0].content[0].text, "正文");
+  assert.equal(read.capabilities.copy, false);
+  assert.doesNotMatch(JSON.stringify(read), /https:/);
+  await call("owner", "inviteRevoke", { ...base, invitationId });
+  assert.deepEqual(await shelf(), []);
+  await assert.rejects(call("friend", "sharedRead", base));
+  assert.equal(tables.has("stories:family_owner_" + storyId), false);
+});
+test("bound person alone can accept and keep a separate text draft", async () => {
+  const { call, create, tables, friend } = setup();
+  tables.set("family_members:family_owner_person", {
+    familyId: "family_owner",
+    memberId: "person",
+    accountId: friend.accountId,
+    name: "小李",
+    relation: "朋友",
+  });
+  const { token } = await create([text, video], {
+    targetMemberId: "person",
+    permissions: { read: true, copy: true },
+  });
+  await assert.rejects(call("other", "inviteAccept", { token }));
+  assert.equal(
+    (await call("friend", "inviteAccept", { token })).status,
+    "approved",
+  );
+  const result = await call("friend", "sharedRead", base);
+  assert.equal(result.capabilities.copy, true);
+  const copy = {
+    sourceFamilyId: base.familyId,
+    sourceStoryId: storyId,
+    sourceRevisionId: result.revisionId,
+    chapterIds: [text],
+    requestId: "copy-test-1234",
+    target: { mode: "new", storyId: "story-copy", title: "我的满城" },
+  };
+  await assert.rejects(
+    call("friend", "copyReceive", { ...copy, chapterIds: [video] }),
+  );
+  await call("friend", "copyReceive", copy);
+  assert.ok(tables.has("stories:family_friend_story-copy"));
+  assert.doesNotMatch(JSON.stringify([...tables.values()]), /https:/);
+});
+test("disabled, forged and cross-story access fail closed", async () => {
+  await assert.rejects(setup({ invitationsEnabled: false }).create([text]), {
+    code: "STORY_ACCESS_DISABLED",
+  });
+  await assert.rejects(setup({ webRead: undefined }).create([text]));
+  const { create } = setup();
+  await assert.rejects(create(["chapter-film-1"]));
+  await assert.rejects(create([text], { storyId: storyId.replace("1", "2") }));
+  await assert.rejects(
+    create([text], { permissions: { read: true, edit: true } }),
+  );
+});
+test("only an author can retain a selected export and a downgrade stops new copies", async () => {
+  const receipts = [];
+  const { call, create, tables, friend } = setup({
+    keepFilm: async (...args) => {
+      receipts.push(args);
+      return { ref: "story-web-2-" + "b".repeat(32) };
+    },
+  });
+  tables.set("family_members:family_owner_person", {
+    familyId: "family_owner",
+    memberId: "person",
+    accountId: friend.accountId,
+    name: "小李",
+    relation: "朋友",
+  });
+  const { token, invitationId } = await create([video], {
+    targetMemberId: "person",
+    permissions: { read: true, copy: true },
+  });
+  await call("friend", "inviteAccept", { token });
+  const keep = (filmId = video) =>
+    call("friend", "keepGrantedFilm", {
+      ...base,
+      filmId,
+      owner: "forged",
+      OPENID: "wrong",
+    });
+  await assert.rejects(keep("chapter-film-1798378191742"));
+  await assert.rejects(keep(text));
+  const read = await call("friend", "sharedRead", base);
+  assert.equal(read.chapters[0].canKeepFilm, true);
+  assert.equal(read.capabilities.copy, false);
+  assert.match((await keep()).ref, /story-web-2/);
+  await call("owner", "inviteSetAccess", {
+    ...base,
+    invitationId,
+    chapterIds: [video],
+    permissions: { read: true, copy: false },
+  });
+  await assert.rejects(keep());
+  assert.equal(
+    (await call("friend", "sharedRead", base)).chapters[0].canKeepFilm,
+    false,
+  );
+  assert.deepEqual(receipts, [
+    [
+      { APPID: "wx-original", OPENID: "friend" },
+      { APPID: "wx-original", OPENID: "owner" },
+      storyId,
+      1795935931786,
+    ],
+  ]);
+});

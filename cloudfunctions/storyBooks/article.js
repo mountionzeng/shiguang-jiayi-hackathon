@@ -29,7 +29,7 @@ function normalize(input){
     ids.add(b.blockId);
   }
   if(!exact(c.packageAssets||{},Object.keys(c.packageAssets||{}))||Object.keys(c.packageAssets||{}).length>12)fail('图片数量超限');
-  for(const [id,a] of Object.entries(c.packageAssets||{}))if(!/^asset-[a-f0-9]{32}$/.test(id)||!exact(a,['photoId','aiGenerated'])||typeof a.aiGenerated!=='boolean'||!/^photo-[a-z0-9-]{1,120}$/.test(a.photoId||''))fail('图片格式不正确');
+  for(const [id,a] of Object.entries(c.packageAssets||{}))if((id!=='cover'&&!/^asset-[a-f0-9]{32}$/.test(id))||!exact(a,['photoId','aiGenerated'])||typeof a.aiGenerated!=='boolean'||!/^photo-[a-z0-9-]{1,120}$/.test(a.photoId||''))fail('图片格式不正确');
   if(!c.layout)fail('文章排版不完整');
   core.validateChapterLayout({...c,layout:c.layout});
   const bindings=new Set();
@@ -123,7 +123,8 @@ async function saveArticle(repo,ctx,raw,{approveImage,approveBackdrop,publishLet
     }
     await approveAudioModules(tx,ctx,story.id,before,input.chapter);
     const assets=input.chapter.packageAssets||{};
-    for(const [id,asset] of Object.entries(assets))if(before.packageAssets?.[id]?.photoId!==asset.photoId&&!await approveImage(ctx,asset.photoId))fail('图片未通过检查','CONTENT_REJECTED');
+    const beforePhotoIds=new Set(before.content.map(b=>b.photoId).filter(Boolean));
+    for(const [id,asset] of Object.entries(assets))if(before.packageAssets?.[id]?.photoId!==asset.photoId&&!beforePhotoIds.has(asset.photoId)&&!await approveImage(ctx,asset.photoId))fail('图片未通过检查','CONTENT_REJECTED');
     for(const id of [input.chapter.layout.settings.bodyTextureAssetId,...input.chapter.layout.pages.flatMap(p=>p.modules.filter(m=>m.kind==='image').map(m=>m.assetId))].filter(Boolean))if(!assets[id])fail('排版引用了不存在的图片');
     if(input.chapter.backdropImageId && input.chapter.backdropImageId!==before.backdropImageId &&
       (typeof approveBackdrop!=='function' || !await approveBackdrop(ctx,input.chapter.backdropImageId)))fail('底图未通过检查','CONTENT_REJECTED');
@@ -139,8 +140,48 @@ async function saveArticle(repo,ctx,raw,{approveImage,approveBackdrop,publishLet
     await tx.set('biography_drafts',`${ctx.familyId}_${revisionId}`,{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision});
     await tx.set('stories',`${ctx.familyId}_${story.id}`,{...story,version,currentRevisionId:revisionId,updatedAt:stamp});
     await tx.set('story_chapter_edits',receipt,{familyId:ctx.familyId,principalId:ctx.principalId,storyId:story.id,chapterId:after.id,revisionId,sourceRevisionId:input.revisionId,createdAt:stamp,fingerprint,changes,result});
-    if(changes.length)await publishLetters?.(tx,ctx,story,revision,[{chapterId:after.id,summary:revision.changeSummary}]);
+    const notify=changes.length ? await publishLetters?.(tx,ctx,story,revision,[{chapterId:after.id,summary:revision.changeSummary}]) : undefined;
+    return notify?.notifyStatus ? {...result,notifyStatus:notify.notifyStatus} : result;
+  });
+}
+async function addArticleChapter(repo,ctx,raw,{now=()=>new Date().toISOString()}={}){
+  if(!raw||!/^request-[a-z0-9-]{8,100}$/.test(raw.requestId||'')||!core.STORY_ID.test(raw.storyId||'')||
+    !/^revision-[a-zA-Z0-9-]{1,120}$/.test(raw.revisionId||'')||!Number.isSafeInteger(raw.expectedVersion)||raw.expectedVersion<1||
+    !/^chapter-[a-z0-9-]{1,60}$/.test(raw.chapterId||'')||typeof raw.title!=='string'||raw.title.length>40)fail('新建章节信息不完整');
+  const input={requestId:raw.requestId,storyId:raw.storyId,revisionId:raw.revisionId,expectedVersion:raw.expectedVersion,chapterId:raw.chapterId,title:raw.title};
+  const stamp=now(),receipt='article-add-'+hash([ctx.principalId,input.requestId]),fingerprint=hash(input);
+  await repo.ensureCollection?.('story_chapter_edits');
+  const confirmed=await repo.get('story_chapter_edits',receipt);
+  if(confirmed){
+    await assertSpaceOwner(repo,ctx);
+    if(confirmed.familyId!==ctx.familyId||confirmed.fingerprint!==fingerprint)fail('保存请求已经改变','VERSION_CONFLICT');
+    return confirmed.result;
+  }
+  return repo.transaction(async tx=>{
+    await assertSpaceOwner(tx,ctx);
+    const prior=await tx.get('story_chapter_edits',receipt);
+    if(prior){if(prior.familyId!==ctx.familyId||prior.fingerprint!==fingerprint)fail('保存请求已经改变','VERSION_CONFLICT');return prior.result;}
+    const story=await tx.get('stories',`${ctx.familyId}_${input.storyId}`);
+    if(!story||story.familyId!==ctx.familyId||story.deletedAt)throw identityError();
+    if(story.version!==input.expectedVersion||story.currentRevisionId!==input.revisionId)fail('故事已在别处修改，请刷新后重试','VERSION_CONFLICT');
+    const row=await tx.get('biography_drafts',`${ctx.familyId}_${input.revisionId}`);
+    if(!row||row.familyId!==ctx.familyId||row.storyId!==story.id||!Array.isArray(row.revision?.draft?.chapters))throw identityError();
+    const draft=clone(row.revision.draft);
+    if(draft.chapters.length>=30)fail('一本书最多 30 个章节');
+    if(draft.chapters.some(c=>c.id===input.chapterId))fail('章节编号重复','VERSION_CONFLICT');
+    const newBlockId='block-'+hash([receipt,input.chapterId,0]);
+    const chapter={id:input.chapterId,title:input.title,memoryIds:[],content:[{blockId:newBlockId,text:'',...(draft.provenanceVersion===1?{sourceIds:[]}:{})}]};
+    draft.chapters=[...draft.chapters,chapter];
+    Object.assign(draft,core.flatten(draft.chapters));
+    core.validateDraft(draft,story);
+    if(Buffer.byteLength(JSON.stringify(draft))>240000)fail('书稿太大，请先整理后再新建章节');
+    const revisionId='revision-'+hash([receipt]),version=story.version+1;
+    const revision={...await revisionAttribution(tx,ctx,'新建章节'),id:revisionId,storyId:story.id,memberId:'',kind:'version',label:'新建章节',savedAt:stamp,sourceFingerprint:row.revision.sourceFingerprint||'',sourceRevisionId:input.revisionId,editedByPrincipalId:ctx.principalId,editedChapterIds:[input.chapterId],draft};
+    const result={ok:true,storyId:story.id,chapterId:input.chapterId,revisionId,version};
+    await tx.set('biography_drafts',`${ctx.familyId}_${revisionId}`,{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision});
+    await tx.set('stories',`${ctx.familyId}_${story.id}`,{...story,version,currentRevisionId:revisionId,updatedAt:stamp});
+    await tx.set('story_chapter_edits',receipt,{familyId:ctx.familyId,principalId:ctx.principalId,storyId:story.id,chapterId:input.chapterId,revisionId,sourceRevisionId:input.revisionId,createdAt:stamp,fingerprint,changes:[{kind:'text',action:'added',blockId:newBlockId,before:'',after:''}],result});
     return result;
   });
 }
-module.exports={saveArticle,normalizeArticle:normalize,moduleChanges};
+module.exports={saveArticle,addArticleChapter,normalizeArticle:normalize,moduleChanges};

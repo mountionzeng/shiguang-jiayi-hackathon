@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { loadComponentDefinition } from './helpers/article-editor';
 import { articleChapter } from '../miniprogram/services/articleModules';
 import { clearAiConsent } from '../miniprogram/services/aiConsent';
 import { createDemoRoomStateForTests } from './fixtures';
@@ -555,6 +557,20 @@ test('manual scrolling and leaving the page cancel pending automatic caret scrol
 });
 
 
+test('typing cannot chase a distant paragraph end or undo immediate manual scrolling', async () => {
+  const {p} = await setup(); await open(p,'a');
+  p.data.keyboardHeight=300;
+  p.setArticleScrollTop(386);
+  p.createSelectorQuery=()=>({select(){return this;},fields(){return this;},boundingClientRect(){return this;},exec(callback:any){callback([{top:60,bottom:460,scrollTop:386}]);}});
+  p.onArticleChange({detail:{chapter:p.data.article}});
+  p.onArticleCaret({detail:{chapterId:'a',reason:'input',top:2200,bottom:2230}});
+  assert.equal(p.data.articleScrollTarget,386);
+  p.onArticleScroll({detail:{scrollTop:900}});
+  assert.equal(p.data.articleScrollTop,900);
+  assert.equal(p.data.articleScrollTarget,386);
+});
+
+
 const shareEvent = {currentTarget:{dataset:{destination:'family'}}};
 function prepareSharing(p: any) {
   p.data.draft = {title:'验收故事',paragraphs:[],sourceCount:0,generatedAt:'',generationMode:'local-demo',chapters:p.chapters};
@@ -814,4 +830,116 @@ test('leaving inline audio while its URL loads prevents stale playback',async t=
   const running=p.playArticleAudio({currentTarget:{dataset:{id:'audio-module'}}});await Promise.resolve();
   p.releaseArticleAudio();resolve({result:{url:'https://example.test/audio.wav'}});await running;
   assert.equal(created,0);assert.equal(p.data.mediaAudioState,'idle');
+});
+
+test('opening and closing the keyboard resize the scroll area and clearance in one patch',async()=>{
+  const {p}=await setup();await open(p,'a');
+  p.fullWindowHeight=844;
+  const changes:any[]=[];
+  const set=p.setData.bind(p);
+  p.setData=(patch:any)=>{changes.push(patch);set(patch);};
+  p.onKeyboardHeight({detail:{height:330}});
+  p.onKeyboardHeight({detail:{height:0}});
+  assert.deepEqual(changes,[{keyboardHeight:330,viewportHeight:514},{keyboardHeight:0,viewportHeight:844}]);
+});
+
+// Replay the accepted 0.1.1224b interaction through the handlers wired in WXML.
+// Only the device, native scroll node and cloud transport are simulated.
+test('continuous chapter keeps the typed line in place across native pans and save, then yields to touch', async t => {
+  const {p} = await setup();
+  t.after(() => clearTimeout(p.articleTimer));
+  p.chapters[0] = articleChapter({
+    id:'a', title:'连续编辑', memoryIds:[],
+    content:Array.from({length:22}, (_,i) => ({text:`第${i+1}段` + '长文'.repeat(40)})),
+  });
+  assert.ok(p.chapters[0].layout.pages.length > 1);
+  await open(p,'a');
+  const book = readFileSync('miniprogram/pages/book/book.wxml','utf8');
+  const editor = readFileSync('miniprogram/components/article-editor/article-editor.wxml','utf8');
+  const scrollView = book.match(/<scroll-view\b[^>]*class="article-scroll"[^>]*>/)?.[0] || '';
+  const host = book.match(/<article-editor\b[^>]*>/)?.[0] || '';
+  const input = editor.match(/<textarea\b[^>]*class="article-text"[^>]*>/)?.[0] || '';
+  assert.match(scrollView,/\senhanced(?:\s|>)/,'the native scroll node requires enhanced mode');
+  assert.match(host,/adjust-position="{{false}}"/);
+  assert.match(input,/\sauto-height\b/);
+  assert.match(input,/adjust-position="{{adjustPosition}}"/);
+  assert.match(editor,/page\.flow\s*\?\s*'article-flow'/);
+  const css = readFileSync('miniprogram/components/article-editor/article-editor.wxss','utf8');
+  assert.match(css,/\.article-flow\s+\.article-module\s*\{[^}]*position:\s*relative\b/);
+  function handler(tag:string, event:string) {
+    const name = tag.match(new RegExp('\\sbind:?' + event + '="([^"]+)"'))?.[1];
+    assert.ok(name, `Missing ${event} binding on ${tag}`);
+    return name;
+  }
+  const moves: Array<{top:number;animated:boolean}> = [];
+  const node = {scrollTo:(options:typeof moves[number]) => moves.push(options)};
+  p.createSelectorQuery = () => ({select(){return this;},node(){return this;},exec(done:any){done([{node}]);}});
+  const scroll = (scrollTop:number) => p[handler(scrollView,'scroll')]({detail:{scrollTop}});
+  const definition = await loadComponentDefinition();
+  const patches: string[] = [];
+  const component:any = {
+    ...definition.methods, data:structuredClone(definition.data),
+    properties:{paths:{}, audioAtTop:true, keyboardHeight:0},
+    setData(update:object, done?:()=>void) {
+      patches.push(...Object.keys(update));
+      Object.assign(this.data,update);
+      done?.();
+    },
+    triggerEvent(name:string, detail:unknown) { return p[handler(host,name)]({detail}); },
+  };
+  const deliverChapter = () => definition.observers['chapter, paths, width, audioAtTop']
+    .call(component,structuredClone(p.data.article),{},360);
+  deliverChapter();
+  assert.equal(component.data.pages.length,1);
+  const [flow] = component.data.pages;
+  assert.equal(flow.flow,true);
+  assert.equal(flow.modules.length,22);
+  const {id,blockId:block,text} = flow.modules[5];
+  const currentTarget = {dataset:{id,block}};
+  scroll(650);
+  component[handler(input,'focus')]({currentTarget});
+  assert.equal(component.data.editingBlock,block);
+  assert.equal(component.data.focusRequest,'');
+  p.fullWindowHeight = 844;
+  p.onKeyboardHeight({detail:{height:320}});
+  component.properties.keyboardHeight = p.data.keyboardHeight;
+  definition.observers.keyboardHeight.call(component);
+  assert.equal(p.data.articleScrollTop,650);
+  patches.length = 0;
+  const value = text.slice(0,4)+'测试'+text.slice(4);
+  component[handler(input,'input')]({currentTarget,detail:{value,cursor:6}});
+  assert.equal(p.articlePending.content[5].text,value);
+  assert.deepEqual(moves,[],'visible text needs no scripted scroll');
+  scroll(895);
+  assert.equal(p.data.articleScrollTop,650,'native correction need not echo a scroll event');
+  (wx as any).cloud.callFunction = async () => ({result:{revisionId:'saved',version:3}});
+  assert.equal(await p.flushArticle(),true);
+  assert.equal(p.data.article.content[5].text,value);
+  deliverChapter();
+  assert.equal(component.data.caretCursor,6);
+  assert.deepEqual(patches.filter(key => /^(pages|focusRequest|selectionCursor)/.test(key)),[],
+    'ordinary typing and save must not replace the paragraph or reset its cursor');
+  scroll(970);
+  assert.deepEqual(moves,[{top:650,animated:false},{top:650,animated:false}]);
+  assert.equal(p.data.articleScrollTop,650);
+  p[handler(scrollView,'touchstart')]();
+  scroll(850);
+  assert.equal(p.data.articleScrollTop,850);
+  assert.equal(moves.length,2);
+  assert.equal(component.data.editingBlock,block);
+});
+
+test('a late scroll node cannot pull the editor back after touch, explicit navigation or keyboard dismissal',async()=>{
+  const {p}=await setup();await open(p,'a');
+  let ready:any;
+  p.createSelectorQuery=()=>({select(){return this;},node(){return this;},exec(done:any){ready=done;}});
+  for(const leave of [()=>p.onArticleTouchStart(),()=>p.setArticleScrollTop(200),()=>p.onKeyboardHeight({detail:{height:0}})]){
+    p.data.keyboardHeight=320;
+    p.onArticleScroll({detail:{scrollTop:100}});
+    p.keepTypingPosition('paragraph');
+    p.onArticleScroll({detail:{scrollTop:400}});
+    leave();
+    ready([{node:{scrollTo:()=>assert.fail('stale position')}}]);
+    assert.equal(p.typingPosition,null);
+  }
 });

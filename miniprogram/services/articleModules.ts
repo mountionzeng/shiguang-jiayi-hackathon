@@ -9,7 +9,6 @@ function place(chapter: ArticleChapter, module: PackageLayoutModule) {
   let page = chapter.layout.pages[chapter.layout.pages.length - 1];
   let y = page.modules.reduce((bottom, item) => Math.max(bottom, item.rect.y + item.rect.height + 24), 48);
   if (y + module.rect.height > 1200) {
-    if (chapter.layout.pages.length >= 9) throw new Error('最多九页，请另开一章');
     page = { label: String(chapter.layout.pages.length + 1), modules: [] }; chapter.layout.pages.push(page); y = 48;
   }
   module.rect.y = y; page.modules.push(module);
@@ -70,13 +69,12 @@ export function changeArticleText(input: ArticleChapter, blockId: string, value:
     }
     page.modules.splice(position + 1, 0, { ...source, id: textModule(id, rect).id,
       bind: { blockId: id }, rect, contentHeight: rect.height });
-    fitArticleText(next, blockId); fitArticleText(next, id);
+    fitArticleText(next, blockId, id);
     // Positioned layouts do not auto-flow; carry overflow to an adjacent page.
     for (let i = 0; i < next.layout.pages.length; i++) {
       const current = next.layout.pages[i];
       const overflow = current.modules.findIndex(m => m.rect.y + m.rect.height > 1200);
       if (overflow < 0) continue;
-      if (next.layout.pages.length >= 9) throw new Error('最多九页，请另开一章');
       const tail = current.modules.splice(overflow);
       const top = Math.min(...tail.map(m => m.rect.y));
       for (const item of tail) item.rect.y = 48 + item.rect.y - top;
@@ -86,7 +84,6 @@ export function changeArticleText(input: ArticleChapter, blockId: string, value:
     return { chapter: next, focused: id, split: true };
   }
   next.content[index] = { ...original, text: normalized };
-  fitArticleText(next, blockId);
   return { chapter: next, focused: blockId, split: false };
 }
 /** Confirm an exact edit without normalizing any surrounding text. */
@@ -100,23 +97,29 @@ export function replaceArticleBlockText(chapter: ArticleChapter, blockId: string
 }
 /** Combine text at its first reading position; retain media and server-resolved ancestry. */
 export function mergeArticleTextModules(input: ArticleChapter, blockIds: string[]): ArticleChapter {
-  if (blockIds.length !== 2 || new Set(blockIds).size !== 2) throw new Error('请选择两个文字模块');
+  const unique = [...new Set(blockIds)];
+  if (unique.length < 2) throw new Error('请至少选择两个文字模块');
   const modules = input.layout.pages.flatMap(page => [...page.modules].sort((a,b) => a.rect.y-b.rect.y || a.rect.x-b.rect.x));
-  const targets = modules.filter(m => m.kind === 'text' && 'blockId' in m.bind && blockIds.includes(m.bind.blockId));
+  const targets = modules.filter(m => m.kind === 'text' && 'blockId' in m.bind && unique.includes(m.bind.blockId));
   const blocks = targets.map(m => input.content.find(b => m.kind === 'text' && 'blockId' in m.bind && b.blockId === m.bind.blockId));
-  if (blocks.length !== 2 || blocks.some(b => typeof b?.text !== 'string')) throw new Error('所选文字已改变，请重新选择');
-  const [first, second] = blocks as ArticleBlock[];
-  const text = first.text! + '\n' + second.text!;
-  if (text.length > 20000) throw new Error('合并后超过两万字，请保留为两个模块');
-  const origins = [...new Set(blocks.flatMap(b => [b!.blockId, ...(b!.parentBlockId ? [b!.parentBlockId] : []), ...(b!.mergeSourceBlockIds || [])]))];
+  if (blocks.length !== unique.length || blocks.some(b => typeof b?.text !== 'string')) throw new Error('所选文字已改变，请重新选择');
+  // Layout order decides which block survives, so multi-select order never matters.
+  const ordered = blocks as ArticleBlock[];
+  const [first, ...rest] = ordered;
+  const text = ordered.map(b => b.text!).join('\n');
+  if (text.length > 20000) throw new Error('合并后超过两万字，请少选几块');
+  const origins = [...new Set(ordered.flatMap(b => [b.blockId, ...(b.parentBlockId ? [b.parentBlockId] : []), ...(b.mergeSourceBlockIds || [])]))];
   if (origins.length > 512) throw new Error('请保存并重新打开后再合并');
+  const sourceIds = [...new Set(ordered.flatMap(b => b.sourceIds || []))];
+  const dropIds = new Set(rest.map(b => b.blockId));
+  const dropModuleIds = new Set(targets.slice(1).map(m => m.id));
   const next = clone(input);
-  next.content = next.content.filter(b => b.blockId !== second.blockId).map(b => b.blockId === first.blockId && typeof b.text === 'string' ? {
+  next.content = next.content.filter(b => !dropIds.has(b.blockId)).map(b => b.blockId === first.blockId && typeof b.text === 'string' ? {
     ...b, text, mergeSourceBlockIds: origins,
-    ...(first.sourceIds || second.sourceIds ? {sourceIds:[...new Set([...(first.sourceIds || []), ...(second.sourceIds || [])])]} : {}),
+    ...(sourceIds.length ? {sourceIds} : {}),
   } : b);
-  for (const page of next.layout.pages) page.modules = page.modules.filter(m => m.id !== targets[1].id);
-  if (next.audioModules) next.audioModules = next.audioModules.map(m => m.afterBlockId === second.blockId ? {...m,afterBlockId:first.blockId} : m);
+  for (const page of next.layout.pages) page.modules = page.modules.filter(m => !dropModuleIds.has(m.id));
+  if (next.audioModules) next.audioModules = next.audioModules.map(m => dropIds.has(m.afterBlockId) ? {...m,afterBlockId:first.blockId} : m);
   next.layout.pages = next.layout.pages.filter(p => p.modules.length);
   fitArticleText(next, first.blockId);
   next.layout.pages.forEach((p,i) => {p.label=String(i+1);});
@@ -187,7 +190,6 @@ export function insertArticlePhotoAfter(input: ArticleChapter, blockId: string, 
     for (let i=0;i<next.layout.pages.length;i++) {
       const current=next.layout.pages[i], overflow=current.modules.findIndex(m=>m.rect.y+m.rect.height>1200);
       if(overflow<0)continue;
-      if(next.layout.pages.length>=9)throw new Error('最多九页，图片已保留在本章图片中');
       const tail=current.modules.splice(overflow), top=Math.min(...tail.map(m=>m.rect.y));
       for(const item of tail)item.rect.y=48+item.rect.y-top;
       next.layout.pages.splice(i+1,0,{label:'',modules:tail});
@@ -202,21 +204,33 @@ export function insertArticlePhotoAfter(input: ArticleChapter, blockId: string, 
 }
 
 /** Grow ordinary text modules with their content; keep deliberately positioned layouts. */
-function fitArticleText(chapter: ArticleChapter, blockId: string) {
-  const module = chapter.layout.pages.flatMap(page => page.modules).find(m => m.kind === 'text' && 'blockId' in m.bind && m.bind.blockId === blockId);
-  if (!module || module.kind !== 'text' || module.positioned) return;
-  // Persist print geometry; the editor keeps a separate continuous input surface.
-  const manualLayout = chapter.layout.pages.some(page => page.modules.some(m => m.positioned || m.rect.x !== 48 || m.rect.width !== 804));
-  if (manualLayout) return;
-  const text = chapter.content.find(block => block.blockId === blockId)?.text || '';
-  const charsPerRow = Math.max(1, Math.floor(module.rect.width / module.fontSize));
-  const rows = text.split('\n').reduce((total, line) => total + Math.max(1, Math.ceil(line.length / charsPerRow)), 0);
-  const maxHeight = 1000;
-  module.rect.height = Math.min(maxHeight, Math.max(110, Math.ceil(rows * module.fontSize * 1.6 + 16)));
-  module.contentHeight = module.rect.height;
+// Only the stored chapter package needs 900×1200 sheets. A keystroke never
+// moves an existing paragraph or changes the editing surface's parent.
+export function prepareArticleForSave(chapter: ArticleChapter, previous: ArticleChapter | null) {
+  if (!previous || previous.id !== chapter.id) return chapter;
+  const original = new Map(previous.content.map(block => [block.blockId, block.text]));
+  const changed = chapter.content.filter(block => typeof block.text === 'string' && original.has(block.blockId) && original.get(block.blockId) !== block.text);
+  if (!changed.length) return chapter;
+  const next = clone(chapter);
+  return fitArticleText(next, ...changed.map(block => block.blockId)) ? next : chapter;
+}
+
+function fitArticleText(chapter: ArticleChapter, ...blockIds: string[]) {
   const modules = chapter.layout.pages.flatMap(page => [...page.modules].sort((a,b) => a.rect.y-b.rect.y || a.rect.x-b.rect.x));
+  if (modules.some(m => m.positioned || m.rect.x !== 48 || m.rect.width !== 804)) return false;
+  const ids = new Set(blockIds);
+  const texts = new Map(chapter.content.map(block => [block.blockId, block.text]));
+  for (const module of modules) {
+    if (module.kind !== 'text' || !('blockId' in module.bind) || !ids.has(module.bind.blockId)) continue;
+    const text = texts.get(module.bind.blockId) || '';
+    const columns = Math.max(1, Math.floor(module.rect.width / module.fontSize));
+    const rows = text.split('\n').reduce((total, line) => total + Math.max(1, Math.ceil(line.length / columns)), 0);
+    module.rect.height = Math.min(1000, Math.max(110, Math.ceil(rows * module.fontSize * 1.6 + 16)));
+    module.contentHeight = module.rect.height;
+  }
   chapter.layout.pages = [{label:'1',modules:[]}];
   for (const item of modules) place(chapter,item);
+  return true;
 }
 export function appendArticleText(input: ArticleChapter, text: string): ArticleChapter {
   let next = clone(input);
@@ -225,6 +239,53 @@ export function appendArticleText(input: ArticleChapter, text: string): ArticleC
     const height = Math.min(1000, Math.max(110, Math.ceil(line.length / 16) * 77 + 16));
     place(next,textModule(id,{x:48,y:48,width:804,height}));
   }
+  return next;
+}
+
+/** 逐页把超出画布的模块顺延到下一页，与回车分块的重排规则一致。 */
+function reflowArticlePages(chapter: ArticleChapter) {
+  for (let i = 0; i < chapter.layout.pages.length; i++) {
+    const current = chapter.layout.pages[i];
+    const overflow = current.modules.findIndex(module => module.rect.y + module.rect.height > 1200);
+    if (overflow < 0) continue;
+    const tail = current.modules.splice(overflow);
+    // 新页从顶部重新堆叠，不保留绝对 y；下一轮循环继续拆，直到每页都放得下。
+    tail.sort((a, b) => a.rect.y - b.rect.y);
+    let y = 48;
+    for (const item of tail) { item.rect.y = y; y += item.rect.height + 24; }
+    chapter.layout.pages.splice(i + 1, 0, { label: '', modules: tail });
+  }
+  chapter.layout.pages.forEach((page, index) => { page.label = String(index + 1); });
+}
+
+/**
+ * 把新文字放到选中文字块的正后方、同一页里，原来的文字一字不改。
+ * 小忆对话里产生的「新的感受」用这条回填，而不是追加到整章末尾。
+ */
+export function insertArticleTextAfter(input: ArticleChapter, blockId: string, text: string): ArticleChapter {
+  const body = text.replace(/\r\n?/g, '\n').trim();
+  if (!body) return input;
+  const next = clone(input);
+  const contentIndex = next.content.findIndex(block => block.blockId === blockId && typeof block.text === 'string');
+  const pageIndex = next.layout.pages.findIndex(page => page.modules.some(
+    module => module.kind === 'text' && 'blockId' in module.bind && module.bind.blockId === blockId));
+  // 块已失效：如实退回章末，不假装放回了选中的那一页。
+  if (contentIndex < 0 || pageIndex < 0) return appendArticleText(next, body);
+  let anchor = blockId;
+  for (const line of body.split('\n')) {
+    const id = freshId();
+    next.content.splice(next.content.findIndex(block => block.blockId === anchor) + 1, 0, { blockId: id, text: line });
+    const page = next.layout.pages.find(item => item.modules.some(
+      module => module.kind === 'text' && 'blockId' in module.bind && module.bind.blockId === anchor))!;
+    const position = page.modules.findIndex(module => module.kind === 'text' && 'blockId' in module.bind && module.bind.blockId === anchor);
+    const source = page.modules[position];
+    const height = Math.min(1000, Math.max(110, Math.ceil(line.length / 16) * 77 + 16));
+    const rect = { ...source.rect, y: source.rect.y + source.rect.height + 24, height };
+    for (const item of page.modules.slice(position + 1)) if (item.rect.y >= rect.y) item.rect.y += height + 24;
+    page.modules.splice(position + 1, 0, textModule(id, rect));
+    anchor = id;
+  }
+  reflowArticlePages(next);
   return next;
 }
 

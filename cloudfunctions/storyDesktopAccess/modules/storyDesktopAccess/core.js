@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { canonicalJson } = require('../drinkingTimeBridge/core');
-const { materializeOwnedDraft, applyBlockEdits, allowsSources, protocolError } = require('../storyBooks/provenance');
+const { materializeOwnedDraft, applyBlockEdits, allowsSources, assertLegacyWritable, protocolError } = require('../storyBooks/provenance');
+const { flatten } = require('../storyBooks/core');
 
 const READ_PATH = '/v1/story/read';
 const WRITE_PATH = '/v1/story/write';
@@ -45,7 +46,10 @@ async function claimNonce(tx, timestampMs, nonce) {
 
 async function normalizeDraft(tx, grant, story, revision) {
   let draft=revision.draft;
-  if(draft?.provenanceVersion===undefined)draft=materializeOwnedDraft(draft,{familyId:grant.familyId,storyId:story.id,revisionId:revision.id});
+  if(draft?.provenanceVersion===undefined){
+    assertLegacyWritable(story,draft);
+    draft=materializeOwnedDraft(draft,{familyId:grant.familyId,storyId:story.id,revisionId:revision.id});
+  }
   else if(draft?.provenanceVersion===1)draft=applyBlockEdits(draft,[],{familyId:grant.familyId,storyId:story.id,requestId:'desktop-read-validate'});
   else throw protocolError();
   const roots=[...new Set(draft.chapters.flatMap(chapter=>chapter.content.flatMap(block=>block.sourceIds)))];
@@ -99,27 +103,46 @@ async function writeAuthoritativeStory(repo,request,options){
   const verified=verifyRequest(request,options,WRITE_PATH,fields),input=normalizeWrite(request.body);
   await repo.transaction(tx=>claimNonce(tx,verified.timestampMs,verified.nonce));
   return repo.transaction(async tx=>{
-    const {grant,story,record,revision}=await authorizedStory(tx,verified.grantId,options.now());
+    const loaded=await authorizedStory(tx,verified.grantId,options.now());
+    return commitStoryEdits(tx,loaded,input,options);
+  });
+}
+
+// Call only after checking the grant and loading the current story in this transaction.
+async function commitStoryEdits(tx,{grant,story,record,revision},input,options){
     const fingerprint=digest(canonicalJson(input)),operationId='desktop-write-'+digest([grant.grantId,input.requestId].join(':'));
     const receipt=await tx.get('story_desktop_operations',operationId);
-    if(receipt){if(receipt.grantId!==grant.grantId||receipt.principalId!==grant.principalId||receipt.fingerprint!==fingerprint)fail('version_conflict');return {...receipt.result,replayed:true};}
+    if(receipt){if(receipt.grantId!==grant.grantId||receipt.principalId!==grant.principalId||receipt.storyId!==story.id||receipt.fingerprint!==fingerprint)fail('version_conflict');return {...receipt.result,replayed:true};}
     if(story.version!==input.expectedVersion||story.currentRevisionId!==input.revisionId)fail('version_conflict');
     const base=await normalizeDraft(tx,grant,story,revision);
     const draft=applyBlockEdits(base,input.edits,{familyId:grant.familyId,storyId:story.id,requestId:input.requestId});
     if(canonicalJson(draft)===canonicalJson(base))fail('invalid_input');
+    // The desktop projection adds empty source lists for editing. Do not turn
+    // an independently owned manuscript into a protected received copy.
+    const own=revision.draft.provenanceVersion===undefined;
+    if(own){
+      for(const chapter of draft.chapters)for(const block of chapter.content){
+        if(!Array.isArray(block.sourceIds)||block.sourceIds.length)throw protocolError();
+        delete block.sourceIds;
+      }
+      delete draft.provenanceVersion;
+      Object.assign(draft,flatten(draft.chapters));
+      assertLegacyWritable(story,draft);
+    }
     const savedAt=(options.isoNow?options.isoNow():new Date(options.now()).toISOString());
     const revisionId='revision-desktop-'+digest([grant.principalId,input.requestId].join(':')).slice(0,32);
     if(await tx.get('biography_drafts',`${grant.familyId}_${revisionId}`))fail('version_conflict');
     const nextRevision={...record.revision,id:revisionId,storyId:story.id,savedAt,draft,kind:'draft',label:'电脑端编辑',sourceRevisionId:input.revisionId,
       expectedStoryVersion:story.version,editedByPrincipalId:grant.principalId};
-    const nextStory={...story,currentRevisionId:revisionId,version:story.version+1,updatedAt:savedAt,sourcePolicyRequired:true};
+    // Cloud DB returns _id on reads. doc(id).set must not write that field back.
+    const {_id,...fields}=story;
+    const nextStory={...fields,currentRevisionId:revisionId,version:story.version+1,updatedAt:savedAt,...(own?{}:{sourcePolicyRequired:true})};
     const result={ok:true,storyId:story.id,revisionId,version:nextStory.version};
     await tx.set('biography_drafts',`${grant.familyId}_${revisionId}`,{familyId:grant.familyId,storyId:story.id,draftType:'story-revision',revision:nextRevision});
     await tx.set('stories',`${grant.familyId}_${story.id}`,nextStory);
     await tx.set('story_desktop_operations',operationId,{grantId:grant.grantId,principalId:grant.principalId,familyId:grant.familyId,storyId:story.id,
       requestId:input.requestId,fingerprint,result,createdAt:savedAt});
     return {...result,replayed:false};
-  });
 }
 
 async function mediaDescriptor(repo,input,now){
@@ -187,4 +210,4 @@ async function authoritativeShareCard(repo,request,options){
   fail('invalid_input');
 }
 
-module.exports={PATH:READ_PATH,READ_PATH,WRITE_PATH,MEDIA_PATH,CARD_PATH,sign,verifySignedRequest,verifyRequest,claimNonce,readAuthoritativeStory,writeAuthoritativeStory,readAuthoritativeMedia,authoritativeShareCard};
+module.exports={PATH:READ_PATH,READ_PATH,WRITE_PATH,MEDIA_PATH,CARD_PATH,sign,verifySignedRequest,verifyRequest,claimNonce,readAuthoritativeStory,writeAuthoritativeStory,readAuthoritativeMedia,authoritativeShareCard,normalizeWrite,commitStoryEdits};

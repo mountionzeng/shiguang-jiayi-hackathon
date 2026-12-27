@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "回忆采访",
   "usingComponents": {
-    "generation-status": "/components/generation-status/generation-status"
+    "generation-status": "/components/generation-status/generation-status",
+    "article-length-picker": "/components/article-length-picker/article-length-picker"
   }
 }

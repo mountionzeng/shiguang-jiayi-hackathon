@@ -3,7 +3,10 @@
 .article-note { color:#9a4b35; }
 .article-page { position:relative;background:#fffefa;margin:0 0 24rpx;overflow:visible; }
 .article-module { position:absolute;box-sizing:border-box;border:1px solid transparent; }
+.article-flow { display:flex;flex-direction:column;padding-bottom:28rpx; }
+.article-flow .article-module { position:relative;flex:none; }
 .article-module.selected { border-color:#527c6c;z-index:2; }
+.article-module.flash { background:rgba(82,124,108,.16);border-color:#527c6c;z-index:2;transition:background .6s; }
 .article-text { width:100%;min-height:1.6em;line-height:1.6;padding:0;box-sizing:border-box;color:#2c302b;white-space:pre-wrap;overflow-wrap:break-word; }
 .article-sentence-before { color:#854234;background:#f7e5e0;text-decoration:line-through; }
 .article-sentence-after { color:#275442;background:#dceee4; }
@@ -20,14 +23,18 @@
 
 .article-backdrop { position:absolute;inset:0;width:100%;height:100%;opacity:.22;pointer-events:none; }
 
-.article-footer { display:flex;align-items:center;gap:16rpx;padding-bottom:env(safe-area-inset-bottom); }
+/* 固定占位：底部「＋ 添加图片」随选中态显隐时，不改变正文高度也不带动滚动位置。 */
+.article-footer { display:flex;align-items:center;gap:16rpx;padding-bottom:env(safe-area-inset-bottom);height:76rpx;box-sizing:border-box; }
 .article-footer .article-add { flex:1;min-width:0;width:auto;margin:12rpx 0; }
 /* Measure only the prefix before the caret with the same wrapping as textarea.
  * Absolute/hidden: this must never add visible space or receive touches. */
-.article-caret-measure { position:absolute;left:-10000px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;line-height:1.6;padding:0;box-sizing:border-box; }
 
 .article-audio { margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:28rpx;color:#527c6c;background:#eef3ee;border-radius:12rpx; }
 .article-audio::after { border:none; }
 
+.article-module.merge-picked { border-color:#527c6c;z-index:2; }
+/* 选中块边框下方靠右的一行浅色小字：绝对定位，不占正文排版、不推文字、不动光标。 */
+.block-version { position:absolute;top:100%;right:0;z-index:5;margin-top:6rpx;text-align:right;white-space:nowrap;font-size:22rpx;line-height:1.5;color:#9aa79c; }
 .merge-select-layer { position:absolute;inset:0;z-index:4; }
-.merge-action { position:absolute;top:0;left:50%;transform:translate(-50%,-100%);z-index:5;padding:12rpx 30rpx;color:#fff;background:#527c6c;border-radius:10rpx;font-size:26rpx; }
+.merge-check { position:absolute;top:4rpx;right:4rpx;width:40rpx;height:40rpx;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-size:24rpx;line-height:1;color:#527c6c;background:#fffefa;border:2rpx solid #a6b8a8;border-radius:50%; }
+.merge-check-on { color:#fff;background:#416757;border-color:#416757; }

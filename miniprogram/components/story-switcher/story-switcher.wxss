@@ -184,6 +184,18 @@
   text-shadow: 0 3rpx 12rpx rgba(39, 47, 42, 0.28);
 }
 
+.capture-hint {
+  position: relative;
+  z-index: 1;
+  padding-left: 62rpx;
+  margin-top: 6rpx;
+  color: #fffdf7;
+  font-size: 24rpx;
+  line-height: 1.5;
+  opacity: 0.86;
+  text-shadow: 0 1rpx 8rpx rgba(39, 47, 42, 0.28);
+}
+
 .capture-sheet-recall .capture-title {
   position: relative;
   z-index: 1;

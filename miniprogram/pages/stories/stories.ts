@@ -1,3 +1,4 @@
+import { readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { contributionStoryTitle, memoryAiLabel, MemoryContribution, memoryPool } from "../../domain/biography";
 import {
   deleteStoryRemoteFirst,
@@ -35,6 +36,8 @@ interface StoryRow {
   writingMode: "objective" | "creative";
   chapterCount: number;
   manuscriptMemberId: string;
+  web?: boolean;
+  updatedAt?: string;
 }
 
 interface DeletedStoryRow { key: string; title: string; deletedLabel: string; }
@@ -51,9 +54,19 @@ function deletedLabel(iso: string): string {
  */
 Page({
   spineRefreshId: 0,
+  webStale: true,
+  webSnapshot: undefined as ShelfSnapshot | undefined,
+  onHide() {
+    this.spineRefreshId++;
+    this.webStale = true;
+    if (this.data.stories.some(row => row.web)) {
+      this.setData({ stories: this.data.stories.filter(row => !row.web) });
+    }
+  },
   onUnload() { this.spineRefreshId++; },
   roomSnapshot: undefined as Awaited<ReturnType<typeof loadRoomStateRemoteFirst>> | undefined,
   data: {
+    webError: false,
     stories: [] as StoryRow[],
     deletedStories: [] as DeletedStoryRow[],
     managingBooks: false,
@@ -75,6 +88,7 @@ Page({
   },
 
   onShow() {
+    this.webStale = true;
     const staged = takeStagedRoomStateForStories();
     // Keep the visible snapshot usable while a return visit refreshes it.
     void this.refresh(staged).then(() => { if (this.openCreateOnShow) { this.openCreateOnShow = false; this.openCreate(); } }).catch((error) => { logLoadError("stories", error); this.setData({ loadError: "故事暂时未加载成功，请重试。" }); });
@@ -89,8 +103,16 @@ Page({
     const shelf = storyShelf(state);
     const covers = new Map((state.stories ?? []).map(story => [story.id, story.coverImageId || ""]));
     const selected = shelf.find(story => story.key === this.data.selectedKey);
-    this.setData({
-      stories: shelf.map(story => ({
+    // Read the web works once per visit; in-page redraws reuse them.
+    if (this.webStale) {
+      const { failed, snapshot } = await readAccountShelf(this.webSnapshot);
+      if (refreshId !== this.spineRefreshId) return;
+      this.webStale = false;
+      this.webSnapshot = snapshot;
+      this.setData({ webError: failed });
+    }
+    const web = this.webSnapshot?.books ?? [];
+    const nativeRows = shelf.map(story => ({
         storyId: story.storyId || "",
         coverImageId: covers.get(story.storyId || "") || "",
         spineArtUrl: story.storyId && covers.get(story.storyId)
@@ -99,7 +121,15 @@ Page({
         memoryCount: story.memoryIds.length, bookTitle: story.bookTitle || story.title,
         writingMode: story.writingMode || "objective", chapterCount: story.chapterCount,
         manuscriptMemberId: story.manuscriptMemberId ?? "",
-      })),
+        web: false, updatedAt: story.latestAt || "",
+      }));
+    const webRows = web.map(book => ({
+        storyId: "", coverImageId: "", spineArtUrl: "", key: book.ref, title: book.title, label: "", excerpt: "",
+        memoryCount: 0, bookTitle: book.title, writingMode: "objective" as const, chapterCount: 0,
+        manuscriptMemberId: "", web: true, updatedAt: book.updatedAt,
+      }));
+    this.setData({
+      stories: sortByRecent([...nativeRows, ...webRows], row => row.updatedAt ?? ""),
       deletedStories: (state.deletedStories ?? []).map((story) => ({
         key: story.key, title: story.title, deletedLabel: deletedLabel(story.deletedAt),
       })),
@@ -141,6 +171,7 @@ Page({
   async openStory(event: { currentTarget: { dataset: { key: string } } }) {
     const row = this.data.stories.find(story => story.key === event.currentTarget.dataset.key);
     if (!row) return;
+    if (row.web) { wx.navigateTo({ url: "/packages/web-mailbox/pages/workspace/index?ref=" + encodeURIComponent(row.key) + "&section=read" }); return; }
     if (row.storyId) { this.openManuscript(row.storyId); return; }
     if (row.manuscriptMemberId) { this.openLegacyManuscript(row.manuscriptMemberId); return; }
     this.setData({ selectedKey: row.key });
@@ -166,6 +197,7 @@ Page({
     const requestedKey = event?.currentTarget.dataset.key;
     const row = requestedKey ? this.data.stories.find(story => story.key === requestedKey) : undefined;
     if (requestedKey && !row) return Promise.resolve();
+    if (row?.web) return Promise.resolve();
     const key = row?.key || this.data.selectedKey;
     const title = row?.title || this.data.selectedTitle;
     const displayTitle = row?.bookTitle || this.data.selectedBookTitle || title;
@@ -284,7 +316,7 @@ Page({
   openMigration() { wx.navigateTo({ url: "/pages/story-migration/story-migration" }); },
   async openCreate() {
     try {
-      const state = this.roomSnapshot ?? await loadRoomStateRemoteFirst();
+      const state = this.roomSnapshot ?? await loadRoomStateRemoteFirst({ view: 'home' });
       const selected = new Set(this.data.createMemories.filter(memory => memory.checked).map(memory => memory.id));
       this.setData({
         createOpen: true,

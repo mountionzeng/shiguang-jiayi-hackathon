@@ -13,9 +13,18 @@ import { currentConsentVersion, requestAiConsent } from "./aiConsent";
 import { promptComputeBillingFailure } from "./computeBillingPrompt";
 import { withComputeRequest } from "./computeRequest";
 
+/** 与网页版一致的成文篇幅档位；不传时保持既有 500 字契约。 */
+export type ArticleLength = "short" | "medium" | "long";
+export const ARTICLE_LENGTHS: Record<ArticleLength, { label: string; chars: number }> = {
+  short: { label: "短篇 · 约 300 字", chars: 300 },
+  medium: { label: "中篇 · 约 800 字", chars: 800 },
+  long: { label: "长篇 · 约 1500 字", chars: 1500 },
+};
+
 export interface WritingOptions {
   writingMode?: "polish" | "compose";
   articleGuidance?: boolean;
+  articleLength?: ArticleLength;
   writingInstruction?: string;
   conversation?: Array<{ role: "user" | "assistant"; content: string }>;
 }
@@ -91,12 +100,13 @@ function parseCloudDraft(
   result: unknown,
   fallback: OrganizedMemoryDraft,
   articleGuidance = false,
+  bodyLimit = 500,
 ): OrganizedMemoryDraft | undefined {
   if (!result || typeof result !== "object") return undefined;
   const draft = result as CloudOrganizedMemoryResult;
   if(articleGuidance && typeof draft.clarification === "string" && draft.clarification.trim() && draft.clarification.length <= 160 && !draft.body && draft.generationMode === "cloud-ai")
     return {...fallback,body:"",title:"",summary:"",clarification:draft.clarification.trim(),generationMode:"cloud-ai"};
-  if (typeof draft.body !== "string" || !draft.body.trim() || draft.body.trim().length > 500) return undefined;
+  if (typeof draft.body !== "string" || !draft.body.trim() || draft.body.trim().length > bodyLimit) return undefined;
 
   return {
     title: typeof draft.title === "string" && draft.title.trim()
@@ -157,6 +167,7 @@ export async function organizeMemory(
     const data = {
       memoryId: input.memoryId,
       ...(input.articleGuidance ? {articleGuidance:true} : {}),
+      ...(input.articleLength ? { articleLength: input.articleLength } : {}),
       ...(input.materialSourceId ? {materialSourceId:input.materialSourceId} : {}),
       memoryType: input.memoryType,
       memberName: input.memberName,
@@ -183,7 +194,8 @@ export async function organizeMemory(
     if (input.photoReference && (response.result as CloudOrganizedMemoryResult | undefined)?.photoReferenceApplied !== true) {
       throw new Error("照片参考尚未得到云端确认，已保留原稿");
     }
-    const cloudDraft = parseCloudDraft(response.result, fallback, input.articleGuidance);
+    const cloudDraft = parseCloudDraft(response.result, fallback, input.articleGuidance,
+      input.articleLength ? ARTICLE_LENGTHS[input.articleLength].chars : 500);
     if (cloudDraft) return cloudDraft;
     console.warn("AI 整理返回格式不完整，将保留原话草稿");
   } catch (error) {
@@ -212,6 +224,7 @@ export async function organizeInlineAnswer(
       data: {
         inlineAnswer: true,
         ...(input.articleContext ? {articleContext:true} : {}),
+        ...(input.articleLength ? { articleLength: input.articleLength } : {}),
         transcript: transcript.map(text => text.trim()).filter(Boolean),
         memoryType: input.memoryType ?? "note",
         memberName: input.memberName,
@@ -224,7 +237,8 @@ export async function organizeInlineAnswer(
         computeRequestId,
       },
     })));
-    const cloudDraft = parseCloudDraft(response.result, fallback);
+    const cloudDraft = parseCloudDraft(response.result, fallback, false,
+      input.articleLength ? ARTICLE_LENGTHS[input.articleLength].chars : 500);
     return cloudDraft?.generationMode === "cloud-ai" ? cloudDraft : undefined;
   } catch (error) {
     promptComputeBillingFailure(error);

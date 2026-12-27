@@ -14,7 +14,7 @@ function subjectFor(context) {
   return "shiguang:" + crypto.createHash("sha256").update(context.APPID + ":" + context.OPENID).digest("hex");
 }
 function postCompute(context, action, fields = {}, env = process.env) {
-  if (!["balance", "reserve", "settle", "statement"].includes(action)) throw new Error("INVALID_COMPUTE_ACTION");
+  if (!["balance", "reserve", "settle", "statement", "topup"].includes(action)) throw new Error("INVALID_COMPUTE_ACTION");
   const secret = env.DRINKING_TIME_BRIDGE_SECRET || "";
   const base = env.DRINKING_TIME_BRIDGE_BASE_URL || "";
   if (secret.length < 32 || !base.startsWith("https://")) throw new Error("COMPUTE_NOT_CONFIGURED");
@@ -27,7 +27,8 @@ function postCompute(context, action, fields = {}, env = process.env) {
     .update("POST\n" + path + "\n" + timestamp + "\n" + nonce + "\n" + canonicalJson(body)).digest("hex");
   const payload = JSON.stringify(body);
   return new Promise((resolve, reject) => {
-    const request = https.request(url, { method: "POST", timeout: 4000, headers: {
+    const timeout = action === "topup" ? 8500 : 4000;
+    const request = https.request(url, { method: "POST", timeout, headers: {
       "content-type": "application/json", "content-length": Buffer.byteLength(payload),
       "x-shiguang-timestamp": timestamp, "x-shiguang-nonce": nonce, "x-shiguang-signature": signature,
     } }, response => {
@@ -51,7 +52,7 @@ function postCompute(context, action, fields = {}, env = process.env) {
     request.on("error", reject);
     // getOpenId's cloud deadline is 10s. Bound DNS/connect/body time as well as
     // socket inactivity so an optional wallet sync cannot exhaust that deadline.
-    const deadline = setTimeout(() => request.destroy(new Error("COMPUTE_TIMEOUT")), 4500);
+    const deadline = setTimeout(() => request.destroy(new Error("COMPUTE_TIMEOUT")), timeout + 500);
     request.on("close", () => clearTimeout(deadline));
     request.end(payload);
   });

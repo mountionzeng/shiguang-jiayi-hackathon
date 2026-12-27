@@ -1,7 +1,7 @@
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBookCover, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
-import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage } from "../../services/articleConversation";
+import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage, requestArticleDraft } from "../../services/articleConversation";
 import {createArticleMediaTask,pendingArticleMedia,storeArticleMedia,finishArticleMedia,runArticleMedia,mediaDefinitelyNotSubmitted,type ArticleMediaKind,type ArticleMediaTask} from '../../services/articleMediaGeneration';
 import { loadBookMedia } from '../../services/bookMedia';
 import { WritingSession } from '../../services/writingSession';
@@ -13,8 +13,9 @@ import { articleDocumentRequest, articleDocumentSections } from '../../services/
 import { saveWritingDocument } from '../../services/writingStory';
 import { newStoryId } from '../../services/storyRecords';
 import { organizeInlineAnswer } from '../../services/memoryOrganizerService';
-import { articleChapter, addArticlePhoto, appendArticleText, insertArticlePhotoAfter, insertArticleAudioAfter, type ArticleChapter } from '../../services/articleModules';
-import { saveArticle, isArticleRejected, type ArticleSaveRequest } from '../../services/articleService';
+import { articleChapter, prepareArticleForSave, addArticlePhoto, appendArticleText, insertArticleTextAfter, insertArticlePhotoAfter, insertArticleAudioAfter, type ArticleChapter } from '../../services/articleModules';
+import { dailyCompanionOpening, dailyOpeningMessages, dailyAnswerKind, organizeFeeling } from '../../services/xiaoyiDailyCompanion';
+import { saveArticle, addArticleChapter, isArticleRejected, type ArticleSaveRequest } from '../../services/articleService';
 import { mergeArticleChanges, mergeBookChanges, sameArticleContent, sameDraftValue, DraftMergeConflict } from '../../services/draftMerge';
 import { loadDraftRecovery, syncStoredArticle, syncRetainedDraft } from '../../services/draftRecovery';
 import { ensurePhotoUploads } from '../../services/photoCloud';
@@ -27,7 +28,7 @@ import { displayLines, lineContextText, lineIndexFromRange, lineIndexFromSelecti
 import { storyCoverApi } from "../../services/storyCoverService";
 import { logServiceFailure, SavedRefreshError } from '../../services/serviceFailure';
 import {
-  accountOwner, BiographyDraft, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MemoryContribution, Story,
+  accountOwner, BiographyDraft, boundedSourceId, buildLocalChapterDraft, contributionStoryTitle, createContribution, createContributionFromSegments, CreateContributionInput, FamilyRoomState, isActiveMember, isRecordingProfile, ManuscriptChapter, ManuscriptContent, ManuscriptRevision, MAX_MEMORY_LENGTH, MemoryContribution, Story,
   memoryAiLabel, memorySegmentCount, memoryPool, personalBookSourceFingerprint,
 } from "../../domain/biography";
 import {
@@ -37,6 +38,7 @@ import {
 import { BiographyFallbackReason, generateBiographyWithStatus } from "../../services/biographyService";
 import { appendContributionRemoteFirst, deleteStoryRemoteFirst, loadCurrentMemberRemoteFirst, loadRoomStateRemoteFirst, roomDataModeLabel, stageRoomStateForStories, takeStagedRoomStateForBook, usesCloudStorage } from "../../services/roomRepository";
 import { cachedAccountScope } from "../../services/cloudRoomStorage";
+import { chapterChoiceText, recentChapterId, recentChapterKey, type RecentChapterRecord } from "../../services/storyChapterChoice";
 import { currentManuscript, makeRevision, manuscriptHistory, saveManuscriptRevision } from "../../services/manuscript";
 import {
   contentFromDelta, contentToDelta, isStoryImageId, isStoryImageReference, readLocalPhoto, readLocalPhotos, saveLocalPhoto, discardLocalPhotos,
@@ -50,8 +52,8 @@ import {
 import { chapterInsertionPoints, ChapterInsertionPoint, insertChapterText } from "../../services/chapterInsertion";
 import { logLoadError } from "../../services/loadErrorLog";
 import { measurePerformance, startPerformanceMeasure } from '../../services/performanceLog';
-import { activeStory, linkStoryMemories, loadStoryHistory, loadStoryRevision, StoryHistoryEntry, storyAiContext, storySourceFingerprint, updateStoryBook } from "../../services/storyBooks";
-import { loadCurrentStoryId, saveCurrentStoryId } from "../../services/storySelection";
+import { activeStory, linkStoryMemories, loadStoryFieldHistory, loadStoryHistory, loadStoryRevision, mergeFieldHistory, StoryFieldHistory, StoryHistoryEntry, storyAiContext, storySourceFingerprint, updateStoryBook } from "../../services/storyBooks";
+import { clearCurrentStoryId, loadCurrentStoryId, resolveAvailableStoryId, saveCurrentStoryId } from "../../services/storySelection";
 import { audioCreatePath } from "../../services/storyAudioService";
 import { storySharing, ChapterChange } from "../../services/storySharing";
 import { copyRequestId, storyCopies } from "../../services/storyCopies";
@@ -64,7 +66,7 @@ import { CHAPTER_DELIVERY_ENABLED } from "../../config/runtime";
 import { chapterPhotoIds, chapterLayoutView, ChapterLayoutViewPage } from "../../services/chapterLayoutView";
 import { chapterIdsWithReturns, invalidatePendingReturns, loadPendingReturns, PendingReturn, returnsForChapter, senderLabel } from "../../services/storyReturnsInbox";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, XiaoyiLandKind, XiaoyiMessage, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 
@@ -105,7 +107,7 @@ Page({
     bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "", forwardedFilm: false, directVideo: false,
     mailboxCover: null as { title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
     mailboxScrollTarget: "",
-    filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false,
+    filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
     bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
     bookFilmVersions: [] as Array<{ createdAt: number; label: string; latest: boolean; current: boolean }>,
     bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false, bookFilmCanGenerate: false,
@@ -120,7 +122,7 @@ Page({
     sentenceLabels: sentenceEditLabels(),
     mediaSelectedBlock: '', companionToolsOpen: false, birdHintActive: false, mediaBusy: false, mediaStatus: '', mediaAudioId:'', mediaAudioState:'idle' as 'idle'|'loading'|'playing'|'paused',
     mediaPanelKind: '' as ArticleMediaKind | '', mediaPanelText: '', mediaArtDirection: '', mediaReferences: [] as PhoneReferencePhoto[], mediaPickingReference:false, mediaPanelNotice:'',
-    article: null as ArticleChapter | null, articleScrollTop: 0, articleWidth: 320, articlePaths: {} as Record<string,string>, articleStatus: "", articleDirty: false,
+    article: null as ArticleChapter | null, articleScrollTop: 0, articleScrollTarget: 0, articleWidth: 320, articlePaths: {} as Record<string,string>, articleStatus: "", articleDirty: false,
     openingChapter: null as { title: string; text: string } | null,
     photoMenu: "", photoAction: "", preparingPhoto: false, bookIntroduction: "", editIntroduction: "",
     coverUrl: "", coverImageId: "", sendOpen: false, preparingSend: false,
@@ -137,9 +139,13 @@ Page({
     loading: true, generating: false, saving: false, confirmingOrganize: false, isCloudDraft: false, modeLabel: "", modeNote: "",
     stale: false, showSources: false, editing: false, editTitle: "", editBody: "",
     history: [] as Array<StoryHistoryEntry | ManuscriptRevision>, historyLoading: false, revisionLoading: false, showHistory: false,
+    fieldHistory: [] as StoryFieldHistory[], fieldHistoryLoading: false, fieldsOpen: false,
+    fieldOpenKey: "", fieldHasMore: false, fieldCursor: "", fieldLoadingMore: false, fieldBlockFilter: "",
+    blockInfo: {} as Record<string, string>,
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
+    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[], moreActions: [] as Array<{label:string;action:string;danger?:boolean}>,
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -148,7 +154,7 @@ Page({
     view: "" as "" | "contents" | "chapter",
     chapterRows: [] as Array<{ id: string; label: string; title: string; localOnly: boolean; memoryCount: number; photoCount: number; hasReturn: boolean }>,
     swipeOpenChapterId: "", draggingChapterId: "",
-    chapterLabelText: "", chapterAiLabelText: "", editChapterTitle: "",
+    chapterLabelText: "", chapterAiLabelText: "", editChapterTitle: "", historyChapterText: "",
     unassigned: [] as MemoryRow[], chapterMemories: [] as MemoryRow[],
     storyOptions: [] as Array<{ title: string; count: number }>, assignMemoryId: "",
     // AI organizing: choose memories, choose a chapter, write it in directly; undo restores the version before.
@@ -157,7 +163,7 @@ Page({
     organizeRows: [] as Array<{ id: string; text: string; where: string; checked: boolean }>, organizeTarget: "", canUndo: false,
     // The active chapter's backdrop picture, when it has one and the cloud can serve it.
     backdropUrl: "",
-    shareText: "", shareRecipientIds: [] as string[], sharingExcerpt: false,
+    shareText: "", shareRecipientIds: [] as string[], sharingExcerpt: false, memorizingExcerpt: false,
     shareRecipients: [] as Array<{ id: string; name: string; relation: string; checked: boolean }>,
     articleSending: false, articleShareUrl: '', articleShareTitle: '', articleShareRevision: '', articleShareChapterId: '',
     protectedCopy: false, chapterPackageOn: CHAPTER_PACKAGE_ENABLED, chapterDeliveryOn: CHAPTER_PACKAGE_ENABLED && CHAPTER_DELIVERY_ENABLED, chapterPackageDev: CHAPTER_PACKAGE_ENABLED && envIsDevelop(), appendOwnText: "", appendingOwn: false, returningOwn: false,
@@ -194,6 +200,7 @@ Page({
   bookImagesReady: undefined as Promise<void> | undefined,
   chapterOpenId: 0,
   excerptRequestId: "",
+  excerptMemoryPending: undefined as { key: string; memory: MemoryContribution; saved: boolean } | undefined,
   appendOwnRequestId: "",
   pendingReturns: [] as PendingReturn[],
   chapterChangeCache: {} as Record<string, ChapterChange[]>,
@@ -210,10 +217,16 @@ Page({
   collecting: false,
   unloaded: false,
   fullWindowHeight: 0,
+  lastWindowHeight: 0,
   articleCaretEpoch: 0,
+  typingPosition: null as { block: string; top: number; node?: WechatMiniprogram.ScrollViewContext } | null,
+  selectionEpoch: 0,
   windowWidth: 0,
   refreshId: 0,
   historyRequestId: 0,
+  fieldRequestId: 0,
+  blockInfoRequestId: 0,
+  blockInfoChapter: "",
   revisionRequestId: 0,
   loadingId: 0,
   keyboardListener: undefined as ((event: { height: number }) => void) | undefined,
@@ -233,6 +246,9 @@ Page({
   openOrganizeOnLoad: false,
   requestedMemberId: "",
   requestedStoryKey: "",
+  requestedChapterId: "",
+  requestedBlockId: "",
+  requestedStoryExplicit: false,
   requestedStoryTitle: "",
   requestedMemoryIds: [] as string[],
   storyScopeMemoryIds: undefined as Set<string> | undefined,
@@ -246,6 +262,13 @@ Page({
   xiaoyiCapturedSequence: -1,
   xiaoyiCaptureId: 0,
   xiaoyiCapturePending: undefined as Promise<void> | undefined,
+  /** 本次「AI 帮我写」贴着选中文字出的那一句问话；开场作为一条对话气泡进聊天流。 */
+  xiaoyiDailyQuestion: '',
+  /** 这一轮在线 AI 接话成功后要放回正文的新感受，只有真的说了新感受才有值。 */
+  xiaoyiDailyPendingFeeling: '',
+  /** 上一次回填的新块：连续几轮新感受按说话顺序往后排，不倒插、也不换对话层。 */
+  xiaoyiDailyLastBlockId: '',
+  xiaoyiDailyFeelings: [] as string[],
   articleConflict: false,
   chapterBaselineStale: false,
   chapterManaging: false,
@@ -326,10 +349,22 @@ Page({
     return true;
   },
   articleKey(chapterId?: string) { return `article-draft:${cachedAccountScope()}:${this.story?.id || this.data.storyId}:${chapterId ?? this.activeChapterId}`; },
-  onArticleChange(event: { detail: { chapter: ArticleChapter; titleChanged?: boolean } }) {
+  onArticleChange(event: { detail: { chapter: ArticleChapter; titleChanged?: boolean; typingBlock?: string } }) {
+    const typingBlock = event.detail.typingBlock;
+    if (typingBlock && this.data.keyboardHeight && this.data.article?.id === event.detail.chapter.id) {
+      this.keepTypingPosition(typingBlock);
+    } else this.releaseTypingPosition();
     this.setData({ articleShareUrl: '', ...(this.data.sentenceReview ? { sentenceReview: null } : {}) });
     const incoming = event.detail.chapter;
     const latest = this.articlePending || this.data.article;
+    const active = this.data.mediaSelectedBlock;
+    if (active && !event.detail.titleChanged && !this.data.multiSelect) {
+      const block = incoming.content.find(item => item.blockId === active);
+      const excerptText = block?.text?.trim() || '';
+      if (block && excerptText !== this.data.excerptText) {
+        this.setSelection('module', {excerptText, excerptModuleId: excerptText ? this.articleChatModuleId : '', excerptSavedId: ''});
+      }
+    }
     // The child edits body/layout; its title may predate a still-debounced title input.
     this.articlePending = !event.detail.titleChanged && latest?.id === incoming.id && latest.title !== incoming.title
       ? { ...incoming, title: latest.title } : incoming;
@@ -371,6 +406,9 @@ Page({
     if (!this.articlePending && !this.articleAttempt) return true;
     const story = this.story;
     if (!story?.currentRevisionId || !story.version) return false;
+    if (!this.articleAttempt && this.articlePending) {
+      this.articlePending = prepareArticleForSave(this.articlePending, this.data.article);
+    }
     const snapshot = this.articlePending!;
     if (!this.articleAttempt) this.articleAttempt = { requestId: `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`,
       storyId: story.id, revisionId: this.articleBase?.revisionId ?? story.currentRevisionId,
@@ -393,6 +431,8 @@ Page({
         this.articleBase = { revisionId: result.revisionId, version: result.version };
         this.chapters = this.chapters.map(c => c.id === attempt.chapter.id ? attempt.chapter : c);
         this.articleAttempt = null;
+        this.markRecentChapter(attempt.chapter.id);
+        this.refreshBlockInfo();
         if (this.articlePending === attempt.chapter) {
           this.articlePending = null;
           const stored=wx.getStorageSync(this.articleKey());
@@ -402,7 +442,12 @@ Page({
             this.contentBuffer = attempt.chapter.content.map(block => ({...block}));
             this.bodyBuffer = plainText(this.contentBuffer).replace(/\n+$/, "");
           }
-          this.setData({ article: attempt.chapter, articleDirty: false, articleStatus: '已保存到云端', savedRevisionId: result.revisionId });
+          const articleStatus = result.notifyStatus === 'delivered'
+            ? '已保存到云端 · 已通知原作者'
+            : result.notifyStatus === 'sender-ask'
+              ? '已保存到云端 · 未自动推送（可在「人物」开启）'
+              : '已保存到云端';
+          this.setData({ article: attempt.chapter, articleDirty: false, articleStatus, savedRevisionId: result.revisionId });
         } else {
           this.backupArticle();
         }
@@ -854,7 +899,7 @@ Page({
     }
   },
 
-  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
+  onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; blockId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
     if (options.filmShare) {
       this.unloaded = false;
       this.setData({ mailboxBookMode: true, forwardedFilm: true, bookFilmOpen: true,
@@ -890,7 +935,14 @@ Page({
     this.setData({articleSessionId:options.articleSession || "", sentenceLabels: sentenceEditLabels(wx.getAppBaseInfo?.().language)});
     this.openOrganizeOnLoad = options.memoryIds !== undefined || !!options.articleSession;
     this.requestedMemberId = options.memberId || "";
+    this.requestedStoryExplicit = Boolean(options.storyId);
     this.requestedStoryKey = options.storyId || loadCurrentStoryId();
+    this.requestedChapterId = options.chapterId || "";
+    this.requestedBlockId = (() => {
+      if (!options.blockId) return "";
+      try { return decodeURIComponent(options.blockId); } catch { return options.blockId; }
+    })();
+    if (options.articleSession && options.chapterTitle) this.requestedStoryTitle = options.chapterTitle;
     this.requestedMemoryIds = options.articleSession ? [options.articleSession] : (options.memoryIds || "").split(",").filter(Boolean);
     if (options.chapterId) { this.activeChapterId = options.chapterId; this.setData({ view: "chapter" }); }
     this.unloaded = false;
@@ -900,6 +952,7 @@ Page({
     const window = wx.getWindowInfo();
     this.fullWindowHeight = window.screenHeight || window.windowHeight;
     this.windowWidth = window.windowWidth;
+    this.lastWindowHeight = window.windowHeight || this.fullWindowHeight;
     this.setData({ viewportHeight: this.fullWindowHeight });
     this.updateBookNavigation();
     this.keyboardListener = event => this.onKeyboardHeight({ detail: event });
@@ -909,14 +962,18 @@ Page({
   },
   onResize(event: { size: { windowHeight: number; windowWidth: number } }) {
     const size = event.size;
+    // 部分机型收起键盘不回调 0 值；窗口高度回升时清掉滞留的键盘高度，避免底部留白。
+    const closed = this.data.keyboardHeight && size.windowHeight > this.lastWindowHeight + 2 &&
+      size.windowHeight >= this.fullWindowHeight - 2;
+    this.lastWindowHeight = size.windowHeight;
     // Keyboard resize events may arrive before the height event. Never adopt the
     // shrunken same-width viewport as the next baseline, or subtract the IME twice.
     if (size.windowWidth !== this.windowWidth || size.windowHeight > this.fullWindowHeight) {
       this.windowWidth = size.windowWidth;
       this.fullWindowHeight = wx.getWindowInfo().screenHeight || size.windowHeight + this.data.keyboardHeight;
       this.updateBookNavigation();
-      this.updateViewport();
     }
+    this.updateViewport(closed ? 0 : this.data.keyboardHeight);
   },
   updateBookNavigation() {
     const window = wx.getWindowInfo();
@@ -930,61 +987,103 @@ Page({
   showBookStatus() {
     const retryLoad = Boolean(this.data.loadError);
     const retrySave = !this.data.saving && (this.data.articleDirty || this.data.editing);
+    const openPrefs = !retryLoad && !retrySave && Boolean(this.data.storyId) && this.data.articleStatus.includes('未自动推送');
     wx.showModal({title:retryLoad ? '加载状态' : '保存状态',
       content:this.data.loadError || this.data.articleStatus || this.data.saveNotice || '修改会自动保存。',
-      showCancel:retryLoad || retrySave, confirmText:retryLoad ? '重新加载' : retrySave ? '重试保存' : '知道了',
-      success:result=>{if(result.confirm && !this.unloaded) {if(retryLoad) this.retryLoad(); else if(retrySave) void this.saveCurrentArticle();}}});
+      showCancel:retryLoad || retrySave || openPrefs,
+      confirmText:retryLoad ? '重新加载' : retrySave ? '重试保存' : openPrefs ? '去开启' : '知道了',
+      success:result=>{if(result.confirm && !this.unloaded) {
+        if(retryLoad) this.retryLoad();
+        else if(retrySave) void this.saveCurrentArticle();
+        else if(openPrefs) wx.navigateTo({ url: `/pages/room/room?storyId=${encodeURIComponent(this.data.storyId)}` });
+      }}});
   },
-  updateViewport() {
-    if (!this.fullWindowHeight) return;
-    // One owner for keyboard avoidance: shrink the actual scroll viewport.
-    // Native page panning leaves its scroll end underneath the keyboard.
-    const viewportHeight = Math.max(180, this.fullWindowHeight - this.data.keyboardHeight);
-    if (viewportHeight !== this.data.viewportHeight) this.setData({ viewportHeight });
+  updateViewport(height?: number) {
+    const keyboardHeight = height ?? this.data.keyboardHeight;
+    // Apply the viewport and the keyboard CSS class together. Removing the
+    // bottom clearance before shrinking the viewport clamps the scroll offset.
+    const viewportHeight = this.fullWindowHeight
+      ? Math.max(180, this.fullWindowHeight - keyboardHeight) : this.data.viewportHeight;
+    if (keyboardHeight === this.data.keyboardHeight && viewportHeight === this.data.viewportHeight) return;
+    this.articleCaretEpoch++;
+    if (!keyboardHeight) this.releaseTypingPosition();
+    this.setData({keyboardHeight, viewportHeight});
   },
-  articleTouch: null as {x:number;y:number;dismissed:boolean} | null,
-  onArticleTouchStart(event: WechatMiniprogram.TouchEvent) {
+  /** 选中态的唯一写入口：手势、键盘、面板都不许顺手改选区；改一次就作废挂起的自动滚动。 */
+  setSelection(source: 'module'|'multiselect'|'cancel'|'action'|'chapter', patch: Record<string, unknown>) {
+    if (!['module','multiselect','cancel','action','chapter'].includes(source)) return;
+    this.selectionEpoch++;
+    this.articleCaretEpoch++;
+    this.setData(patch);
+  },
+  // A programmatic jump (review, title or a new line) supersedes the old line.
+  setArticleScrollTop(value: number) {
+    this.releaseTypingPosition();
+    const next = Math.max(0, value);
+    this.setData({ articleScrollTop: next, articleScrollTarget: next });
+  },
+  releaseTypingPosition() { this.typingPosition = null; },
+  keepTypingPosition(block: string) {
+    if (this.typingPosition?.block === block) return;
+    const position = {block, top: Math.max(0, this.data.articleScrollTop)};
+    this.typingPosition = position;
+    this.createSelectorQuery().select('.article-scroll').node().exec(results => {
+      if (this.typingPosition !== position) return;
+      const node = results[0]?.node;
+      if (!node?.scrollTo) { this.releaseTypingPosition(); return; }
+      this.typingPosition.node = node;
+      this.correctTypingScroll();
+    });
+  },
+  correctTypingScroll() {
+    const position = this.typingPosition;
+    if (!position?.node || this.data.articleScrollTop <= position.top + 2 ||
+        this.unloaded || this.data.panel || this.data.xiaoyiOpen || this.data.view !== 'chapter') return;
+    // The native textarea may pan again after the save acknowledgement.
+    // scrollTo also works when the last requested scroll-top has not changed.
+    position.node.scrollTo({top:position.top, animated:false});
+    // An enhanced scrollTo does not always echo bindscroll (including DevTools).
+    this.data.articleScrollTop = position.top;
+  },
+  onArticleTouchStart() {
+    this.releaseTypingPosition();
+    this.articleCaretEpoch++;
     this.closeArticleMediaPanel();
-    const touch=event.touches[0];
-    this.articleTouch=touch ? {x:touch.clientX,y:touch.clientY,dismissed:false} : null;
-  },
-  onArticleTouchMove(event: WechatMiniprogram.TouchEvent) {
-    const touch=event.touches[0], start=this.articleTouch;
-    if (!touch || !start || start.dismissed || Math.hypot(touch.clientX-start.x,touch.clientY-start.y)<8) return;
-    const editor=this.selectComponent('#article-editor') as {data?:{editingBlock?:string;focused?:string};clear?:(options?:{preserveMerge?:boolean})=>void}|undefined;
-    // Keep the system selection menu: a focused paragraph with the keyboard open
-    // must not treat selection-handle jitter as a reading swipe.
-    if (this.data.keyboardHeight && (editor?.data?.editingBlock || editor?.data?.focused)) {
-      start.dismissed=true;
-      return;
-    }
-    start.dismissed=true; this.articleCaretEpoch++;
-    editor?.clear?.({preserveMerge:true});
-    if (this.data.keyboardHeight) wx.hideKeyboard();
   },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {
     this.articleCaretEpoch++;
     this.data.articleScrollTop = event.detail.scrollTop;
+    this.correctTypingScroll();
   },
-  onArticleTitleFocus() { this.articleCaretEpoch++; this.setData({ articleScrollTop: 0 }); },
-  onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number } }) {
+  onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0); },
+  onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number; reason?: 'input'|'caret'|'keyboard'|'layout' } }) {
     const caret = event.detail;
+    // 滚动归属不靠时间猜：只有打字引起的光标移动能接管视线，点选/键盘弹起/排版重算都不行。
+    if (caret.reason && caret.reason !== 'input') return;
     if (this.unloaded || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
+    const selectionEpoch = this.selectionEpoch;
     const epoch = ++this.articleCaretEpoch;
     this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true })
       .select('.article-companion-dock').boundingClientRect().exec(results => {
-      if (this.unloaded || epoch !== this.articleCaretEpoch || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
+      if (this.unloaded || epoch !== this.articleCaretEpoch || selectionEpoch !== this.selectionEpoch || !this.data.keyboardHeight || this.data.panel || this.data.view !== 'chapter' || caret.chapterId !== this.data.article?.id) return;
       const viewport = results[0] as { top: number; bottom: number; scrollTop: number } | null;
       if (!viewport || ![viewport.top, viewport.bottom, viewport.scrollTop, caret.top, caret.bottom].every(Number.isFinite)) return;
-      const dock = results[1] as {top:number} | null;
-      const visibleBottom = dock && Number.isFinite(dock.top) ? Math.min(viewport.bottom, dock.top) : viewport.bottom;
+      // 浮条被隐藏时（键盘弹起）量到的是 top=0、高度 0；把它当成遮挡会把可见区域算成零，打字就被一路拉到页面最底。只认真正显示出来的浮条。
+      const dock = results[1] as {top:number;height?:number} | null;
+      const dockShown = !!dock && Number.isFinite(dock.top) && (dock.height === undefined || dock.height > 0);
+      const visibleBottom = dockShown ? Math.min(viewport.bottom, dock!.top) : viewport.bottom;
       const gap = 16;
+      // 输入只跟随视口边缘的一行换行。离屏段尾或过期坐标不能触发跨屏定位。
+      const line = caret.bottom - caret.top;
+      if (line <= 0 || visibleBottom <= viewport.top + 2 * gap ||
+          caret.top > visibleBottom + line || caret.bottom < viewport.top - line) return;
       const delta = caret.bottom > visibleBottom - gap ? caret.bottom - (visibleBottom - gap)
         : caret.top < viewport.top + gap ? caret.top - (viewport.top + gap) : 0;
-      if (Math.abs(delta) > 1) this.setData({ articleScrollTop: Math.max(0, viewport.scrollTop + delta) });
+      if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta);
     });
   },
   onHide() {
+    this.releaseTypingPosition();
     this.clearFilmPoll();
     if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
     if (this.data.mailboxBookMode) {
@@ -1009,6 +1108,7 @@ Page({
     }
   },
   onUnload() {
+    this.releaseTypingPosition();
     this.clearFilmPoll();
     ++this.bookFilmEpoch;
     ++this.mailboxBookEpoch;
@@ -1074,7 +1174,7 @@ Page({
   },
   async refreshBook(nextState?: Awaited<ReturnType<typeof loadRoomStateRemoteFirst>>, projection = false) {
     const refreshId = ++this.refreshId;
-    const storyId = this.requestedStoryKey || loadCurrentStoryId();
+    const candidateStoryId = this.requestedStoryKey || loadCurrentStoryId();
     // The preceding shelf read already authenticated this exact one-time
     // navigation. Reuse its account scope for the local-draft key; direct
     // links still revalidate before they access any locally stored draft.
@@ -1085,8 +1185,14 @@ Page({
       nextState ? Promise.resolve(nextState) : loadRoomStateRemoteFirst({view:"home"}),
       stagedDraftScope ? Promise.resolve(stagedDraftScope) : measurePerformance('book.identity', chapterDraftScope),
     ]);
-    if (storyId.startsWith("story-") && !(state.stories ?? []).some(item => item.id === storyId && !item.deletedAt)) {
-      throw new Error("这本故事书已不可用，请返回书架");
+    // A deleted or migrated-away book can remain in the local "current story"
+    // cache. Clear that stale pointer and open the default book instead of
+    // trapping the reader on a load error; explicit story links still fail.
+    const { storyId, stale } = resolveAvailableStoryId(candidateStoryId, state.stories ?? [], this.requestedStoryExplicit);
+    if (stale) {
+      clearCurrentStoryId();
+      this.requestedStoryKey = "";
+      this.requestedStoryExplicit = false;
     }
     const story = storyId && (state.stories ?? []).some(item => item.id === storyId)
       ? activeStory(state, storyId)
@@ -1210,7 +1316,7 @@ Page({
       editTitle: this.titleBuffer, editBody: this.bodyBuffer, editChapterTitle: this.chapterTitleBuffer, view,
       organizeBooks, organizeBookKey, organizeBookTitle: organizeBooks.find(item => item.id === organizeBookKey)?.title || "",
       protagonistName: member.name, memberId: member.id, storyId: story?.id || "", savedRevisionId: current.revisionId || "", writingMode: story?.writingMode || "creative",
-      isReceivedBook: receivedBookId(story?.id || ""),
+      isReceivedBook: receivedBookId(story?.id || ""), differentWebDraft: false,
       sources: qualified.map(item => ({ id: item.id, text: item.text, byline: item.authorName + " · 讲述" })),
       sourceCount: qualified.length, draft: current.draft ?? null,
       editIntroduction: this.introductionBuffer,
@@ -1240,9 +1346,12 @@ Page({
       void coverUrl.then(url => {
         if (!this.unloaded && refreshId === this.refreshId) this.setData({coverUrl:url});
       }).catch(() => undefined);
-    } else if (story && receivedBookId(story.id)) {
-      void readReceivedBookCover(story.id).then(url => {
-        if (!this.unloaded && refreshId === this.refreshId && url) this.setData({ coverUrl: url });
+    }
+    if (story && receivedBookId(story.id)) {
+      void readReceivedBook(story.id).then(document => {
+        if (!document || this.unloaded || refreshId !== this.refreshId || story.id !== this.data.storyId) return;
+        const differentWebDraft = webDraftDiffers(document, visibleChapters.map(c => ({ title: c.title, text: plainText(c.content) })));
+        this.setData({ differentWebDraft, ...(!coverSource ? { coverUrl: sharedBookCoverUrl(document.coverUrl) } : {}) });
       }).catch(() => undefined);
     }
     if (backup) {
@@ -1267,22 +1376,35 @@ Page({
     }
     if (this.openOrganizeOnLoad || this.requestedMemoryIds.length) {
       this.openOrganizeOnLoad = false;
+      const requestedChapter = this.requestedChapterId
+        ? this.chapters.find(chapter => chapter.id === this.requestedChapterId)
+        : undefined;
+      const requestedBlockId = this.requestedBlockId;
+      this.requestedBlockId = "";
+      if (this.data.protectedCopy && this.data.articleSessionId) {
+        this.requestedMemoryIds = [];
+        this.requestedChapterId = "";
+        this.requestedStoryTitle = "";
+        await this.placeArticleSessionIntoCopy(requestedChapter, requestedBlockId);
+        return;
+      }
       this.showOrganize();
       if (this.requestedMemoryIds.length) this.organizeSelection = this.requestedMemoryIds.filter(id => available.some(item => item.id === id));
       this.requestedMemoryIds = [];
       const matchingChapter = this.requestedStoryTitle
         ? this.chapters.find(chapter => chapter.title.trim() === this.requestedStoryTitle)
         : undefined;
+      this.requestedChapterId = "";
       const requestedStoryHasManuscript = shelf.some(story =>
         story.key === this.requestedStoryKey && Boolean(story.manuscriptMemberId));
       this.requestedStoryTitle = "";
       this.setData({
-        organizeTarget: matchingChapter?.id
+        organizeTarget: requestedChapter?.id ?? matchingChapter?.id
           ?? (this.requestedStoryKey && !requestedStoryHasManuscript ? "new" : this.data.organizeTarget),
         organizeRows: this.data.organizeRows.map(row => ({ ...row, checked: this.organizeSelection.includes(row.id) })),
         organizeCount: this.organizeSelection.length,
       });
-      this.updateOrganizeTarget(this.data.organizeTarget);
+      this.updateOrganizeTarget(this.data.organizeTarget, requestedBlockId);
     }
   },
   openCover() {
@@ -1394,8 +1516,29 @@ Page({
     }
     if (this.articleConflict) this.chapterBaselineStale = true;
     if (article && this.articlePending) article = this.articlePending;
+    // 切章是显式定位：作废挂起的自动跟随，并记下这次滚动的来源。
+    if (article?.id !== this.data.article?.id) {
+      this.releaseTypingPosition();
+      this.selectionEpoch++;
+      this.articleCaretEpoch++;
+    }
+    const rows = visibleChapters.map((chapter, index) => {
+      let local = this.articlePending?.id === chapter.id ? this.articlePending : undefined;
+      if (!local && this.story) {
+        try { local = wx.getStorageSync(this.articleKey(chapter.id))?.chapter; }
+        catch { /* A failed local read must not hide the confirmed directory. */ }
+      }
+      return {
+        id: chapter.id, label: chapterLabel(index + 1), title: local?.id === chapter.id ? local.title : chapter.title,
+        localOnly: local?.id === chapter.id,
+        memoryCount: chapter.memoryIds.filter(id => known.has(id)).length, photoCount: chapterPhotoIds(chapter).length,
+        hasReturn: returned.has(chapter.id),
+      };
+    });
+    const recentId = recentChapterId(visibleChapters, rows, this.recentChapterRecord(), this.activeChapterId);
     return {
-      ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0 } : {}),
+      historyChapterText: chapterChoiceText(rows.find(row => row.id === recentId), !!this.activeChapterId),
+      ...(article?.id !== this.data.article?.id ? { articleScrollTop: 0, articleScrollTarget: 0 } : {}),
       ...(article?.id !== this.data.article?.id ? {mediaSelectedBlock:'',companionToolsOpen:false,birdHintActive:!!article,mediaStatus:'',mediaPanelKind:'' as const,mediaPanelText:''} : {}),
       article, articleWidth: Math.max(180, (this.windowWidth || 375) - 32), articlePaths: {...this.photoPaths},
       articleDirty: Boolean(this.articlePending), articleStatus:this.articleConflict?'已恢复本机修改，正在核对最新版本…':this.articlePending?'已恢复本机修改，正在自动保存…':'',
@@ -1404,19 +1547,7 @@ Page({
       bookIntroduction: this.introductionBuffer,
       protectedCanRevise: Boolean(this.story?.sourcePolicyRequired === true && active?.content.some(item => typeof item.text === "string" && item.sourceIds?.length && item.blockId)),
       protectedHasDeliveryLineage: Boolean(active?.packageLineage?.rootPackageId && active.packageLineage.receivedPackageId),
-      chapterRows: visibleChapters.map((chapter, index) => {
-        let local = this.articlePending?.id === chapter.id ? this.articlePending : undefined;
-        if (!local && this.story) {
-          try { local = wx.getStorageSync(this.articleKey(chapter.id))?.chapter; }
-          catch { /* A failed local read must not hide the confirmed directory. */ }
-        }
-        return {
-          id: chapter.id, label: chapterLabel(index + 1), title: local?.id === chapter.id ? local.title : chapter.title,
-          localOnly: local?.id === chapter.id,
-          memoryCount: chapter.memoryIds.filter(id => known.has(id)).length, photoCount: chapterPhotoIds(chapter).length,
-          hasReturn: returned.has(chapter.id),
-        };
-      }),
+      chapterRows: rows,
       chapterReturns: this.story && active
         ? returnsForChapter(this.pendingReturns, this.story.id, active.id).map(item => ({
           returnId: item.returnId, senderName: senderLabel(item), text: [
@@ -1700,6 +1831,7 @@ Page({
     this.seedEditor();
     void this.resumeArticleMedia();
     void this.loadChapterChanges();
+    this.ensureBlockInfo();
   },
   startChapterSwipe(event: WechatMiniprogram.TouchEvent) {
     if (this.data.protectedCopy || this.chapterDrag) return;
@@ -1814,6 +1946,109 @@ Page({
     if (!this.canLeaveEditor()) return;
     this.setData({ panel: "history", showHistory: true, previewVersion: null, revisionLoading: false });
     void this.loadHistory();
+    void this.loadFieldHistory();
+  },
+  /** 目录页默认看最近修改的章节；进了某章就看当前这章。 */
+  fieldChapterId() {
+    if (this.activeChapterId) return this.activeChapterId;
+    return recentChapterId(this.chapters || [], this.data.chapterRows || [], this.recentChapterRecord(), "");
+  },
+  recentChapterRecord(): RecentChapterRecord | null {
+    try {
+      const saved = wx.getStorageSync(recentChapterKey(cachedAccountScope() || "", this.data.storyId));
+      return saved && typeof saved.chapterId === "string" ? saved as RecentChapterRecord : null;
+    } catch { return null; }
+  },
+  /** 云端已确认保存的章节，留作下次目录页的默认章节；写本地失败不影响保存结果。 */
+  markRecentChapter(chapterId: string) {
+    try {
+      wx.setStorageSync(recentChapterKey(cachedAccountScope() || "", this.data.storyId),
+        { chapterId, savedAt: new Date().toISOString() });
+      this.setData({ historyChapterText: chapterChoiceText(this.data.chapterRows.find(row => row.id === chapterId), !!this.activeChapterId) });
+    } catch { /* A failed local note must not discard the confirmed save. */ }
+  },
+  /** 面板里的「修改记录」：按入口过滤内容，blockId 有值时只读这一块的历史。 */
+  async loadFieldHistory(focusKey = "", blockId = "") {
+    const requestId = ++this.fieldRequestId;
+    const storyId = this.data.storyId, chapterId = this.fieldChapterId(), startedInPanel = this.data.panel === "history";
+    // 面板按入口显示：空为整本书历史，非空只显示这一块，WXML 也据此收起整本书的版本信息。
+    this.setData({ fieldBlockFilter: blockId });
+    if (!storyId || !chapterId) { this.setData({ fieldHistory: [], fieldsOpen: false }); return; }
+    this.setData({ fieldHistoryLoading: true });
+    try {
+      const page = await loadStoryFieldHistory(storyId, chapterId, "", blockId ? { blockId } : {});
+      // 面板打开期间发起的读取，若面板已被关掉就丢弃；块信息由另一路读取，互不覆盖。
+      if (this.unloaded || requestId !== this.fieldRequestId || (startedInPanel && this.data.panel !== "history") ||
+          this.data.storyId !== storyId || this.fieldChapterId() !== chapterId) return;
+      const target = focusKey && page.fields.some(field => field.key === focusKey) ? focusKey : "";
+      this.setData({ fieldHistory: page.fields, fieldHasMore: page.hasMore, fieldCursor: page.nextBefore,
+        fieldOpenKey: target, fieldHistoryLoading: false, fieldsOpen: !!target });
+    } catch {
+      // 旧云端没有逐栏记录时，历史版本面板照常可用，不额外打扰；不反复重试同一章。
+      if (this.unloaded || requestId !== this.fieldRequestId || (startedInPanel && this.data.panel !== "history")) return;
+      this.setData({ fieldHistory: [], fieldHasMore: false, fieldCursor: "", fieldOpenKey: "",
+        fieldHistoryLoading: false, fieldsOpen: false });
+    }
+  },
+  /** 块信息只读回执元数据：整章各块（含 40 条窗口之外）都有准确的一行版本小字。 */
+  async loadBlockInfo() {
+    const requestId = ++this.blockInfoRequestId;
+    const storyId = this.data.storyId, chapterId = this.fieldChapterId();
+    if (!storyId || !chapterId) { this.setData({ blockInfo: {} }); return; }
+    this.blockInfoChapter = chapterId;
+    try {
+      const page = await loadStoryFieldHistory(storyId, chapterId, "", { blocksOnly: true });
+      if (this.unloaded || requestId !== this.blockInfoRequestId || this.data.storyId !== storyId ||
+          this.fieldChapterId() !== chapterId) return;
+      this.setData({ blockInfo: Object.fromEntries(page.fields.map(field => [field.key, field.selfLine || ""])) });
+    } catch {
+      if (this.unloaded || requestId !== this.blockInfoRequestId) return;
+      this.setData({ blockInfo: {} });
+    }
+  },
+  /** 首次选中这一章的编辑块时才读一次，整章各块共用，连续点选不再发请求。 */
+  ensureBlockInfo() {
+    const chapterId = this.fieldChapterId();
+    if (!this.data.storyId || !chapterId || this.blockInfoChapter === chapterId) return;
+    if (Object.keys(this.data.blockInfo).length) this.setData({ blockInfo: {} });
+    void this.loadBlockInfo();
+  },
+  /** 保存成功后刷新当前章的一行小字，不用等下次重新选块。 */
+  refreshBlockInfo() {
+    if (this.blockInfoChapter === this.fieldChapterId()) void this.loadBlockInfo();
+  },
+  /** 点版本号直接展开这一块的完整修改记录，面板里只显示这一块。 */
+  async openBlockHistory(event: { detail?: { blockId?: string } }) {
+    const blockId = event.detail?.blockId || "";
+    if (!blockId) return;
+    if (this.data.editing && !await this.finishEditing()) return;
+    if (!this.canLeaveEditor()) return;
+    this.setData({ panel: "history", showHistory: true, previewVersion: null, revisionLoading: false,
+      history: [], historyLoading: false, fieldHistory: [], fieldsOpen: false, fieldOpenKey: "" });
+    void this.loadFieldHistory(blockId, blockId);
+  },
+  /** 按游标再看一窗更早的回执，不一次把整章历史都拉回来。 */
+  async loadMoreFieldHistory() {
+    if (this.data.fieldLoadingMore || !this.data.fieldHasMore || !this.data.fieldCursor) return;
+    const requestId = ++this.fieldRequestId;
+    const storyId = this.data.storyId, chapterId = this.fieldChapterId(), cursor = this.data.fieldCursor;
+    this.setData({ fieldLoadingMore: true });
+    try {
+      const page = await loadStoryFieldHistory(storyId, chapterId, cursor,
+        this.data.fieldBlockFilter ? { blockId: this.data.fieldBlockFilter } : {});
+      if (this.unloaded || requestId !== this.fieldRequestId || this.data.panel !== "history" ||
+          this.data.storyId !== storyId || this.fieldChapterId() !== chapterId || this.data.fieldCursor !== cursor) return;
+      this.setData({ fieldHistory: mergeFieldHistory(this.data.fieldHistory, page.fields),
+        fieldHasMore: page.hasMore, fieldCursor: page.nextBefore, fieldLoadingMore: false });
+    } catch {
+      if (this.unloaded || requestId !== this.fieldRequestId || this.data.panel !== "history") return;
+      this.setData({ fieldLoadingMore: false });
+    }
+  },
+  toggleFields() { this.setData({ fieldsOpen: !this.data.fieldsOpen, fieldOpenKey: "" }); },
+  toggleFieldDetail(event: { currentTarget: { dataset: { key: string } } }) {
+    const key = event.currentTarget.dataset.key;
+    this.setData({ fieldOpenKey: this.data.fieldOpenKey === key ? "" : key });
   },
   async loadHistory() {
     const requestId = ++this.historyRequestId;
@@ -1834,29 +2069,44 @@ Page({
     wx.hideKeyboard();
     this.closePhotoMenu();
     this.setData({ moreOpen: false, moreSection: "", sendOpen: false });
-    const actions: Array<{label:string;action:string}> = [];
+    const chapter = this.data.view === "chapter" && !!this.data.article;
+    const actions: Array<{label:string;action:string;danger?:boolean}> = [];
+    if (chapter) {
+      actions.push({label:"全文转音乐",action:"music"});
+      actions.push({label:"全文转有声书",action:"narration"});
+      if (!this.data.protectedCopy) {
+        actions.push({label:"加入记忆",action:"memories"});
+        actions.push({label:"进入记忆",action:"enter-memory"});
+      }
+      actions.push({label:"小忆帮我写",action:"xiaoyi"});
+    }
     if (!this.data.protectedCopy) {
       if (this.data.writingMode === "creative") actions.push({label:"AI 帮我写",action:"generate"});
-      if (this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
-      if (this.data.view === "contents") actions.push({label:"新建章节",action:"new-chapter"});
-      else if (!this.data.article) actions.push({label:"添加图片",action:"photo-menu"});
+      if (!this.data.article && this.data.view !== "contents") actions.push({label:"添加图片",action:"photo-menu"});
     }
+    if (this.data.view === "contents" || this.data.article) actions.push({label:"新建章节",action:"new-chapter"});
     if (this.data.draft) actions.push({label:"历史版本",action:"history"});
-    if (this.data.view === "contents" && this.data.isReceivedBook)
-      actions.push({label:"收到的素材",action:"received-materials"});
+    if (!this.data.protectedCopy && this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
+    if (this.data.view === "contents" && this.data.isReceivedBook && !this.data.differentWebDraft)
+      actions.push({label:"网页稿与收到的素材",action:"received-materials"});
     if (this.story && this.data.storyId)
-      actions.push({label:"删除本书",action:"delete-story"});
+      actions.push({label:"删除本书",action:"delete-story",danger:true});
     if (!actions.length) { wx.showToast({title:"先写下你的故事",icon:"none"});return; }
-    wx.showActionSheet({
-      itemList: actions.map(item=>item.label),
-      success: result => {
-        const choice=actions[result.tapIndex];
-        if (!this.unloaded && choice) void this.selectTool({currentTarget:{dataset:{action:choice.action}}});
-      },
-      fail: () => {},
-    });
+    this.setData({ moreOpen: true, moreActions: actions });
   },
   closeMore() { this.setData({ moreOpen: false, moreSection: "" }); },
+  /** 顶栏 ⋯ 的自定义菜单：整章级动作走原入口，「操作」原有的项目继续走 selectTool。 */
+  runMoreMenu(event: { currentTarget: { dataset: { action?: string } } }) {
+    const action = String(event.currentTarget.dataset.action || "");
+    this.setData({ moreOpen: false, moreSection: "" });
+    if (!action || this.unloaded) return;
+    if (action === "music") { this.openMediaKind("music"); return; }
+    if (action === "narration") { this.openMediaKind("narration"); return; }
+    if (action === "memories") { void this.openArticleMemories(); return; }
+    if (action === "enter-memory") { void this.enterChapterMemory(); return; }
+    if (action === "xiaoyi") { void this.openXiaoyi(); return; }
+    void this.selectTool({ currentTarget: { dataset: { action } } });
+  },
   deleteCurrentStory() {
     const story = this.story;
     if (!story || !this.data.storyId || this.data.editing || this.data.saving || this.data.generating) return;
@@ -2014,6 +2264,193 @@ Page({
       fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
     });
   },
+  /**
+   * 「拆成新记忆」：把正文选段存成自己的私有记忆，之后能被别的文章选中。
+   * 与「发送选中的文字」分开——不需要家人、不产生分享、不判断 storyMigration。
+   * 读选区必须在按钮让编辑器失焦之前，所以同样用 catchtouchstart。
+   */
+  openMemorySelection() {
+    if (this.data.saving || this.data.memorizingExcerpt) {
+      wx.showToast({ title: this.data.saving ? "正在保存，请稍候再拆" : "正在拆成新记忆，请稍候", icon: "none" });
+      return;
+    }
+    const selected = (this.data.excerptText || "").trim();
+    if (selected) { void this.saveExcerptAsMemory(selected); return; }
+    if (!this.editorContext || !this.data.editorReady) {
+      wx.showToast({ title: "编辑器还没准备好，请先点选正文里的一段文字", icon: "none" });
+      return;
+    }
+    this.editorContext.getSelectionText({
+      success: result => {
+        const text = String(result.text ?? "").trim();
+        if (!text) {
+          wx.showToast({ title: "请先在正文里选中一段文字", icon: "none" });
+          return;
+        }
+        void this.saveExcerptAsMemory(text);
+      },
+      fail: () => wx.showToast({ title: "没有读到选中的文字，请重新选择", icon: "none" }),
+    });
+  },
+  clearExcerptSelection() {
+    this.selectComponent?.('#article-editor')?.clear();
+    this.setSelection('cancel', { excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] });
+  },
+  /** 拆出的新记忆直接去「把记忆写进故事」面板：可选书、选章或新开一章，确认后才写入。 */
+  placeExcerptInBook() {
+    const id = this.data.excerptSavedId;
+    if (!id) return;
+    this.clearExcerptSelection();
+    wx.navigateTo({ url: "/pages/book/book?memoryIds=" + encodeURIComponent(id),
+      fail: () => wx.showToast({ title: "打开书籍失败，请重试", icon: "none" }) });
+  },
+  onExcerptAction() {
+    if (this.data.excerptSavedId) { this.placeExcerptInBook(); return; }
+    if (this.data.multiSelect && !this.data.multiSelectIds.length) {
+      wx.showToast({ title: "先点选要一起处理的文字块", icon: "none" });
+      return;
+    }
+    if (!this.prepareSelectedBlocks()) return;
+    this.openMemorySelection();
+  },
+  /** 浮条第二态：上组对整章，下组对选中的这一块或几块。 */
+  openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); },
+  keepMoreActionsOpen() {},
+  /** 浮条上的手指位移属于浮条，不冒泡成正文的阅读手势。 */
+  keepDockTouch() {},
+  /** 编辑器报告多选态，页面只记状态，不清掉浮条与选段文字。 */
+  onMultiSelectChange(event: { detail: { blockIds?: string[]; active?: boolean } }) {
+    const ids = (event.detail.blockIds || []).filter(Boolean);
+    this.setSelection('multiselect', { multiSelect: !!event.detail.active, multiSelectIds: ids });
+  },
+  /** 下组三项执行前，把多选的几块自动合成一个文字模块，不用再点「合并」。 */
+  prepareSelectedBlocks(): boolean {
+    const ids = this.data.multiSelectIds;
+    if (!ids.length) return true;
+    const editor = this.selectComponent?.('#article-editor') as { mergeSelected?: () => { ok: boolean; blockId?: string; error?: string } } | undefined;
+    const result = editor?.mergeSelected?.();
+    if (!result?.ok) { wx.showToast({ title: result?.error || '没能把几块合在一起，请重试', icon: 'none', duration: 2500 }); return false; }
+    const chapter = this.articlePending || this.data.article;
+    const text = chapter?.content.find(block => block.blockId === result.blockId)?.text || '';
+    // 合成后的那块就是后续动作（含小忆聊天）的作用范围，别让上下文还停在旧的某一块或整章。
+    const mergedModule = chapter?.layout?.pages?.flatMap(page => page.modules)
+      .find(item => item.kind === 'text' && 'blockId' in item.bind && item.bind.blockId === result.blockId);
+    if (mergedModule) this.articleChatModuleId = mergedModule.id;
+    this.setSelection('action', { mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
+    return true;
+  },
+  /** 顶栏「多选／完成(n)」：单选态点一下带着当前块进多选，多选态点一下回到第一块单选。 */
+  toggleMultiSelect() {
+    if (this.data.multiSelect) {
+      const editor = this.selectComponent?.('#article-editor') as { finishMultiSelect?: (block?: string) => void } | undefined;
+      editor?.finishMultiSelect?.();
+      return;
+    }
+    this.beginMultiSelect();
+  },
+  beginMultiSelect() {
+    this.setData({ moreActionsOpen: false, moreOpen: false, moreSection: "", sendOpen: false, photoMenu: "" });
+    const editor = this.selectComponent?.('#article-editor') as { startMultiSelect?: (block?: string) => void } | undefined;
+    editor?.startMultiSelect?.(this.data.mediaSelectedBlock);
+  },
+  /** 浮条 ⋯ 第二态只有两项：转图片、＋ 添加图片；多块先合一块再执行。 */
+  runMoreAction(event: { currentTarget: { dataset: { index?: string | number } } }) {
+    const index = Number(event.currentTarget.dataset.index);
+    this.setData({ moreActionsOpen: false });
+    if (index !== 0 && index !== 1) return;
+    if (!this.prepareSelectedBlocks()) return;
+    if (index === 0) this.openMediaKind('image');
+    else void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } });
+  },
+  /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
+  excerptMemoryKey(text: string): string {
+    return JSON.stringify([cachedAccountScope() ?? "", this.data.storyId || "", this.activeChapterId || "", text]);
+  },
+  /** 稳定且符合云端 normalizeContributionInput 的 memory-<数字>-<4~12位> 契约。 */
+  excerptMemoryId(key: string): string {
+    let hash = 2166136261;
+    for (const symbol of key) {
+      hash ^= symbol.charCodeAt(0);
+      hash = Math.imul(hash, 16777619);
+    }
+    const numeric = hash >>> 0;
+    return `memory-${numeric}-${numeric.toString(36)}`;
+  },
+  /** 按码点切成不超过 MAX_MEMORY_LENGTH 的段，尽量在句末断，不丢字。 */
+  excerptSegments(text: string): string[] {
+    const symbols = Array.from(text);
+    const segments: string[] = [];
+    let start = 0;
+    while (start < symbols.length) {
+      const hardEnd = Math.min(start + MAX_MEMORY_LENGTH, symbols.length);
+      if (hardEnd === symbols.length) {
+        segments.push(symbols.slice(start).join(""));
+        break;
+      }
+      let end = hardEnd;
+      for (let index = hardEnd - 1; index > start; index -= 1) {
+        if (/[。！？；!?;\n]/.test(symbols[index])) { end = index + 1; break; }
+      }
+      segments.push(symbols.slice(start, end).join(""));
+      start = end;
+    }
+    return segments.filter(segment => segment.trim());
+  },
+  async saveExcerptAsMemory(text: string) {
+    if (this.data.memorizingExcerpt || this.data.protectedCopy) return;
+    this.setData({ memorizingExcerpt: true, sendOpen: false, saveNotice: "" });
+    const key = this.excerptMemoryKey(text);
+    try {
+      let pending = this.excerptMemoryPending;
+      if (!pending || pending.key !== key) {
+        // 只读 memories 视图（含 members）；无 view 的全量 state 在数据增长后会超过响应上限。
+        const state = await loadRoomStateRemoteFirst({view:"memories"});
+        const author = accountOwner(state.members);
+        if (!author) throw new Error("请先创建自己的记录档案");
+        const active = this.chapters.find(chapter => chapter.id === this.activeChapterId);
+        const titleParts = [this.data.editTitle.trim(), active?.title.trim()].filter(Boolean);
+        const input: CreateContributionInput = {
+          id: this.excerptMemoryId(key),
+          authorMemberId: author.id,
+          authorName: author.name,
+          relation: author.relation,
+          text,
+          title: `${titleParts.length ? `《${titleParts.join("·")}》` : "人生之书"}摘录`,
+          storyTitle: this.data.editTitle.trim() || undefined,
+          // 精确溯源：文章按章节保存在书稿下，用书稿 id 作文章承载标识；块 id 与选段文本稳定绑定。
+          sourceArticleId: boundedSourceId(this.data.storyId || this.requestedStoryKey),
+          sourceChapterId: boundedSourceId(this.activeChapterId),
+          sourceBlockId: boundedSourceId(this.excerptMemoryId(key).replace(/^memory-/, "blk-")),
+          relatedMemberIds: [],
+          sharedWithMemberIds: [],
+          scope: "personal",
+          visibility: "private",
+        };
+        const segments = this.excerptSegments(text);
+        // 超 500 字：切成一条多段记忆，text 拼接、segments 保留边界，不静默截断、不丢字。
+        const memory = segments.length > 1
+          ? createContributionFromSegments(input, segments, "note")
+          : createContribution(input);
+        pending = { key, memory, saved: false };
+        this.excerptMemoryPending = pending;
+      }
+      if (!pending) throw new Error("没能保存，请再点一次；选中的文字仍在本机。");
+      if (!pending.saved) {
+        // 不查询 storyMigration：拆成记忆永远是本地私有写入，不走云分享。
+        const saved = await appendContributionRemoteFirst(pending.memory, {view:"memories"});
+        const stored = saved.contributions.find(item => item.id === pending.memory.id);
+        if (!stored || stored.text !== pending.memory.text) throw new Error("还没确认保存成功，请再点一次；选中的文字仍在本机。");
+        pending.saved = true;
+      }
+      this.excerptMemoryPending = undefined;
+      this.setSelection('action', { excerptSavedId: pending.memory.id,
+        saveNotice: "已拆成自己的新记忆；点「放进别的书的一章」可选书、选章或新开一章，也能在「＋ 加入记忆」里选它写进当前文章。" });
+    } catch (error) {
+      this.setData({ saveNotice: error instanceof Error ? error.message : "没能保存，请再点一次；选中的文字仍在本机。" });
+    } finally {
+      this.setData({ memorizingExcerpt: false });
+    }
+  },
   async enterChapterMemory(event?: { currentTarget: { dataset: { id?: string } } }) {
     if (this.data.protectedCopy || this.data.saving || this.data.generating || this.data.xiaoyiLoading) return;
     const key = this.articleChatKey();
@@ -2038,8 +2475,12 @@ Page({
       const state = await loadRoomStateRemoteFirst({view:"memory-sources"});
       if (this.unloaded || key !== this.articleChatKey() || !this.data.articleMemoryOpen) return;
       const owner = accountOwner(state.members);
-      const memories = memoryPool(state.contributions).filter(memory => memory.authorMemberId === owner?.id && memory.text.trim());
-      this.setData({articleMemoryRows:memories.map(memory => ({id:memory.id, text:memoryRow(memory).text, checked:false})),
+      // 云端按 id 排序，刚拆出的记忆会沉在几十条后面；按时间倒序并标出来自文章的摘录。
+      const memories = memoryPool(state.contributions)
+        .filter(memory => memory.authorMemberId === owner?.id && memory.text.trim())
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      this.setData({articleMemoryRows:memories.map(memory => ({id:memory.id, text:memoryRow(memory).text,
+        checked:false, tag:memory.sourceArticleId ? '刚从文章拆出' : ''})),
         articleMemoryNotice:memories.length ? '' : '还没有自己的文字记忆，可以先直接写。'});
     } catch (error) {
       if (!this.unloaded && key === this.articleChatKey()) this.setData({articleMemoryNotice:error instanceof Error ? error.message : '记忆暂时没加载出来，请重试。'});
@@ -2110,13 +2551,16 @@ Page({
     this.setData({mediaReferences:this.data.mediaReferences.filter(photo=>photo.id!==event.currentTarget.dataset.id)});
   },
   openArticleMediaPanel(event:WechatMiniprogram.TouchEvent) {
-    const kind=event.currentTarget.dataset.kind as ArticleMediaKind;
-    if(!['image','music','narration'].includes(kind)||this.data.mediaBusy)return;
+    this.openMediaKind(event.currentTarget.dataset.kind as ArticleMediaKind);
+  },
+  openMediaKind(kind:ArticleMediaKind) {
+    if(this.data.mediaBusy){ wx.showToast({title:'上一次生成还没完成，请稍等一下',icon:'none',duration:2500}); return; }
+    if(!['image','music','narration'].includes(kind))return;
     const chapter=this.articlePending || this.data.article;
     const text=kind==='image' ? chapter?.content.find(block=>block.blockId===this.data.mediaSelectedBlock)?.text
       : chapter?.content.filter(block=>typeof block.text==='string').map(block=>block.text).join('\n\n');
-    if(!text?.trim()) { wx.showToast({title:kind==='image'?'请先选中一段文字':'当前文章还没有正文',icon:'none'}); return; }
-    this.selectComponent('#article-editor')?.dismissKeyboard();
+    if(!text?.trim()) { wx.showToast({title:kind==='image'?'请先选中一段文字，再转图片':'当前文章还没有正文',icon:'none',duration:2500}); return; }
+    this.selectComponent?.('#article-editor')?.dismissKeyboard();
     if(this.data.keyboardHeight)wx.hideKeyboard();
     const scope=[this.articleKey(),kind,kind==='image'?this.data.mediaSelectedBlock:'chapter'].join(':');
     if(scope!==this.mediaPanelScope)this.setData({mediaArtDirection:'',mediaReferences:[]});
@@ -2208,8 +2652,11 @@ Page({
   },
   articleChatLoadedKey: '',
   documentWrites: undefined as Set<string> | undefined,
-  articleChatSelection: '',
   articleChatModuleId: '',
+  xiaoyiSavedMemoryId: '',
+  xiaoyiSavedStoryId: '',
+  xiaoyiSavedChapterId: '',
+  xiaoyiSavedLabel: '',
   async onArticleModuleSelected(event: { detail: { id: string } }) {
     const chapter = this.articlePending || this.data.article;
     if (!chapter || this.unloaded) return;
@@ -2217,16 +2664,23 @@ Page({
     this.closeArticleMediaPanel();
     const textBlock = module?.kind === 'text' && 'blockId' in module.bind ? module.bind.blockId : '';
     if (textBlock !== this.data.mediaSelectedBlock) this.articleCaretEpoch++;
-    this.setData({companionToolsOpen:!!module, mediaSelectedBlock:textBlock});
+    const blocks = (chapter.content || []) as Array<{ blockId: string; text?: string }>;
+    const excerptText = textBlock
+      ? String(blocks.find(block => block.blockId === textBlock)?.text ?? "").trim()
+      : "";
+    this.setSelection('module', {companionToolsOpen:!!module, mediaSelectedBlock:textBlock,
+      excerptText, excerptModuleId: excerptText ? module!.id : "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: []});
+    // 换一段就换一层对话：key 带块 id，openXiaoyi 会按新 key 清旧聊天与草稿。
     if (!module) {
-      this.articleChatSelection = ''; this.articleChatModuleId = '';
+      this.articleChatModuleId = '';
+      this.xiaoyiSavedMemoryId = '';
       this.setData({xiaoyiSelectionLabel:'已定位到当前文章'});
-      if (this.data.xiaoyiOpen) await this.captureXiaoyiContext();
+      if (this.data.xiaoyiOpen) await this.openXiaoyi();
       return;
     }
-    const key = this.xiaoyiContextKey() + ':' + module.id;
-    this.articleChatSelection = key;
+    this.ensureBlockInfo();
     this.articleChatModuleId = module.id;
+    this.xiaoyiSavedMemoryId = '';
     this.setData({ xiaoyiSelectionLabel: module.kind === 'image' ? '已定位到当前图片' : '已定位到当前文字' });
     if (this.data.xiaoyiOpen) await this.openXiaoyi();
   },
@@ -2247,14 +2701,26 @@ Page({
     this.articleChatMemory = undefined;
     this.articleChatSourceIds = [];
     this.articleDraftSourceIds = [];
-    this.articleChatSelection = '';
     this.articleChatModuleId = '';
+    this.xiaoyiSavedMemoryId = '';
+    this.xiaoyiDailyQuestion = '';
+    this.xiaoyiDailyPendingFeeling = '';
+    this.xiaoyiDailyLastBlockId = '';
+    this.xiaoyiDailyFeelings = [];
     this.setData({xiaoyiSelectionLabel: '已定位到当前文章', sentenceReview: null});
     this.setData({articleChatPhotos: [], articleMemoryOpen:false, articleMemoryLoading:false, articleMemoryRows:[]});
   },
   restoreArticleChat() {
     const key=this.articleChatKey();if(key===this.articleChatLoadedKey)return;
+    const previousKey=this.articleChatLoadedKey;
     this.saveArticleChat();
+    // 同一章里「整章 ↔ 某一段」不算换段：没发出去的想法和聊天接着用。
+    // 只有从一段切到另一段才各自独立，避免上一段的稿子串到下一段。
+    const before=previousKey.split(':').slice(-4), after=key.split(':').slice(-4);
+    if (previousKey && before[0]===after[0] && before[1]===after[1] && before[2]===after[2]
+        && (!before[3] || !after[3]) && !wx.getStorageSync(key)) {
+      wx.setStorageSync(key, wx.getStorageSync(previousKey));
+    }
     const saved=wx.getStorageSync(key);
     resetXiaoyiPanel.call(this);
     this.articleChatLoadedKey=key;
@@ -2289,12 +2755,17 @@ Page({
     const chatKey = this.articleChatKey();
     let pending = this.articleChatMemory;
     if (!pending || pending.key !== key) {
-      const state = await loadRoomStateRemoteFirst();
+      const state = await loadRoomStateRemoteFirst({view:'memories'});
       if (this.unloaded || this.articleChatKey() !== chatKey) throw new Error('已切换章节，素材仍保留。');
       const author = accountOwner(state.members);
       if (!author) throw new Error('请先创建自己的记录档案');
       const input = {authorMemberId:author.id, authorName:author.name, relation:author.relation,
         text:transcript[0] || '', title:transcript[0]?.slice(0,20) || '对话中的照片',
+        storyTitle:this.data.editTitle.trim() || undefined,
+        // 与「拆成新记忆」同口径的精确溯源：之后才能默认放回这本书的这一章。
+        sourceArticleId:boundedSourceId(this.data.storyId || this.requestedStoryKey),
+        sourceChapterId:boundedSourceId(this.activeChapterId),
+        sourceBlockId:boundedSourceId(this.articleChatModuleId),
         memoryType:'note' as const, scope:'personal' as const, visibility:'private' as const,
         sharedWithMemberIds:[], photoIds};
       const memory = transcript.length ? createContributionFromSegments(input, transcript, 'note') : createContribution(input);
@@ -2304,7 +2775,7 @@ Page({
     }
     if (!pending.saved) {
       if (photoIds.length) await ensurePhotoUploads(photoIds);
-      await appendContributionRemoteFirst(pending.memory);
+      await appendContributionRemoteFirst(pending.memory, {view:'memories'});
       pending.saved = true;
       if (!this.unloaded && this.articleChatKey() === chatKey) this.saveArticleChat();
     }
@@ -2316,11 +2787,27 @@ Page({
     this.setData({xiaoyiLoading:true, xiaoyiStatus:'正在存为记忆…'});
     try {
       this.recordArticleChatInput();
-      await this.saveArticleChatMemory();
-      if (!this.unloaded && key === this.articleChatKey()) this.setData({xiaoyiStatus:'已存为私有记忆，可以在记忆中找到，之后放进其他文章。'});
+      const memory = await this.saveArticleChatMemory();
+      this.xiaoyiSavedMemoryId = memory.id;
+      this.xiaoyiSavedStoryId = this.data.storyId || this.requestedStoryKey;
+      this.xiaoyiSavedChapterId = this.activeChapterId;
+      const chapterName = (this.chapters || []).find(chapter => chapter.id === this.activeChapterId)?.title || '';
+      this.xiaoyiSavedLabel = `《${this.data.editTitle.trim() || '这本书'}》· ${chapterName || '这一章'}`;
+      if (!this.unloaded && key === this.articleChatKey()) this.setData({xiaoyiStatus:`已存为记忆。点小忆菜单里的「放回${this.xiaoyiSavedLabel}」就能写回原文；也能到记忆里再看。`});
     } catch(error) {
       if (!this.unloaded && key === this.articleChatKey()) this.setData({xiaoyiStatus:error instanceof Error ? error.message : '没有保存成功，素材仍保留。'});
     } finally { if (!this.unloaded && key === this.articleChatKey()) { this.setData({xiaoyiLoading:false}); this.saveArticleChat(); } }
+  },
+  /** 存为记忆后的同一入口第二态：带书、章、记忆 id 打开归纳面板，默认落回原章、章末追加、原文保留。 */
+  placeXiaoyiMemoryBack() {
+    const id = this.xiaoyiSavedMemoryId;
+    if (!id) return;
+    const query = ['memoryIds=' + encodeURIComponent(id)];
+    if (this.xiaoyiSavedStoryId) query.push('storyId=' + encodeURIComponent(this.xiaoyiSavedStoryId));
+    if (this.xiaoyiSavedChapterId) query.push('chapterId=' + encodeURIComponent(this.xiaoyiSavedChapterId));
+    this.xiaoyiSavedMemoryId = '';
+    wx.navigateTo({ url: '/pages/book/book?' + query.join('&'),
+      fail: () => wx.showToast({ title: '打开书籍失败，请重试', icon: 'none' }) });
   },
   async addXiaoyiPhoto() {
     if(this.data.xiaoyiLoading)return;
@@ -2406,6 +2893,13 @@ Page({
             label:draftLabel || '小忆 · AI生成', ...(draftLabel ? {articleDraftLabel:draftLabel} : {}), ...suggestion});
           this.setData({xiaoyiMessages:messages});
         }
+        // 这一轮在线 AI 真的接上话之后，才把用户说出的新感受放回选中的那一页。
+        // 没接上就不写正文，也不说「接住了」。
+        if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && this.xiaoyiDailyPendingFeeling) {
+          const feeling = this.xiaoyiDailyPendingFeeling;
+          this.xiaoyiDailyPendingFeeling = '';
+          void this.prepareDailyDraft(feeling);
+        }
         return this.saveArticleChat() === true;
       }, current, resume, turn => {
         if (!turn.articleWriting) return;
@@ -2414,7 +2908,29 @@ Page({
       });
     } catch(error) {
       logServiceFailure('chatInterview', 'ai', error);
-      if (current()) this.setData({xiaoyiStatus:articleConversationErrorMessage(error)});
+      if (!current()) return;
+      // 在线服务没接上：如实说没接上，不伪造 AI 回复、不说「接住了」。
+      // 原话仍留在对话里；真说了新感受才按原话整理放回，这是真做事不是空话。
+      if (this.xiaoyiDailyQuestion && !this.data.protectedCopy) {
+        const failed = queue.skip();
+        if (!queue.items.length) queue.paused = false;
+        const feeling = this.xiaoyiDailyPendingFeeling || failed?.text || '';
+        this.xiaoyiDailyPendingFeeling = '';
+        if (failed && !this.data.xiaoyiMessages.some(item => item.kind === 'answer' && item.text === failed.text)) {
+          this.xiaoyiConversation = [...this.xiaoyiConversation,{role:'user',text:failed.text}];
+          this.setData({xiaoyiMessages:[...this.data.xiaoyiMessages,{id:failed.id,kind:'answer',text:failed.text}]});
+        }
+        const landed = dailyAnswerKind(feeling) === 'feeling';
+        if (landed) await this.prepareDailyDraft(feeling);
+        // 失败原因直接写进对话气泡，不只放在容易被忽略的状态栏里。
+        const reason = articleConversationErrorMessage(error);
+        xiaoyiMessagesAppend.call(this, {kind:'question', label:'小忆',
+          text: landed ? `${reason}你这句话已经按原话整理放回选中的那一页了。` : `${reason}再发一次就行。`});
+        this.setData({xiaoyiStatus: ''});
+        this.saveArticleChat();
+        return;
+      }
+      this.setData({xiaoyiStatus:articleConversationErrorMessage(error)});
     }
   },
   async resolveArticleConversation() {
@@ -2439,7 +2955,10 @@ Page({
       ['添加照片', () => this.addXiaoyiPhoto()],
       ...(this.data.articleChatPhotos.length ? [['看图整理文字', () => this.describeXiaoyiPhotos()] as [string, () => unknown]] : []),
       ['生成配图', () => this.illustrateXiaoyiText()],
-      ['存为记忆', () => this.rememberXiaoyiAnswer()],
+      // 同一个入口的第二态：存成功后不再多一个按钮，直接给出算准的放回位置。
+      ...(this.xiaoyiSavedMemoryId
+        ? [[`放回${this.xiaoyiSavedLabel}`, () => this.placeXiaoyiMemoryBack()] as [string, () => unknown]]
+        : [['存为记忆', () => this.rememberXiaoyiAnswer()] as [string, () => unknown]]),
     ];
     const index = await new Promise<number>(resolve => wx.showActionSheet({
       itemList: actions.map(item => item[0]), success: result => resolve(result.tapIndex), fail: () => resolve(-1),
@@ -2449,6 +2968,8 @@ Page({
   openXiaoyi() {
     if (!this.data.article && this.data.writingMode !== "creative") return;
     if ((this.data.protectedCopy && !this.data.article) || this.data.view !== "chapter" || this.data.panel || this.data.saving || this.data.generating) return;
+    // 多选态点小忆：先把选中的几块合成一块，聊天就落在合成后的那块上，与单选同一套功能。
+    if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;
     if (this.data.article) this.restoreArticleChat();
     this.setData({ xiaoyiOpen: true, sentenceReview:null, birdHintActive:false, xiaoyiAnswer: this.data.xiaoyiAnswer, xiaoyiDraftText: this.data.xiaoyiDraftText, xiaoyiWritingInstruction: this.data.xiaoyiWritingInstruction, moreOpen: false, xiaoyiStatus: this.articleChatQueue?.paused ? "有尚未完成的对话，点小忆菜单核对后继续。" : "", xiaoyiContextPreview: "正在读取当前正文…" });
     this.updateViewport();
@@ -2525,15 +3046,37 @@ Page({
     }
     const chapter = this.articlePending || this.data.article;
     const module = chapter?.layout?.pages.flatMap(page => page.modules).find(item => item.id === this.articleChatModuleId);
-    const excerpt = text.replace(/\s+/g, ' ').slice(0, 32);
-    const welcome = this.data.protectedCopy
-      ? '原文会保留。你可以说说自己的想法，我可以帮你理清思路、把补充的话写顺。'
-      : module?.kind === 'image'
-        ? '这里带入的是图片附近的文字，还没有读取画面。你可以说说照片里的事，我可以帮你整理成一段。'
-        : text
-          ? `这段文字已带进来了：“${excerpt}${text.length > 32 ? '…' : ''}”。不用再从头讲，你可以直接说哪里不满意，我可以帮你写顺、理清思路，或接着往下写。`
+    if (this.data.article && this.articleChatModuleId && !module) {
+      this.setData({ xiaoyiSelectionLabel: "没定位到，会按整章聊" });
+    }
+    // 打开「AI 帮我写」不复述选中原文：一句话贴着这段文字接住情绪并往下问。
+    // 出题只读当前文字、纯本地，不联网、不花在线额度，也不会问一段无关的经历。
+    const opening = text && !this.data.protectedCopy && module?.kind !== 'image'
+      ? dailyCompanionOpening(text) : undefined;
+    this.xiaoyiDailyQuestion = opening?.question || '';
+    if (opening) {
+      // 开场就是一条对话气泡、一句话，跟「每日一问」的一问一答同一个格式：
+      // 题面带着这段文字的原话，不挂「每日一问」标题，不分成共情+题目两句。
+      const existing = this.data.xiaoyiMessages;
+      // 开场气泡每次按当前文字重出：旧版本留在本机的开场（共情套话、带标题的那句）与原文无关，同 id 还会挡住新开场。
+      const isOpening = (message: XiaoyiMessage) => message.id.startsWith('daily-opening-');
+      const merged: XiaoyiMessage[] = existing.filter(message => !isOpening(message));
+      const fresh = dailyOpeningMessages(opening).map(item => ({ id: item.id, kind: 'question' as const, text: item.text, label: item.label }));
+      merged.unshift(...fresh);
+      const previous = existing.filter(isOpening);
+      const changed = previous.length !== fresh.length || previous.some((message, i) => message.id !== fresh[i].id || message.text !== fresh[i].text || message.label !== fresh[i].label);
+      if (changed) {
+        this.setData({ xiaoyiMessages: merged, xiaoyiWelcome: '' });
+        this.saveArticleChat();
+      } else this.setData({ xiaoyiWelcome: '' });
+    } else {
+      const welcome = this.data.protectedCopy
+        ? '原文会保留。你可以说说自己的想法，我可以帮你理清思路、把补充的话写顺。'
+        : module?.kind === 'image'
+          ? '这里带入的是图片附近的文字，还没有读取画面。你可以说说照片里的事，我可以帮你整理成一段。'
           : '想到一点就说一点，不用先想好怎么写。我可以陪你理清思路，或者先试写一小段，再一起改。';
-    this.setData({xiaoyiWelcome:welcome});
+      this.setData({xiaoyiWelcome:welcome});
+    }
     this.setData({ xiaoyiContextPreview: this.data.article && this.data.protectedCopy ? "只整理你接下来提供的想法和图片，保留原文。" : text ? (text.length > 120 ? text.slice(0, 120) + "…" : text) : "这一章还没有正文，小忆会先从你接下来要说的话问起。" });
   },
   /** 就地小忆共享机制要读的场景参数：故事名与是否走客观记录模式。 */
@@ -2555,7 +3098,8 @@ Page({
       const modules = chapter.layout.pages.flatMap(page => page.modules);
       const index = modules.findIndex(module => module.id === this.articleChatModuleId);
       const module = modules[index];
-      if (!module) return '';
+      // 块已失效时如实按整章聊，不假装定位、也不把上下文变成空白。
+      if (!module) return chapter.content.map(block => block.text || "").join("\n");
       // Resolve live text on each action, including edits made after the initial tap.
       if (module.kind === 'text') return 'blockId' in module.bind
         ? chapter.content.find(block => block.blockId === ('blockId' in module.bind ? module.bind.blockId : ''))?.text || '' : chapter.title;
@@ -2574,7 +3118,11 @@ Page({
     const base = this.xiaoyiContextCapturedText || this.bodyBuffer || plainText(this.contentBuffer);
     return LINE_CONTEXT_CHAT_ENABLED && this.xiaoyiLineContext ? this.xiaoyiLineContext : base;
   },
-  xiaoyiContextKey() { return [this.data.storyId, this.data.memberId, this.activeChapterId].join(":"); },
+  /** 定位到块：对话缓存、上下文快照、异步 stale 校验全部跟着块走，换段不再串上一段。 */
+  xiaoyiContextKey() {
+    return [this.data.storyId, this.data.memberId, this.activeChapterId,
+      this.data.article ? this.articleChatModuleId : ""].join(":");
+  },
   xiaoyiMessagesAppend,
   articleWritingContext() {
     const chapter = this.articlePending || this.data.article;
@@ -2654,12 +3202,21 @@ Page({
     this.setData({ xiaoyiOpen: false, sentenceReview: review });
     this.updateViewport();
   },
+  /** 放进文章的新内容：滚到它所在的位置，让用户直接在文章里看见放进去了什么。 */
+  onArticleBlockPosition(event: { detail: { blockId: string; top: number } }) {
+    const { blockId, top } = event.detail;
+    if (!Number.isFinite(top) || blockId !== this.xiaoyiDailyLastBlockId) return;
+    this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(([viewport]) => {
+      if (this.unloaded || !viewport) return;
+      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24);
+    });
+  },
   onSentenceReviewPosition(event: { detail: { id: string; top: number } }) {
     const { id, top } = event.detail;
     if (this.data.sentenceReview?.id !== id || !Number.isFinite(top)) return;
     this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(([viewport]) => {
       if (this.unloaded || this.data.sentenceReview?.id !== id || !viewport) return;
-      this.setData({ articleScrollTop: Math.max(0, viewport.scrollTop + top - viewport.top - 24) });
+      this.setArticleScrollTop(viewport.scrollTop + top - viewport.top - 24);
     });
   },
   rejectSentenceEdit() {
@@ -2755,6 +3312,79 @@ Page({
       wx.navigateTo({url:'/pages/book/book?storyId='+encodeURIComponent(document.storyId)});
     }
   },
+  /** 聊天里说出的新感受：整理成文字放回选中文字块所在页；不在对话里伪造「接住了」回复。 */
+  async prepareDailyDraft(text: string) {
+    const chapter = this.articlePending || this.data.article;
+    const spoken = String(text || '').trim();
+    if (!chapter || !spoken) return;
+    const squash = (value: string) => value.replace(/[\s，。！？、；：,.!?;:“”"'‘’（）()]/g, '');
+    const key = squash(organizeFeeling(spoken));
+    // 这句话文章里已经有了：不再出稿、不会插第二份，只在对话里说清楚。
+    const existing = key.length >= 6 ? chapter.content.findIndex(block => squash(String(block.text || '')).includes(key)) : -1;
+    if (existing >= 0) {
+      xiaoyiMessagesAppend.call(this, { kind: 'question', label: '小忆',
+        text: `这句话文章里已经有了，在第 ${existing + 1} 段，就不再重复放一份了。想往下写的话，再说说它背后的一件小事或一个画面。` });
+      this.saveArticleChat();
+      return;
+    }
+    // 还没放进文章的几句新感受合在一起写，不因为又说了一句就丢掉前面那句。
+    this.xiaoyiDailyFeelings = [...this.xiaoyiDailyFeelings, spoken].slice(-8);
+    const queue = this.ensureArticleConversation();
+    const key2 = this.articleChatKey();
+    const snapshot = this.articleWritingContext();
+    let organized = '';
+    if (snapshot) {
+      // 让在线 AI 结合选中的这段文字，把这些新感受写成一小段能接在后面的文字，不是照抄原话。
+      organized = await requestArticleDraft(
+        `请把我刚才说的这些话，结合这段文字，写成可以接在它后面的一小段。沿用原文的口吻，只用我说到的内容，不补造事实，不重复原文已有的句子，两三句话就好，直接给正文：${this.xiaoyiDailyFeelings.join('；')}`,
+        snapshot.source, key2, this.xiaoyiConfig(), this.xiaoyiConversation,
+        { ...snapshot.context, chosen: snapshot.context.paragraphs.findIndex(p => p.selected) >= 0
+          ? snapshot.context.paragraphs.findIndex(p => p.selected) : undefined },
+        () => !this.unloaded && key2 === this.articleChatKey() && this.articleChatQueue === queue) || '';
+    }
+    if (this.unloaded || key2 !== this.articleChatKey()) return;
+    if (!organized) organized = this.xiaoyiDailyFeelings.map(organizeFeeling).join('');
+    // 先给你看稿子，确认后才放进选中的那一页：稿子放在草稿框里，可以直接改。
+    this.articleDraftBasis = this.articleConversationBasis();
+    this.setData({ xiaoyiDraftText: organized.slice(0, 800),
+      xiaoyiStatus: '写好一段了，看看合不合适，可以直接改，再点「把这段放进文章」。' });
+    this.saveArticleChat();
+  },
+  /** 确认草稿后：新的一段插在选中文字块正后方、同一页内，原文一字不改。 */
+  async landDailyDraft(text: string) {
+    const chapter = this.articlePending || this.data.article;
+    const organized = String(text || '').trim();
+    if (!chapter || !organized) return;
+    const selected = chapter.layout?.pages.flatMap(page => page.modules)
+      .find(module => module.id === this.articleChatModuleId);
+    const blockId = selected?.kind === 'text' && 'blockId' in selected.bind ? selected.bind.blockId : '';
+    try {
+      // 原来的文字一字不改，新感受作为新的一段插在选中块正后方、同一页内。
+      // 连着说几句时接着上一次回填的块往后排，不倒插、也不改对话层的定位 key。
+      const anchor = chapter.content.some(block => block.blockId === this.xiaoyiDailyLastBlockId)
+        ? this.xiaoyiDailyLastBlockId : blockId;
+      const updated = insertArticleTextAfter(chapter, anchor, organized);
+      const added = updated.content.find(block => block.text === organized
+        && !chapter.content.some(previous => previous.blockId === block.blockId));
+      if (added) this.xiaoyiDailyLastBlockId = added.blockId;
+      this.onArticleChange({ detail: { chapter: updated } });
+      this.setData({ article: updated });
+      const saved = await this.flushArticle();
+      if (saved) {
+        this.xiaoyiDailyFeelings = []; this.articleDraftBasis = ''; this.setData({ xiaoyiDraftText: '' });
+        // 在上面的文章里直接显示放进去的内容：滚到新那一段并短暂高亮。
+        const shown = this.xiaoyiDailyLastBlockId;
+        if (shown) setTimeout(() => { if (!this.unloaded) this.selectComponent('#article-editor')?.showBlock?.(shown); }, 120);
+      }
+      // 只在真的写进正文之后给一句如实反馈，且不与对话气泡重复。
+      this.setData({ xiaoyiStatus: saved
+        ? blockId ? '已把这句放到选中的那一页。' : '已把这句放到这一章。'
+        : '文字已保存在本机草稿，请处理保存提示。' });
+    } catch (error) {
+      this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '暂时没放进去，原话还在对话里。' });
+    }
+    this.saveArticleChat();
+  },
   async askXiaoyiQuestion() {
     if (this.data.article) {
       const text = this.data.xiaoyiAnswer;
@@ -2762,8 +3392,28 @@ Page({
       try {
         const document = articleDocumentRequest(text);
         if (document) return await this.finalizeArticleDocument(text.trim(), document);
+        // 每日一问开场后，一律走在线 AI 对话，和「每日一问」同一个一问一答格式，
+        // 由 AI 接话追问，不再用本地模板回一句「接住了」冒充回复。
+        // 只有真的说了新感受，才在这轮 AI 回应之后把内容放回选中的那一页。
+        // 要写要改、长笔记、定稿指令仍走原有链路，不因为新行为丢掉旧入口。
+        const daily = this.xiaoyiDailyQuestion && !this.data.protectedCopy ? dailyAnswerKind(text) : 'writing';
+        this.xiaoyiDailyPendingFeeling = daily === 'feeling' ? text.trim() : '';
         if (this.proposeArticleSentence(text)) return;
         const queue = this.ensureArticleConversation();
+        // 之前失败卡在队列里的旧轮次会让新消息一直排队不发。每日一问里直接放掉它们，
+        // 原话已在对话里，新这一句马上发出去。
+        if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && !queue.running) {
+          while (queue.items.length) {
+            const stuck = queue.skip();
+            if (!stuck) break;
+            if (!this.data.xiaoyiMessages.some(item => item.kind === 'answer' && item.text === stuck.text)) {
+              this.xiaoyiConversation = [...this.xiaoyiConversation, {role:'user', text: stuck.text}];
+              xiaoyiMessagesAppend.call(this, {kind:'answer', text: stuck.text});
+            }
+          }
+          queue.paused = false;
+          this.setData({xiaoyiLoading:false, xiaoyiStatus:''});
+        }
         if (this.data.xiaoyiLoading && !queue.running) return;
         const snapshot = this.articleWritingContext();
         const turn = queue.enqueue(text,snapshot?.source ?? this.xiaoyiContextText(),
@@ -2785,6 +3435,7 @@ Page({
   onXiaoyiAnswerInput(event: {detail:{value:string}}) { onXiaoyiAnswerInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiDraftInput(event: {detail:{value:string}}) { onXiaoyiDraftInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiWritingInstruction(event: {detail:{value:string}}) { onXiaoyiWritingInstruction.call(this,event); this.saveArticleChat(); },
+  pickArticleLength(event?: { detail?: { length?: unknown } }) { pickArticleLength.call(this, event); },
   async useXiaoyiOriginal() { await useXiaoyiOriginal.call(this); this.saveArticleChat(); },
   async organizeXiaoyiAnswer(event?: Parameters<typeof organizeXiaoyiAnswer>[0]) {
     if (this.data.article) {
@@ -2800,6 +3451,7 @@ Page({
         this.setData({xiaoyiAnswer:''});
         this.saveArticleChat();
         const draft = await organizeInlineAnswer({answer:'', transcript, memoryType:'note', writingMode:'compose',
+          articleLength: this.data.articleLength,
           articleContext:true,basisText:this.xiaoyiContextText(),
           conversation:(this.data.xiaoyiDraftText.match(/[\s\S]{1,500}/g) || []).map(content => ({role:'assistant' as const,content})),
           writingInstruction:'根据所选记忆和对话生成一段文字，结合已有正文自然衔接。已有草稿时按用户最新要求修改草稿。修改要求是指令，不写进故事。不重复或改写正文，保留虚构标记，不补造事实。'});
@@ -2822,8 +3474,12 @@ Page({
   },
   async useXiaoyiDraft() {
     if(this.data.article) {
-      if (this.articleDraftBasis !== this.articleConversationBasis()) {this.setData({xiaoyiStatus:'正文或选中范围已变化，草稿仍保留；请核对当前正文后重新整理。'});return;}
-      if(!this.data.xiaoyiLoading && this.data.xiaoyiDraftText.trim()) await this.xiaoyiLand(this.data.xiaoyiDraftText,'organized');
+      if (this.articleDraftBasis !== this.articleConversationBasis()) {this.setData({xiaoyiStatus:'正文或选中范围已变化，草稿仍保留；请核对后重新整理，或把这段文字拆成新记忆再「放进别的书的一章」。'});return;}
+      if (this.data.xiaoyiLoading || !this.data.xiaoyiDraftText.trim()) return;
+      // 每日一问里回答出来的稿子：放在选中文字那一页的正下方，其余的草稿仍追加到章末。
+      if (this.xiaoyiDailyQuestion && !this.data.protectedCopy && this.xiaoyiDailyFeelings.length) {
+        await this.landDailyDraft(this.data.xiaoyiDraftText);
+      } else await this.xiaoyiLand(this.data.xiaoyiDraftText,'organized');
     }
     else await useXiaoyiDraft.call(this);
     this.saveArticleChat();
@@ -2973,8 +3629,7 @@ Page({
   },
   onKeyboardHeight(event: { detail: { height: number } }) {
     const keyboardHeight = Math.max(0, event.detail.height || 0);
-    if (keyboardHeight !== this.data.keyboardHeight) { this.articleCaretEpoch++; this.setData({ keyboardHeight }); }
-    this.updateViewport();
+    this.updateViewport(keyboardHeight);
   },
   onVersionName(event: WechatMiniprogram.Input) { this.setData({ versionName: event.detail.value }); },
   bufferedDraft(): BiographyDraft | undefined {
@@ -3578,7 +4233,7 @@ Page({
     finally{this.setData({returningOwn:false});}
   },
   async createChapter(event: { currentTarget: { dataset: { story?: string } } }) {
-    if (this.data.protectedCopy || this.data.saving || this.data.generating || this.chapterManaging || this.chapterDrag) return;
+    if (this.data.saving || this.data.generating || this.chapterManaging || this.chapterDrag) return;
     this.chapterManaging = true;
     try { await this.createPreparedChapter(event); }
     finally { this.chapterManaging = false; }
@@ -3586,11 +4241,11 @@ Page({
   async createPreparedChapter(event: { currentTarget: { dataset: { story?: string } } }) {
     if (!await this.prepareChapterManagement()) return;
     const story = event.currentTarget.dataset.story || "";
-    const memories = story ? this.memories.filter(memory => contributionStoryTitle(memory) === story) : [];
+    const memories = this.data.protectedCopy || !story ? [] : this.memories.filter(memory => contributionStoryTitle(memory) === story);
     const memoryIds = memories.map(memory => memory.id);
     let chapters: ManuscriptChapter[];
     try {
-      chapters = addChapter(this.chapters, story);
+      chapters = addChapter(this.chapters, this.data.protectedCopy ? "" : story);
       const chapterId = chapters[chapters.length - 1].id;
       for (const memory of memories) chapters = placeMemoryInChapter(chapters, memory, chapterId);
     } catch (error) {
@@ -3599,6 +4254,31 @@ Page({
     }
     const id = chapters[chapters.length - 1].id;
     const label = chapterLabel(chapters.length);
+    if (this.data.protectedCopy) {
+      const targetStory = this.story;
+      if (!targetStory?.currentRevisionId || !Number.isSafeInteger(targetStory.version)) {
+        this.setData({ saveNotice: "故事版本信息不完整，请刷新后重试" });
+        return;
+      }
+      this.setData({ saving: true, saveNotice: "" });
+      try {
+        await addArticleChapter({
+          requestId: `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+          storyId: targetStory.id,
+          revisionId: targetStory.currentRevisionId,
+          expectedVersion: targetStory.version as number,
+          chapterId: id,
+          title: "",
+        });
+        this.setData({ saving: false });
+        await this.refresh();
+        await this.openChapter({ currentTarget: { dataset: { id } } });
+        this.setData({ saveNotice: "已新开" + label + "，可以直接写下你的内容。" });
+      } catch (error) {
+        this.setData({ saving: false, saveNotice: error instanceof Error ? error.message : "新建章节失败，请重试" });
+      }
+      return;
+    }
     if (await this.saveChapters(chapters, "新开" + label)) {
       await this.openChapter({ currentTarget: { dataset: { id } } });
       this.setData({ saveNotice: "已新开" + label + (memoryIds.length ? "，已把 " + memoryIds.length + " 条记忆图文加入正文" : "") + "。" });
@@ -3785,6 +4465,7 @@ Page({
     const previous = { key: this.requestedStoryKey, title: this.requestedStoryTitle, memberId: this.requestedMemberId };
     this.setData({ switchingBook: true, saveNotice: "" });
     this.openOrganizeOnLoad = true;
+    this.requestedStoryExplicit = true;
     this.requestedStoryKey = selected.id;
     this.requestedStoryTitle = selected.title;
     this.requestedMemberId = selected.memberId;
@@ -3819,11 +4500,74 @@ Page({
     this.organizeSelection = event.detail.value;
     this.setData({ organizeCount: this.organizeSelection.length, organizeRows: this.data.organizeRows.map(row => ({ ...row, checked: this.organizeSelection.includes(row.id) })) });
   },
-  updateOrganizeTarget(id: string) {
+  async placeArticleSessionIntoCopy(preferredChapter?: ManuscriptChapter, preferredBlockId = "") {
+    const sessionId = this.data.articleSessionId;
+    if (!sessionId || !this.data.protectedCopy) return;
+    let target = preferredChapter;
+    if (!target && this.chapters.length === 1) target = this.chapters[0];
+    if (!target && this.chapters.length > 1 && this.chapters.length <= 6) {
+      const index = await new Promise<number>(resolve => wx.showActionSheet({
+        itemList: this.chapters.map((chapter, i) => `${chapterLabel(i + 1)}${chapter.title ? " · " + chapter.title : ""}`),
+        success: result => resolve(result.tapIndex),
+        fail: () => resolve(-1),
+      }));
+      if (index < 0 || this.unloaded) return;
+      target = this.chapters[index];
+    }
+    if (!target) {
+      this.setData({ saveNotice: "请先点开要补充的章节，再继续写入" });
+      return;
+    }
+    await this.openChapter({ currentTarget: { dataset: { id: target.id } } });
+    if (this.unloaded || !this.data.article || this.data.article.id !== target.id) return;
+    const loaded = await WritingSession.open(sessionId, () => {});
+    await loaded.session.flush();
+    const text = loaded.snapshot?.draftText?.trim() || "";
+    if (!loaded.session.canWrite || !text) {
+      this.setData({ saveNotice: "文章尚未同步，请回到聊天核对后重试" });
+      return;
+    }
+    const base = this.articlePending || this.data.article!;
+    const beforeIds = new Set(base.content.map(block => block.blockId));
+    const updated = preferredBlockId
+      ? insertArticleTextAfter(base, preferredBlockId, text)
+      : appendArticleText(base, text);
+    const inserted = updated.content.find(block => !beforeIds.has(block.blockId));
+    this.onArticleChange({ detail: { chapter: updated } });
+    const ok = await this.flushArticle();
+    if (!this.unloaded) {
+      if (ok) {
+        this.setData({ articleSessionId: "", saveNotice: preferredBlockId ? "已补充在对应段落下方" : "已补充在本章末尾" });
+        if (inserted?.blockId) {
+          wx.nextTick?.(() => {
+            const editor = this.selectComponent?.("#article-editor") as { showBlock?: (id: string) => void } | null;
+            editor?.showBlock?.(inserted.blockId);
+          });
+        }
+      } else {
+        this.setData({ saveNotice: this.data.articleStatus || "修改已留在本机，请稍后重试保存" });
+      }
+    }
+  },
+  updateOrganizeTarget(id: string, preferredBlockId = "") {
     const target = this.chapters.find(chapter => chapter.id === id);
     const points = target ? chapterInsertionPoints(target.content) : [];
+    let insertionIndex = Math.max(0, points.length - 1);
+    let insertionPoint = "end";
+    if (preferredBlockId && target) {
+      const blockIndex = target.content.findIndex(item => item.blockId === preferredBlockId);
+      if (blockIndex >= 0) {
+        let matched = -1;
+        points.forEach((point, index) => { if (point.contentIndex === blockIndex) matched = index; });
+        if (matched >= 0) {
+          insertionIndex = matched;
+          insertionPoint = points[matched].id;
+        }
+      }
+    }
     this.setData({ organizeTarget: id, organizeMethod: "insert", insertionPoint: "end", organizeWritingInstruction: "",
       insertionPoints: points, insertionIndex: Math.max(0, points.length - 1),
+      ...(insertionPoint !== "end" ? { insertionPoint, insertionIndex } : {}),
       organizeOriginal: target ? target.content.map(item => item.text ?? "\n〔照片或插图，原位置保留〕\n").join("") : "",
     });
   },
@@ -3942,12 +4686,13 @@ Page({
       if (loadedArticle && (!loadedArticle.session.canWrite || !loadedArticle.snapshot?.draftText.trim())) throw new Error("文章尚未同步，请回到聊天核对后重试");
       const article = loadedArticle?.snapshot;
       if (article && (memoryIds.length !== 1 || memoryIds[0] !== loadedArticle!.session.rootMemoryId)) throw new Error("文章来源已变动，请回到聊天重新打开");
-      let state = await loadRoomStateRemoteFirst();
+      // 全量 state 在数据增长后会超过云函数响应上限；放记忆/文章只需当前书稿与记忆。
+      let state = await loadRoomStateRemoteFirst({view:"home"});
       let story = this.data.storyId ? activeStory(state, this.data.storyId) : undefined;
       if (story?.sourcePolicyRequired) throw new Error("亲友原文不能整篇改写，请使用“补充我的经历”。");
       // Only the explicit preview action attaches selected sources. Merely choosing a book never writes.
       if (story && memoryIds.some(id => !story!.memoryIds.includes(id))) {
-        state = await linkStoryMemories(story, memoryIds);
+        state = await linkStoryMemories(story, memoryIds, undefined, {view:"home"});
         story = activeStory(state, story.id);
         this.story = story;
       }
@@ -4003,7 +4748,7 @@ Page({
         ? await generateBiographyWithStatus(aiState, member, request)
         : { draft: buildLocalChapterDraft(selectedMemories, request.existingText, request.chapterTitle) };
       const { draft: organized, fallbackReason } = result;
-      const latest = await loadRoomStateRemoteFirst();
+      const latest = await loadRoomStateRemoteFirst({view:"home"});
       const latestFingerprint = story ? storySourceFingerprint(latest, story.id) : personalBookSourceFingerprint(latest, member.id);
       if (fingerprint !== latestFingerprint) throw new Error("素材刚刚变了，请重新整理");
       const { chapters, chapterId, keptImageCount } = applyOrganized(this.chapters, target?.id ?? "new", organized, memoryIds, selectedMemories.flatMap(memory => memory.photoIds ?? []));
@@ -4031,7 +4776,7 @@ Page({
     if (!this.data.previewText.trim()) { this.setData({ saveNotice: "正文不能为空" }); return; }
     this.setData({ confirmingOrganize: true, saveNotice: "正在核对最新版本并写入…" });
     try {
-      const state = await loadRoomStateRemoteFirst();
+      const state = await loadRoomStateRemoteFirst({view:"home"});
       const currentFingerprint = this.data.storyId ? storySourceFingerprint(state, this.data.storyId) : personalBookSourceFingerprint(state, this.data.memberId);
       const bookId = this.data.storyId || this.data.memberId;
       if (candidate.fingerprint !== currentFingerprint
@@ -4061,7 +4806,15 @@ Page({
       this.setData({ saveNotice: "已撤回，回到整理前的样子。整理后的那一版仍在历史版本里。" });
     }
   },
-  startInterview() { wx.navigateTo({ url: "/pages/interview/interview?storyId=" + encodeURIComponent(this.data.storyId) }); },
+  startInterview() {
+    const params = ["storyId=" + encodeURIComponent(this.data.storyId || "")];
+    if (this.data.view === "chapter" && this.activeChapterId) {
+      params.push("chapterId=" + encodeURIComponent(this.activeChapterId));
+      const chapter = this.chapters.find(item => item.id === this.activeChapterId);
+      if (chapter?.title) params.push("chapterTitle=" + encodeURIComponent(chapter.title));
+    }
+    wx.navigateTo({ url: "/pages/interview/interview?" + params.join("&") });
+  },
   /** Pictures are drawn from the saved chapter; selectTool has already refused to leave unsaved edits. */
   openImages(purpose?: "illustration" | "backdrop", selection?: { blockId: string; text: string }) {
     const chapterId = this.data.view === "chapter" ? this.activeChapterId : "";

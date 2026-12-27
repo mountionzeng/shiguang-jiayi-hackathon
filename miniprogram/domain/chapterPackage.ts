@@ -9,7 +9,7 @@ export const CHAPTER_PACKAGE_KIND = "chapter-package";
 export const CHAPTER_PACKAGE_VERSION = 1;
 export const CHAPTER_PACKAGE_CONTRACT_VERSION = "1.0.0";
 export const CHAPTER_PACKAGE_LIMITS = {
-  chapters: 30, totalText: 20_000, jsonBytes: 240 * 1024, pagesPerChapter: 9, modulesPerPage: 300,
+  chapters: 30, totalText: 20_000, jsonBytes: 240 * 1024, modulesPerPage: 300,
   images: 12, imageBytes: 2 * 1024 * 1024, totalImageBytes: 8 * 1024 * 1024,
 } as const;
 export type ChapterPackageErrorCode =
@@ -188,7 +188,6 @@ function checkLimits(raw: Record<string, unknown>) {
     }
     const pages = rec(c.layout)?.pages;
     if (Array.isArray(pages)) {
-      if (pages.length > L.pagesPerChapter) over(`每章最多 ${L.pagesPerChapter} 页`);
       for (const page of pages) {
         const modules = rec(page)?.modules;
         if (Array.isArray(modules) && modules.length > L.modulesPerPage) over(`每页最多 ${L.modulesPerPage} 个模块`);

@@ -12,6 +12,22 @@ async function setup(respond:(data:Def)=>any=()=>model()) {
   return {p,calls};
 }
 const row={currentTarget:{dataset:{key:'person:person-a'}}};
+test('web book people can pick one export and verify the applicant without granting by name',async()=>{
+  const data=model();
+  data.story.id='story-web-1-'+'a'.repeat(32);
+  data.chapters.push({id:'chapter-film-123',title:'视频'});
+  const {p,calls}=await setup(input=>input.action==='inviteManage'?data:input.action==='inviteCreate'?{invitationId:'web',token:'token'}:{ok:true});
+  p.onLoad({storyId:data.story.id});await p.refresh();p.addPerson();
+  p.enterName({detail:{value:'岚'}});p.chooseChapters({detail:{value:['chapter-film-123']}});await p.saveAccess();
+  assert.deepEqual(calls[1].chapterIds,['chapter-film-123']);
+  assert.equal(calls[1].targetMemberId,undefined);
+  data.invitations[0].applicants=[{applicantId:'a',status:'pending',displayName:'岚'}];
+  await p.refresh();p.openPerson({currentTarget:{dataset:{key:'invite:web'}}});
+  (globalThis as any).wx.showModal=async()=>({confirm:true,content:'ABCD1234'});
+  await p.confirmPerson({currentTarget:{dataset:{id:'a'}}});
+  assert.equal(calls[3].action,'inviteDecide');
+  assert.equal(calls[3].verificationCode,'abcd1234');
+});
 test('book people loads focused metadata in one request, creates a member-ID invitation once and clears the token on hide',async()=>{
   const {p,calls}=await setup(data=>data.action==='inviteManage'?model():{invitationId:'i',token:'secret'});
   await p.refresh();assert.deepEqual(calls.map(c=>c.action),['inviteManage']);assert.equal(calls[0].includePeople,true);

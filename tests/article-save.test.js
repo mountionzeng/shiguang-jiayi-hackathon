@@ -259,3 +259,23 @@ test('merge cannot drop either source policy or accept malformed ancestry',async
   await assert.rejects(saveArticle(f.repo,f.ctx,input,options));
  }
 });
+
+test('articleAddChapter appends an independent chapter on a protected copy and stays idempotent',async()=>{
+ const {addArticleChapter}=require('../cloudfunctions/storyBooks/article');
+ const f=await setup();
+ const req={requestId:'request-add-chapter-001',storyId:f.input.storyId,revisionId:f.input.revisionId,expectedVersion:f.input.expectedVersion,chapterId:'chapter-new-own',title:'我的新章'};
+ const first=await addArticleChapter(f.repo,f.ctx,req);
+ assert.equal(first.ok,true);
+ assert.equal(first.chapterId,'chapter-new-own');
+ assert.equal(first.version,f.input.expectedVersion+1);
+ const again=await addArticleChapter(f.repo,f.ctx,req);
+ assert.deepEqual(again,first,'retry with same requestId returns identical receipt');
+ const saved=f.tables.get('biography_drafts:family_owner_'+first.revisionId).revision.draft.chapters;
+ assert.equal(saved.length,2);
+ assert.deepEqual(saved[0].content[0].sourceIds,f.chapter.content[0].sourceIds,'existing protected chapter keeps its trusted sourceIds');
+ assert.equal(saved[1].id,'chapter-new-own');
+ assert.equal(saved[1].title,'我的新章');
+ assert.deepEqual(saved[1].content[0].sourceIds,[],'new chapter starts with empty own sourceIds');
+ assert.equal(saved[1].content[0].text,'');
+ await assert.rejects(addArticleChapter(f.repo,f.ctx,{...req,title:'篡改标题'}),{code:'VERSION_CONFLICT'});
+});

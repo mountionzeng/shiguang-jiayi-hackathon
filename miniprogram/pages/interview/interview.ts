@@ -38,7 +38,7 @@ import {requestWritingSearch, writingSearchContext, isWritingSearchRequest, edit
 import { generateInterviewPrompt } from "../../services/interviewService";
 import { organizeMemory } from "../../services/memoryOrganizerService";
 import {
-  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer,
+  askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
 import {
@@ -87,6 +87,9 @@ interface InterviewLoadOptions {
   captureId?: string;
   capture?: string;
   storyId?: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  blockId?: string;
   sourceId?: string;
   storyTitle?: string;
   memoryType?: string;
@@ -257,6 +260,11 @@ Page({
   writingSession: undefined as WritingSession | undefined,
   outputStoryId:"",
   outputStoryRevisionId:"",
+  sourceStoryId:"",
+  sourceStoryTitle:"",
+  sourceChapterId:"",
+  sourceChapterTitle:"",
+  sourceBlockId:"",
   sessionInitializing: false,
   sourceText: "",
   researchText: "",
@@ -290,6 +298,10 @@ Page({
     const question = pickInterviewQuestion(sharedQuestionSeed(), sharedFamilyId ? "family" : "personal");
     const requestedStoryTitle = decodeQueryValue(options.storyTitle);
     const requestedStoryId = decodeQueryValue(options.storyId);
+    this.sourceStoryId = requestedStoryId;
+    this.sourceChapterId = decodeQueryValue(options.chapterId);
+    this.sourceChapterTitle = decodeQueryValue(options.chapterTitle);
+    this.sourceBlockId = decodeQueryValue(options.blockId);
     const requestedStory = !sharedFamilyId && requestedStoryId
       ? (state.stories ?? []).find(story => story.id === requestedStoryId && !story.deletedAt)
       : undefined;
@@ -320,6 +332,7 @@ Page({
     }
     const sourceStoryTitle = source ? contributionStoryTitle(source) : "";
     const storyTitle = requestedStory?.title || sourceStoryTitle || requestedStoryTitle;
+    this.sourceStoryTitle = requestedStory?.title || requestedStoryTitle;
     let sourceText = source?.text || "";
     this.materialSourceMemoryId = !sharedFamilyId && source?.photoIds?.some(id=>/^photo-(?!ai-)/.test(id)) ? source.id : "";
     this.materialSourceBaseText = source?.text || "";
@@ -359,6 +372,7 @@ Page({
         ? "先把这一刻想到的留下来吧。几句话也可以，聊完后再决定放进哪个故事。"
         : `${requestedQuestion || question.text}\n想到自己、家人或朋友都可以。先慢慢讲，聊完后再决定放进哪个故事。`;
 
+    const selectableStory = requestedStory?.sourcePolicyRequired ? undefined : requestedStory;
     this.setData({
       captureEntry,
       memberName: member.name,
@@ -369,15 +383,15 @@ Page({
       askedDimensions: requestedQuestion && requestedDimension ? [requestedDimension] : [],
       dateLabel: today(),
       storyTitle,
-      storyId: requestedStory?.id || "",
+      storyId: selectableStory?.id || "",
       writingMode: requestedStory?.writingMode || "creative",
-      selectedStoryKey: requestedStory?.id || "",
+      selectedStoryKey: selectableStory?.id || "",
       storyOptions: sharedFamilyId
         ? storyOptionsFor(state.contributions, storyTitle, true, (state.deletedStories ?? []).map(story => story.title))
         : storyShelf(state).filter(item => !state.stories?.some(story => story.id === item.storyId && story.sourcePolicyRequired)).map(item => ({
           key: item.key, storyId: item.storyId, memberId: item.storyId ? undefined : item.manuscriptMemberId,
           title: item.title, count: item.memoryIds.length, chapterCount: item.chapterCount,
-          selected: requestedStory ? item.storyId === requestedStory.id : false,
+          selected: selectableStory ? item.storyId === selectableStory.id : false,
         })),
       relatedOptions: memberOptionsFor(state.members, member.id),
       audienceOptions: memberOptionsFor(state.members, member.id),
@@ -474,22 +488,61 @@ Page({
     await this.persistSession();
     if(!this.writingSession.canWrite)throw new Error("故事已在书架，会话同步尚未完成，请重试保存");
   },
-  async finishArticle() {
+  /** 整理成文后先问去向，用户选完才落书，不再自动新建一本书。 */
+  async chooseArticleDestination() {
     if(this.data.sharedFamilyId){await this.save();return;}
+    if(this.data.saving || this.data.organizing || this.data.asking || this.data.tooLong || !this.data.draftText.trim())return;
+    const backToSource = Boolean(this.sourceStoryId && this.sourceChapterId);
+    const items = [
+      ...(backToSource ? [`放回《${this.sourceStoryTitle || "原来的书"}》· ${this.sourceChapterTitle || "这一章"}，作为补充`] : []),
+      "放进已有的一本书 · 选章节",
+      "单独生成一本新书",
+      "先不放，稍后再说",
+    ];
+    const index = await new Promise<number>(resolve => wx.showActionSheet({
+      itemList: items, success: result => resolve(result.tapIndex), fail: () => resolve(-1),
+    }));
+    if(index < 0 || this.interviewUnloaded)return;
+    const choice = items[index];
+    if(!choice)return;
+    if(choice === "先不放，稍后再说") {
+      wx.showToast({title:"文章已留在聊天里，随时可以「放进书」",icon:"none"});
+      return;
+    }
+    if(choice === "单独生成一本新书"){await this.publishAndFinish();return;}
+    await this.organizeDraftIntoBook({backToSource: choice.startsWith("放回")});
+  },
+  async publishAndFinish() {
     if(this.data.saving || this.data.organizing || this.data.asking || this.data.tooLong || !this.data.draftText.trim())return;
     this.setData({saving:true,saveError:"",draftText:this.data.draftText,draftTitle:this.data.draftTitle});
     try {
       await this.publishStory();
       this.setData({stage:"chat"});
-      wx.showToast({title:"故事已保存到人生之书",icon:"none"});
+      wx.showToast({title:"已生成一本新书，故事已保存到人生之书",icon:"none"});
     } catch(error) {this.setData({saveError:error instanceof Error ? error.message : "文章暂未同步，请重试"});}
     finally {this.setData({saving:false});}
   },
-  async organizeDraftIntoBook() {
+  finishArticle() { return this.chooseArticleDestination(); },
+  async organizeDraftIntoBook(options?: {backToSource?: boolean}) {
     if(this.data.sharedFamilyId || this.data.asking || this.data.organizing || this.data.saving || this.data.tooLong || !this.data.draftText.trim())return;
-    await this.finishArticle();
-    if(this.data.saveError || !this.writingSession?.canWrite)return;
-    wx.navigateTo({url:`/pages/book/book?articleSession=${encodeURIComponent(this.writingSession.rootMemoryId)}`,
+    this.setData({saving:true,saveError:""});
+    try {
+      await this.ensureSession();
+      await this.persistSession();
+      if(!this.writingSession?.canWrite)throw new Error("聊天尚未同步，请重试");
+    } catch(error) {
+      this.setData({saveError:error instanceof Error ? error.message : "文章尚未同步，请重试"});
+      return;
+    } finally {this.setData({saving:false});}
+    const back = Boolean(options?.backToSource && this.sourceStoryId);
+    const params = ["articleSession=" + encodeURIComponent(this.writingSession!.rootMemoryId)];
+    if(back) {
+      params.push("storyId=" + encodeURIComponent(this.sourceStoryId));
+      if(this.sourceChapterId)params.push("chapterId=" + encodeURIComponent(this.sourceChapterId));
+      if(this.sourceChapterTitle)params.push("chapterTitle=" + encodeURIComponent(this.sourceChapterTitle));
+      if(this.sourceBlockId)params.push("blockId=" + encodeURIComponent(this.sourceBlockId));
+    }
+    wx.navigateTo({url:"/pages/book/book?" + params.join("&"),
       fail:()=>wx.showToast({title:"文章已保留，打开书籍失败，请重试",icon:"none"})});
   },
 
@@ -793,6 +846,7 @@ Page({
         writingMode: "compose",
         writingInstruction: this.data.writingInstruction,
         articleGuidance:true,
+        articleLength: this.data.articleLength,
         conversation: this.data.messages.map(message => ({
           role: message.kind === "answer" || message.kind === "request" ? "user" as const : "assistant" as const,
           content: message.label === "写作方向" ? `[写作方向] ${message.text}` : message.text,
@@ -831,10 +885,7 @@ Page({
         coveredChips: covered.map((dimension) => DIMENSION_CHIPS[dimension]),
       });
       await this.persistSession();
-      if(!this.data.sharedFamilyId) {
-        try {await this.publishStory();wx.showToast({title:"故事已保存到人生之书",icon:"none"});}
-        catch(error){this.setData({saveError:error instanceof Error ? error.message : "故事尚未放入书架，请点完成重试"});}
-      }
+      this.setData({saveError: ""});
     } catch (error) {
       console.warn("按写法整理文章失败", error);
       wx.showToast({ title: "暂时无法整理，请稍后再试", icon: "none" });
@@ -879,6 +930,7 @@ Page({
   onXiaoyiWritingInstruction,
   useXiaoyiOriginal,
   organizeXiaoyiAnswer,
+  pickArticleLength,
   useXiaoyiDraft,
   /** 就地小忆共享机制的落回目标：接到这段记忆的草稿末尾，保存时才真正持久化。 */
   xiaoyiLand(text: string): Promise<boolean> {
@@ -1083,7 +1135,14 @@ Page({
   showImportError(error: unknown) {
     const message = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || error);
     if (/cancel/i.test(message)) return;
-    wx.showModal({ title: "没能导入", content: message || "导入失败，请重试", showCancel: false });
+    const notReady = String((error as { code?: string })?.code || "") === "CAPTURE_NOT_READY";
+    wx.showModal({
+      title: notReady ? "整理服务还没开放" : "没能导入",
+      content: notReady
+        ? "你选的材料已经留在本机，没有上传也不会丢。等服务开放后，回到随手记继续整理即可。"
+        : (message || "导入失败，请重试"),
+      showCancel: false,
+    });
   },
 
   async saveImportedFiles(files: ImportFileLike[]) {

@@ -18,7 +18,7 @@ export const storyCopies={
     return (state.stories || []).filter(story=>!story.deletedAt && Number.isSafeInteger(story.version)).map(story=>({id:story.id,title:story.title,bookTitle:story.bookTitle,
       version:story.version!,currentRevisionId:story.currentRevisionId || ''}));
   },
-  receive:(input:ReceiveStoryCopyInput)=>call<{ok:true;storyId:string;revisionId:string;alreadyReceived:boolean}>('copyReceive',{...input}),
+  receive:(input:ReceiveStoryCopyInput)=>call<{ok:true;storyId:string;revisionId:string;alreadyReceived:boolean;deleted?:boolean;firstChapterId?:string}>('copyReceive',{...input}),
   appendOwn:(input:AppendOwnExperienceInput)=>call<{ok:true;storyId:string;revisionId:string;alreadyAppended:boolean}>('copyAppendOwn',{...input}),
   returnOwn:(input:{storyId:string;revisionId:string;expectedVersion:number;chapterId:string;requestId:string})=>call<{ok:true;returnId:string;status:string;alreadySent:boolean}>('copyReturnOwn',{...input}),
   returns:()=>call<{returns:StoryReturn[]}>('copyReturns'),

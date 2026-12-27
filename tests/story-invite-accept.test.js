@@ -477,3 +477,27 @@ test('existing bound person without an invitation for this book can receive a ne
   await f.call('friend','inviteAccept',{token:next.token});
   assert.equal([...f.tables.keys()].filter(k=>k.startsWith('family_members:family_owner_')).length,1);
 });
+
+test('未填称呼发出邀请时，对方打开接受后自动绑定微信账号并同步对方真实称呼',async()=>{
+  const f=await setup();
+  f.tables.get('user_accounts:'+f.account('friend').accountId).displayName='小岚';
+  const inv=await f.invite({inviteeName:undefined});
+  const accepted=await f.call('friend','inviteAccept',{token:inv.token});
+  assert.equal(accepted.displayName,'小岚');
+  const memberId='wx_'+inv.invitationId.slice(0,24);
+  const member=f.tables.get('family_members:family_owner_'+memberId);
+  assert.equal(member.name,'小岚');
+  assert.equal(member.avatarText,'小');
+  assert.equal(member.accountId,f.account('friend').accountId);
+  assert.equal(f.tables.get('story_invitations:'+inv.invitationId).inviteeName,'小岚');
+  const managed=await f.call('owner','inviteManage',{familyId:'family_owner',storyId:'story-a',includePeople:true});
+  assert.equal(managed.people.find(p=>p.id===memberId).bound,true);
+
+  // 若真实称呼已被其他人占用，安全回退为「亲友」，仍完成微信账号绑定
+  const second=await f.invite({inviteeName:undefined});
+  f.tables.get('user_accounts:'+f.account('other').accountId).displayName='小岚';
+  const acceptedOther=await f.call('other','inviteAccept',{token:second.token});
+  assert.equal(acceptedOther.displayName,'亲友');
+  const otherId='wx_'+second.invitationId.slice(0,24);
+  assert.equal(f.tables.get('family_members:family_owner_'+otherId).accountId,f.account('other').accountId);
+});

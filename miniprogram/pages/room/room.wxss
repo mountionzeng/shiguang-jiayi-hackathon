@@ -533,3 +533,6 @@
 .filter.filter.filter { width:128rpx;margin-left:0;margin-right:12rpx;line-height:1.5;background:transparent;font-weight:normal; }
 .filter.filter.filter-on { background:var(--jade-soft); }
 .filter.filter::after { border:0; }
+
+.access-shell { min-height: 100vh; background: var(--paper); }
+.access-shell button.access-back { width: auto; margin: 0; padding: 24rpx 40rpx 0; text-align: left; }

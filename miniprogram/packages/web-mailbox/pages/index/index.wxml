@@ -11,13 +11,14 @@
  </view>
  <block wx:elif="{{document}}">
   <view class="title">{{document.title}}</view>
-  <view class="hint">{{showLinkedSource ? '好友更新了这个故事' : savedBookId ? '保存时收到的原始素材' : document.mine ? '这里保留本次接收的故事和成片。' : '朋友分享的故事'}}</view>
-  <template wx:if="{{showLinkedSource}}" is="shared-chapters" data="{{chapters: document.chapters}}" />
+  <view class="hint">{{showLinkedSource ? '好友最新分享的正文' : savedBookId ? (document.sourceVersion ? '我的网页稿 · 不会覆盖小程序草稿' : '接收时的故事') : document.mine ? '这里保留本次接收的故事和成片。' : '朋友分享的故事'}}</view>
+  <template wx:if="{{savedBookId}}" is="shared-chapters" data="{{chapters: document.chapters}}" />
+  <view wx:if="{{savedBookId && (film || document.images.length || otherMedia.length)}}" class="hint">接收时的素材</view>
   <view wx:if="{{film}}" class="media">
    <view class="chapter-title">成片</view>
    <video src="{{film.url}}" controls="true" class="video" />
   </view>
-  <view wx:elif="{{!showLinkedSource}}" class="hint">这份来稿还没有可播放的成片。</view>
+  <view wx:elif="{{!savedBookId}}" class="hint">这份来稿还没有可播放的成片。</view>
   <button wx:if="{{!savedBookId && document.canSave}}" bindtap="saveToShelf" disabled="{{busy}}">保存到我的书架并编辑</button>
   <button wx:if="{{!savedBookId}}" class="secondary" bindtap="openBookContents">打开书籍目录</button>
   <button wx:if="{{document.desktopEditUrl || document.collaborationShared}}" class="secondary"
@@ -53,7 +54,7 @@
    <view>{{item.authorName}}{{item.summary}}</view>
    <view wx:if="{{item.detail}}" class="hint">{{item.detail}}</view>
   </view>
-  <template wx:if="{{!showLinkedSource}}" is="shared-chapters" data="{{chapters: document.chapters}}" />
+  <template wx:if="{{!savedBookId}}" is="shared-chapters" data="{{chapters: document.chapters}}" />
   <image wx:for="{{document.images}}" wx:key="*this" src="{{item}}" mode="widthFix" class="picture" />
   <view wx:for="{{otherMedia}}" wx:key="url" class="media"><view>{{item.label}}</view><video wx:if="{{item.kind === 'video'}}" src="{{item.url}}" controls="true" class="video" /><audio wx:else src="{{item.url}}" name="{{item.label}}" controls="true" /></view>
   <block wx:if="{{document.mine}}">

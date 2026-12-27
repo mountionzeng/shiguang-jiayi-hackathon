@@ -17,7 +17,7 @@
 import { MemoryType } from "../domain/biography";
 import { CLOUD_FOLLOW_UP_LABEL, FOLLOW_UP_LABEL, CONSENT_REQUIRED_FOLLOW_UP_LABEL, InterviewDimension, InterviewMode, InterviewTurn, QUOTA_EXHAUSTED_FOLLOW_UP_LABEL } from "../domain/interview";
 import { generateInterviewPrompt } from "./interviewService";
-import { organizeInlineAnswer } from "./memoryOrganizerService";
+import { organizeInlineAnswer, type ArticleLength } from "./memoryOrganizerService";
 import type { SentenceEdit } from "./articleSentenceEdit";
 import type { ArticleWritingChoices } from "./articleWriting";
 import type { WritingDocumentLink, WritingDocumentPlan } from "./articleFinalDocument";
@@ -42,6 +42,8 @@ export interface XiaoyiPanelData {
   xiaoyiWritingInstruction: string;
   xiaoyiStatus: string;
   xiaoyiMessages: XiaoyiMessage[];
+  /** 这次成文的篇幅档位，三处共用；默认中篇，用户切换后透传到 organizeMemory。 */
+  articleLength: ArticleLength;
 }
 
 /** 三处页面 data() 的就地小忆字段初值，字段名统一，避免拼错。 */
@@ -50,7 +52,19 @@ export function initialXiaoyiPanelData(): XiaoyiPanelData {
     xiaoyiOpen: false, xiaoyiLoading: false, xiaoyiContextPreview: "",
     xiaoyiAnswer: "", xiaoyiDraftText: "", xiaoyiWritingInstruction: "",
     xiaoyiStatus: "", xiaoyiMessages: [],
+    articleLength: "medium",
   };
+}
+
+/** 篇幅选择回调：只接受 short/medium/long，其余忽略。 */
+export function pickArticleLength(
+  this: { setData(patch: Record<string, unknown>): void },
+  event?: { detail?: { length?: unknown } },
+) {
+  const length = event?.detail?.length;
+  if (length === "short" || length === "medium" || length === "long") {
+    this.setData({ articleLength: length });
+  }
 }
 
 export interface XiaoyiConfig {
@@ -110,7 +124,7 @@ export function resetXiaoyiPanel(this: XiaoyiHost) {
   draftContexts.delete(this);
   this.xiaoyiAskedDimensions = [];
   this.xiaoyiConversation = [];
-  this.setData({ ...initialXiaoyiPanelData() });
+  this.setData({ ...initialXiaoyiPanelData(), articleLength: this.data.articleLength || "medium" });
 }
 
 export function xiaoyiMessagesAppend(this: XiaoyiHost, message: Omit<XiaoyiMessage, "id">) {
@@ -210,6 +224,7 @@ export async function organizeXiaoyiAnswer(this: XiaoyiHost, event?: { currentTa
       storyTitle: config.storyTitle,
       writingMode,
       writingInstruction: this.data.xiaoyiWritingInstruction.trim(),
+      articleLength: this.data.articleLength,
       // Keep just the nearby editor excerpt; the generated text is inserted, never replaces it.
       basisText: basisText.slice(-500),
       conversation: this.xiaoyiConversation.slice(-10).map(turn => ({ role: turn.role, content: turn.text })),

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createContribution, createEmptyRoomState, FamilyRoomState } from "../miniprogram/domain/biography";
@@ -140,4 +141,35 @@ test('shared family view refuses person mutations even if its event handlers are
   room.setData({sharedFamilyId:'someone-else',nameInput:'should-not-save',editingId:'friend-1',canEditPerson:true});
   await call(room,'savePerson');await call(room,'removePerson');await call(room,'editPerson');
   assert.equal(room.data.editorOpen,false);assert.equal(room.data.personSaving,false);
+});
+
+test('opening book permissions isolates book-people from Memory Home and bottom switcher', async context => {
+  const titles: string[] = [];
+  const env = install(stateWithPeopleMemories());
+  (globalThis as any).wx.setNavigationBarTitle = ({ title }: { title: string }) => titles.push(title);
+  context.after(env.restore);
+  const room = await loadRoom();
+  call(room, 'onLoad', { storyId: 'story-abc' });
+  assert.equal(room.data.accessStoryId, 'story-abc');
+  assert.equal(room.data.accessStandalone, true);
+  assert.equal(titles[titles.length - 1], '亲友阅读与权限');
+
+  call(room, 'closeAccess');
+  assert.equal(room.data.accessStoryId, '');
+  assert.equal(room.data.accessStandalone, false);
+  assert.equal(titles[titles.length - 1], '记忆之家');
+
+  const wxml = readFileSync('miniprogram/pages/room/room.wxml', 'utf8');
+  assert.match(wxml, /<view wx:if="\{\{accessStoryId && !sharedFamilyId\}\}" class="access-shell page-enter">[\s\S]*?<book-people id="book-access" story-id="\{\{accessStoryId\}\}" focus-member-id="\{\{accessMemberId\}\}" \/>\s*<\/view>\s*<block wx:else>/);
+  assert.match(wxml, /wx:if="\{\{activeId === 'me' \|\| canEditPerson\}\}"[^>]*bindtap="inviteFamilyMember"[^>]*>\{\{activeId === 'me' \? '邀请亲友' : '阅读与权限'\}\}/);
+  assert.doesNotMatch(wxml, /收起阅读权限/);
+
+  room.roomSnapshot = { stories: [{ id: 'story-abc', title: '测试书' }] } as any;
+  room.setData({ activeId: 'friend-1' });
+  (globalThis as any).wx.showActionSheet = ({ success }: any) => success({ tapIndex: 0 });
+  await call(room, 'inviteFamilyMember');
+  assert.equal(room.data.accessStoryId, 'story-abc');
+  assert.equal(room.data.accessMemberId, 'friend-1');
+  call(room, 'closeAccess');
+  assert.equal(room.data.accessMemberId, '');
 });

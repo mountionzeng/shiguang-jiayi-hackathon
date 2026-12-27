@@ -25,7 +25,10 @@ async function call<T>(action:string,data:Record<string,unknown>={},familyId?:st
   catch(error){ noteComputeOperationOutcome(actionKey, error, computeRequestId); if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(error); throw error; }
   const result=response.result as T & {error?:{message?:string;code?:string}};
   if(result?.error){
-    const failure=Object.assign(new Error(result.error.message || '素材服务尚未就绪'), {code:result.error.code});
+    const notReady=result.error.code==='CAPTURE_NOT_READY';
+    const failure=Object.assign(new Error(notReady
+      ? '整理服务尚未开放。你发来的照片、文字和录音都保留在本机，开放后可以继续整理，不会丢。'
+      : (result.error.message || '素材服务尚未就绪')), {code:result.error.code});
     noteComputeOperationOutcome(actionKey, failure, computeRequestId);
     if(action==='captureProcess'||action==='captureReadMaterials')promptComputeBillingFailure(failure);
     throw failure;
@@ -172,6 +175,34 @@ export async function readCaptureMaterials(
     if(item!==pending[pending.length-1])await new Promise(resolve=>setTimeout(resolve,1100));
   }
   return true;
+}
+
+/** One browsable row per original capture session, for the global material list. */
+export interface MaterialEntry {id:string;label:string;dateLabel:string;}
+
+function materialEntryLabel(text:string, draftTitle?:string):string {
+  const base=(draftTitle || text || '').trim().replace(/\s+/g,' ');
+  return base ? base.slice(0,36) : '照片、录音等原始材料';
+}
+
+function materialEntryDate(ms:number):string {
+  if(!Number.isSafeInteger(ms) || ms<=0)return '';
+  const date=new Date(ms);
+  if(Number.isNaN(date.getTime()))return '';
+  const pad=(value:number)=>String(value).padStart(2,'0');
+  return `${date.getFullYear()}.${pad(date.getMonth()+1)}.${pad(date.getDate())}`;
+}
+
+/** Dedupe by session so one conversation of photos/text shows up as one record. */
+export function materialEntryRows(receipts: MemoryCaptureReceipt[]): MaterialEntry[] {
+  const rows:MaterialEntry[]=[],seen=new Set<string>();
+  for(const receipt of receipts||[]){
+    const id=receipt.sessionId || receipt.id;
+    if(!id || seen.has(id))continue;
+    seen.add(id);
+    rows.push({id,label:materialEntryLabel(receipt.text,receipt.draft?.title),dateLabel:materialEntryDate(receipt.createdAtMs)});
+  }
+  return rows;
 }
 
 /** All attached original photos, including legacy memories without a capture session. */

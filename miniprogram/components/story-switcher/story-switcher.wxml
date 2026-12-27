@@ -82,7 +82,8 @@
   aria-label="选择记录方式，点空白处关闭"
 >
   <view class="capture-heading">
-    <view class="capture-title {{memoirOpen ? 'serif' : 'typewriter'}}">{{memoirOpen ? '想起了哪一段？' : '这次怎么记？'}}</view>
+    <view class="capture-title {{memoirOpen ? 'serif' : 'typewriter'}}">{{memoirOpen ? '想起了哪一段？' : '这次想留下什么？'}}</view>
+    <view wx:if="{{!memoirOpen}}" class="capture-hint">发张照片、一段文字或录音，小忆帮你读一读、理一理</view>
   </view>
 
   <!-- 回忆录：先挑一段已经讲过的，再接着聊 -->
@@ -135,7 +136,7 @@
       class="capture-choice capture-choice-note"
       bindtap="startQuickNote"
       hover-class="none"
-      aria-label="随手记，直接开一段新的"
+      aria-label="随手记，发图片、一段文字或录音让小忆整理"
     >
       <image
         class="capture-art capture-art-note"

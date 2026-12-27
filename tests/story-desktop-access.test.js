@@ -140,6 +140,25 @@ test('rejects altered bodies, stale timestamps, malformed documents and unknown 
   }
 });
 
+test('desktop writes keep owned manuscripts editable by the phone with the same block and photo',async()=>{
+  const f=fixture();
+  const original=await readAuthoritativeStory(f.repo,f.request,f.options);
+  const blockId=original.chapters[0].content[0].blockId;
+  const body={grantId:f.grantId,revisionId:original.revisionId,expectedVersion:3,requestId:'desktop-owned-01',
+    edits:[{action:'edit',blockId,text:'电脑端修改'}]};
+  const result=await writeAuthoritativeStory(f.repo,writeRequest(f,body),f.options);
+  const saved=f.data.get('biography_drafts/family_owner_'+result.revisionId).revision.draft;
+  const story=f.data.get('stories/family_owner_story-a');
+  assert.equal(story.sourcePolicyRequired,undefined);
+  assert.deepEqual(saved.chapters[0].content[0],{text:'电脑端修改',blockId});
+  assert.equal(saved.chapters[0].content[1].photoId,'photo-opaque');
+  assert.equal(saved.content.some(b=>b.sourceIds!==undefined),false);
+  assert.equal(saved.provenanceVersion,undefined);
+  const protectedStory=fixture();
+  protectedStory.data.get('stories/family_owner_story-a').sourcePolicyRequired=true;
+  await assert.rejects(readAuthoritativeStory(protectedStory.repo,protectedStory.request,protectedStory.options));
+});
+
 test('writes block operations as one new immutable revision while preserving provenance and photos',async()=>{
   const f=fixture('protected'),old=structuredClone(f.data.get('biography_drafts/family_owner_revision-current'));
   old.revision.draft.chapters[0].content.push({photoId:'photo-kept',blockId:'block-'+'d'.repeat(64),sourceIds:[]});Object.assign(old.revision.draft,storyCore.flatten(old.revision.draft.chapters));

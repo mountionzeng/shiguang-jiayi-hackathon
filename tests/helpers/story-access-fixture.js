@@ -12,6 +12,10 @@ function fixture() {
     ...io,
     all: async (table, familyId) => [...tables].filter(([key, row]) => key.startsWith(`${table}:`) && row.familyId === familyId)
       .map(([key, row]) => structuredClone({ _id: key.slice(table.length + 1), ...row })),
+    byPrincipal: async (table, principalId, _fields, filter = {}) => [...tables]
+      .filter(([key, row]) => key.startsWith(`${table}:`) && row.principalId === principalId &&
+        Object.entries(filter).every(([field, value]) => row[field] === value))
+      .map(([key, row]) => structuredClone({ _id: key.slice(table.length + 1), ...row })).slice(0, 50),
     transaction: fn => {
       const result = chain.then(async () => {
         const before = structuredClone(tables);

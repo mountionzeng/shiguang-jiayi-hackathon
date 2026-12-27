@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export const groups = {
+  editor: [
+    'tests/article-editor-component.test.ts', 'tests/article-editor-layout.test.ts',
+    'tests/article-modules.test.ts', 'tests/article-navigation.test.ts', 'tests/excerpt-more-actions.test.ts',
+  ],
   cover: ['tests/book-frame-color.test.ts','tests/book-cover-cache.test.ts','tests/book-image-renderer.test.ts','tests/story-cover.test.js'],
   images: ['tests/reference-photos.test.ts','tests/story-images.test.js','tests/story-images-page.test.ts','tests/chapter-backdrop.test.ts','tests/chapter-illustrations.test.ts'],
   questions: ['tests/daily-question.test.js','tests/daily-question-client.test.ts','tests/runtime-config.test.ts','tests/interview-service.test.ts'],

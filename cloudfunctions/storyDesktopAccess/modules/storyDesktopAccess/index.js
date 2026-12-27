@@ -28,7 +28,9 @@ async function main(event={}){
       },async signMedia(fileID,maxAge){const result=await cloud.getTempFileURL({fileList:[{fileID,maxAge}]});
       return result.fileList?.find(item=>item.fileID===fileID&&item.status===0)?.tempFileURL;}};
     if(isLoginQr)return response(200,await webLoginQr(repo,request,{...options,envVersion:process.env.WEB_LOGIN_QR_ENV_VERSION,mailboxEnabled:process.env.WECHAT_MAILBOX_ENABLED==='true',generate:generateQr}));
-    if(isImport)return response(200,await webImport(repo,request,{...options,download:async fileID=>(await cloud.downloadFile({fileID})).fileContent}));
+    if(isImport)return response(200,await webImport(repo,request,{...options,
+      originalEditing:process.env.STORY_DESKTOP_ACCESS_ENABLED==='true',
+      download:async fileID=>(await cloud.downloadFile({fileID})).fileContent}));
     if(request.path===READ_PATH)return response(200,{story:await readAuthoritativeStory(repo,request,options)});
     if(request.path===WRITE_PATH)return response(200,{result:await writeAuthoritativeStory(repo,request,options)});
     if(request.path===MEDIA_PATH)return response(200,{photo:await readAuthoritativeMedia(repo,request,options)});

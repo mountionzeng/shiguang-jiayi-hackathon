@@ -25,4 +25,10 @@ async function readFamilyDocuments(db,table,familyId,fields,filter={}) {
   }
 }
 
-module.exports={createDocumentAdapter,writableDocument,readFamilyDocuments};
+async function readPrincipalDocuments(db,table,principalId,fields,filter={}) {
+  let query=db.collection(table).where({...filter,principalId}).orderBy('_id','asc').limit(50);
+  if(fields)query=query.field(fields);
+  return (await query.get()).data;
+}
+
+module.exports={createDocumentAdapter,writableDocument,readFamilyDocuments,readPrincipalDocuments};

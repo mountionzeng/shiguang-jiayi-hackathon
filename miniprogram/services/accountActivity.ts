@@ -1,5 +1,4 @@
-import { CHAPTER_DELIVERY_ENABLED } from '../config/runtime';
-import { listChapterDeliveryInbox, readChapterDelivery, importChapterDelivery } from './chapterDelivery';
+import { chapterDeliveryEnabled, listChapterDeliveryInbox, readChapterDelivery, importChapterDelivery } from './chapterDelivery';
 export interface AccountActivity {
   id:string; deliveryId?:string; accountKey:string; name:string; verified:boolean; at:string; kind:string; title:string; text:string; imageCount:number;
   changes:Array<{kind:string;action:string;before:string;after:string}>; comparisonAvailable:boolean; storyId:string; revisionId:string;
@@ -20,8 +19,7 @@ export function groupAccountActivity(events:AccountActivity[]) {
 /** Only deliveries addressed to this authenticated recipient; never browse another account's drafts. */
 export async function loadAccountActivity(): Promise<AccountActivity[]> {
   let events = await readActivity();
-  if (!CHAPTER_DELIVERY_ENABLED) return events;
-  const inbox = await listChapterDeliveryInbox();
+  const inbox = await chapterDeliveryEnabled() ? await listChapterDeliveryInbox() : { items: [] };
   const known = new Set(events.map(event => event.deliveryId).filter(Boolean));
   const missing = inbox.items.filter(item => item.status !== 'declined' && !known.has(item.deliveryId));
   for (let i = 0; i < missing.length; i += 3) {

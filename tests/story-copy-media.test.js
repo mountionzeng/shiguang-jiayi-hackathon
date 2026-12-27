@@ -97,7 +97,7 @@ test('source photo change, deletion or failed verification prevents final public
   }
 });
 test('unreviewed photos, guessed source files and unsupported backdrops cause no storage calls',async()=>{
-  for(const mutate of [f=>{f.tables.get('photos:family_owner__photo-one').moderation.ok=false;},f=>{f.tables.get('photos:family_owner__photo-one').displayFileID='cloud://env.bucket/user-photos/family_other/photo-one/display.jpg';},f=>{f.tables.get('biography_drafts:family_owner_revision-a').revision.draft.chapters[0].backdropImageId='family_owner_img_req-example12';}]){
+  for(const mutate of [f=>{f.tables.get('photos:family_owner__photo-one').moderation.ok=false;},f=>{f.tables.get('photos:family_owner__photo-one').displayFileID='cloud://env.bucket/user-photos/family_other/photo-one/display.jpg';},f=>{f.tables.get('biography_drafts:family_owner_revision-a').revision.draft.chapters[0].backdropImageId='family_owner_img_req-example12';f.tables.set('story_images:family_owner_img_req-example12',{familyId:'family_owner',storyId:'story-original',chapterId:'chapter-three',purpose:'cover',moderation:'pass',fileID:'cloud://env.bucket/story-images/family_owner/story-original/req-example12.jpg'});}]){
     const f=await setup();mutate(f);await assert.rejects(receiveMediaCopy(f.repo,f.reader,f.input,f.storage, {approveText:async()=>true}));assert.equal(f.copies.length,0);
   }
 });

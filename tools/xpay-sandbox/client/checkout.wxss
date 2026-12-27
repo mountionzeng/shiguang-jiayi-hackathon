@@ -1,0 +1,6 @@
+page{background:#fffaf2;color:#233f39}
+.card{padding:72rpx 44rpx;font-size:30rpx;line-height:1.65}
+.tag{color:#53736a}.amount{font-size:68rpx;font-weight:600;margin-top:40rpx}
+.note,.result{padding:28rpx 0}.note,text{color:#675d51;font-size:27rpx}
+button{background:#116558;color:white;margin:20rpx 0;border-radius:20rpx;width:100%!important}
+.secondary{background:white;color:#116558}text{display:block;word-break:break-all}

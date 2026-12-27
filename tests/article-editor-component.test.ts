@@ -2,16 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { articleChapter } from '../miniprogram/services/articleModules';
-
-let componentDefinition: any;
-async function loadComponentDefinition() {
-  if (componentDefinition) return componentDefinition;
-  const previous = (globalThis as any).Component;
-  (globalThis as any).Component = (value: unknown) => { componentDefinition = value; };
-  try { await import('../miniprogram/components/article-editor/article-editor'); }
-  finally { (globalThis as any).Component = previous; }
-  return componentDefinition;
-}
+import { loadComponentDefinition } from './helpers/article-editor';
 
 test('typing updates layout geometry without resetting the native textarea value or caret', async () => {
   const definition = await loadComponentDefinition();
@@ -64,6 +55,8 @@ test('Return inserts a new module immediately after the source and focuses its b
 test('native height changes patch geometry without replacing input, and stale measurements are ignored', async () => {
   const definition = await loadComponentDefinition();
   const chapter = articleChapter({id:'native-height',title:'',memoryIds:[],content:[{text:'文字'.repeat(80)}]});
+  chapter.layout.pages[0].modules.push({id:'image-test',kind:'image',assetId:'test',positioned:true,
+    rect:{x:48,y:820,width:300,height:100},crop:{x:0,y:0,width:1,height:1}});
   const patches: Array<Record<string,unknown>> = [];
   const context:any = {data:{current:chapter,pages:[],scale:.4,textHeights:{}},properties:{paths:{}},
     setData(patch:Record<string,unknown>) {patches.push(patch);Object.assign(this.data,patch);}};
@@ -93,46 +86,52 @@ async function caretEditor() {
   return {context,chapter,queries,events,definition};
 }
 
-test('focused article measures the prefix at the native cursor, not the end of a long paragraph', async () => {
+test('typing or tapping mid-paragraph never measures or scrolls the page', async () => {
   const {context,chapter,queries,events}=await caretEditor();
   const previous=(globalThis as any).wx;
   (globalThis as any).wx={getSelectedTextRange:({success}:any)=>success({start:3,end:3})};
   try {context.beginEditing({currentTarget:{dataset:{block:chapter.content[0].blockId}}});}
   finally {(globalThis as any).wx=previous;}
-  assert.equal(context.data.caretMeasureText,'开头，\u200b');
-  const query=queries[queries.length - 1];
-  assert.match(query.selectors[0],/^#article-input-text-/);
-  query.callback([{top:400,height:120},{height:30.72}]);
-  const event=events.find(item=>item.name==='caret');
-  assert.equal(event.detail.chapterId,chapter.id);
-  assert.equal(event.detail.top,400);
-  assert.equal(event.detail.bottom,430.72);
+  for (const cursor of [3, undefined, -1, 999]) {
+    context.change({currentTarget:{dataset:{block:chapter.content[0].blockId}},detail:{value:'正文中间'+'长段落'.repeat(300),cursor}});
+  }
+  assert.equal(queries.length,0);
+  assert.equal(events.filter(item=>item.name==='caret').length,0);
 });
 
-test('Return measures the actual caret prefix, including earlier newlines', async () => {
+test('paragraph end follows the native auto-height textarea without a duplicate text measure', async () => {
   const {context,chapter,queries,events}=await caretEditor();
   const block=chapter.content[0].blockId;
-  context.change({currentTarget:{dataset:{block}},detail:{value:'first\n\nlast',cursor:7}});
+  context.change({currentTarget:{dataset:{block}},detail:{value:'first\n\nlast',cursor:11}});
   assert.equal(context.data.editingBlock,block);
-  assert.equal(context.data.caretMeasureText,'first\n\n\u200b');
-  queries[queries.length-1].callback([{top:480,height:90},{height:61.44}]);
-  assert.equal(events.filter(e=>e.name==='caret').slice(-1)[0].detail.bottom,541.44);
+  assert.equal(queries.length,0,'unchanged native line count never scrolls on input');
+  const previous=(globalThis as any).wx;
+  (globalThis as any).wx={nextTick:(done:any)=>done()};
+  try {
+    for (const height of [60,60,90]) context.textLineChange({
+      currentTarget:{dataset:{id:context.data.selected,measure:''}},detail:{height}});
+  } finally {(globalThis as any).wx=previous;}
+  assert.equal(queries.length,1);
+  assert.equal(queries[queries.length-1].selectors.length,1);
+  queries[queries.length-1].callback([{top:480,height:90}]);
+  assert.equal(events.filter(e=>e.name==='caret').slice(-1)[0].detail.bottom,570);
 });
 
-test('outdated caret geometry and delayed focus ranges cannot override newer typing or blur', async () => {
+test('outdated caret geometry cannot override newer typing or blur', async () => {
   const {context,chapter,queries,events}=await caretEditor();
   const block=chapter.content[0].blockId;
-  const previous=(globalThis as any).wx;let focusRange:any;
-  (globalThis as any).wx={getSelectedTextRange:({success}:any)=>{focusRange=success;}};
+  const previous=(globalThis as any).wx;
+  (globalThis as any).wx={getSelectedTextRange:()=>assert.fail('native focus owns its cursor')};
   try {context.beginEditing({currentTarget:{dataset:{block}}});}
   finally {(globalThis as any).wx=previous;}
   context.change({currentTarget:{dataset:{block}},detail:{value:'新输入的文字',cursor:6}});
+  context.revealCaret();
   const first=queries[queries.length - 1];
-  focusRange({start:0,end:0});
   assert.equal(context.data.caretCursor,6);
   context.change({currentTarget:{dataset:{block}},detail:{value:'继续输入的文字',cursor:7}});
   first.callback([{top:500,height:60},{height:60}]);
   assert.equal(events.filter(item=>item.name==='caret').length,0);
+  context.revealCaret();
   context.finishEditing({currentTarget:{dataset:{block}}});
   queries[queries.length - 1].callback([{top:500,height:60},{height:60}]);
   assert.equal(events.filter(item=>item.name==='caret').length,0);
@@ -173,7 +172,7 @@ for (const blurFirst of [true, false]) {
       assert.ok(!patches.some(patch=>'pages' in patch), 'blur must not rewrite every native textarea');
       assert.notEqual(context.data.focusRequest, lower.blockId, 'the old Return focus request must not remain active');
       assert.equal(context.data.editingBlock, upper.blockId);
-      assert.equal(context.data.caretCursor, 1);
+      assert.equal(context.data.caretCursor, null);
       assert.equal(context.data.focused, upper.blockId);
     } finally {(globalThis as any).wx = previous;}
   });
@@ -198,20 +197,24 @@ test('keyboard Done cancels even a pending Return focus before it can reopen the
 });
 
 
-test('two-block selection exposes merge, survives scrolling, publishes once and never requests focus',async()=>{
+test('multi-select accumulates any number of blocks and merges them into one on demand',async()=>{
  const {context,events}=await caretEditor();
- context.data.current=articleChapter({id:'chapter-merge-ui',title:'',memoryIds:[],content:[{text:'甲'},{text:'乙'}]});context.render();
- const [a,b]=context.data.pages[0].modules;
+ context.data.current=articleChapter({id:'chapter-merge-ui',title:'',memoryIds:[],content:[{text:'甲'},{text:'乙'},{text:'丙'}]});context.render();
+ const [a,b,c]=context.data.pages[0].modules;
  const previous=(globalThis as any).wx;(globalThis as any).wx={hideKeyboard(){}};
  try {
   context.beginMerge({currentTarget:{dataset:{id:a.id,block:a.blockId}}});
-  assert.deepEqual(context.data.mergeIds,[a.blockId]);assert.equal(context.data.mergeMenu,'');
+  assert.deepEqual(context.data.mergeIds,[a.blockId]);assert.equal(context.data.multiSelect,true);
   context.clear({preserveMerge:true});assert.deepEqual(context.data.mergeIds,[a.blockId]);
   context.select({currentTarget:{dataset:{id:b.id,block:b.blockId}}});
-  assert.equal(context.data.mergeMenu,b.id);assert.equal(context.data.focusRequest,'');
-  context.mergeText();
-  assert.deepEqual(context.data.current.content.map((b:any)=>b.text),['甲\n乙']);
-  assert.deepEqual(context.data.mergeIds,[]);assert.equal(context.data.mergeMenu,'');
+  context.select({currentTarget:{dataset:{id:c.id,block:c.blockId}}});
+  assert.deepEqual(context.data.mergeIds,[a.blockId,b.blockId,c.blockId],'普通点击可累加任意几块');
+  assert.equal(context.data.focusRequest,'');
+  assert.ok(events.filter(e=>e.name==='multiselect').length>=2,'每次加选都报给页面');
+  const result=context.mergeSelected();
+  assert.equal(result.ok,true);assert.equal(result.blockId,a.blockId);assert.equal(result.merged,true);
+  assert.deepEqual(context.data.current.content.map((x:any)=>x.text),['甲\n乙\n丙']);
+  assert.deepEqual(context.data.mergeIds,[]);assert.equal(context.data.multiSelect,false);
   assert.equal(context.data.focusRequest,'');assert.equal(context.data.editingBlock,'');
   assert.equal(events.filter(e=>e.name==='change').length,1);
  } finally {(globalThis as any).wx=previous;}
@@ -224,8 +227,12 @@ test('deselecting, background tap and chapter switch cancel merge without modify
  try {
   context.beginMerge({currentTarget:{dataset:{id:a.id,block:a.blockId}}});
   context.select({currentTarget:{dataset:{id:b.id,block:b.blockId}}});
+  assert.deepEqual(context.data.mergeIds,[a.blockId,b.blockId]);
   context.select({currentTarget:{dataset:{id:b.id,block:b.blockId}}});
-  assert.equal(context.data.mergeMenu,'');assert.deepEqual(context.data.mergeIds,[a.blockId]);
+  assert.equal(context.data.mergeMenu,'');
+  assert.deepEqual(context.data.mergeIds,[],'从两块减到一块自动退出多选');
+  assert.equal(context.data.multiSelect,false);
+  assert.equal(context.data.selected,a.id,'回到留下的那一块单选态');
   context.clear();assert.deepEqual(context.data.mergeIds,[]);
   context.beginMerge({currentTarget:{dataset:{id:a.id,block:a.blockId}}});
   events.length=0;
@@ -248,4 +255,39 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.match(template, /class="move-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
+});
+
+test('the paragraph input keeps its natural height (no min-height:100%) and no script re-focuses it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync('miniprogram/components/article-editor/article-editor.wxss', 'utf8');
+  const ts = readFileSync('miniprogram/components/article-editor/article-editor.ts', 'utf8');
+  assert.ok(!css.includes('min-height:100%'), 'a textarea taller than its text makes iOS scroll its bottom into view on every keystroke');
+  assert.ok(!ts.includes('requestFocus'), 'tapping a paragraph must not toggle focus from script');
+  const { context } = await caretEditor();
+  context.data.current = articleChapter({ id: 'chapter-tap-focus', title: '', memoryIds: [], content: [{ text: '甲' }] });
+  context.render();
+  const [a] = context.data.pages[0].modules;
+  context.select({ currentTarget: { dataset: { id: a.id, block: a.blockId } } });
+  assert.equal(context.data.focusRequest, '');
+  assert.equal(context.data.selectionCursor, -1);
+});
+
+test('typing and the delayed save acknowledgement never rewrite a flowing textarea',async()=>{
+  const {context,chapter,definition,events,queries}=await caretEditor();
+  const {prepareArticleForSave}=await import('../miniprogram/services/articleModules');
+  const block=chapter.content[0].blockId;
+  const id=context.data.pages[0].modules[0].id;
+  context.beginEditing({currentTarget:{dataset:{block,id}}});
+  const patches:any[]=[];
+  context.setData=(patch:any,done?:()=>void)=>{patches.push(patch);Object.assign(context.data,patch);done?.();};
+  const value='首'+chapter.content[0].text+'段'.repeat(400);
+  context.change({currentTarget:{dataset:{block,id}},detail:{value,cursor:1}});
+  context.textLineChange({currentTarget:{dataset:{id,measure:''}},detail:{height:900}});
+  const saved=prepareArticleForSave(context.data.current,chapter);
+  definition.observers['chapter, paths, width, audioAtTop'].call(context,saved,{},360);
+  assert.equal(context.data.current.content[0].text,value);
+  assert.equal(events.find(e=>e.name==='change').detail.typingBlock,block);
+  assert.deepEqual(patches,[]);
+  assert.equal(queries.length,0);
+  assert.equal(events.filter(e=>e.name==='selectmodule').length,1);
 });

@@ -8,15 +8,37 @@ import { newStoryId } from './storyRecords';
 import { classifyServiceFailure, logServiceFailure, SavedRefreshError } from './serviceFailure';
 import { readStoryState } from './storyStateTransport';
 
-export type StoryHistoryEntry = Pick<ManuscriptRevision,'id'|'storyId'|'kind'|'label'|'savedAt'|'editorName'|'receivedFromName'|'changeSummary'>;
+export type StoryHistoryEntry = Pick<ManuscriptRevision,'id'|'storyId'|'kind'|'label'|'savedAt'|'editorName'|'receivedFromName'|'changeSummary'> & { savedAtText?:string };
+const sameLocalDay=(a:Date,b:Date)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+/** ISO 转设备当地时间的自然中文，历史面板不再露出技术时间戳；详细历史用这一份带时分的。 */
+export function formatStoryLocalTime(iso:string): string {
+  const date=new Date(iso), now=new Date();
+  if(Number.isNaN(date.getTime()))return '';
+  const hour=date.getHours(), period=hour<6?'凌晨':hour<12?'上午':hour<13?'中午':hour<18?'下午':'晚上';
+  const clock=period+(hour===0?0:(hour%12||12))+':'+String(date.getMinutes()).padStart(2,'0');
+  if(sameLocalDay(date,now))return '今天 '+clock;
+  if(sameLocalDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))return '昨天 '+clock;
+  return (date.getFullYear()===now.getFullYear()?'':date.getFullYear()+'年')+(date.getMonth()+1)+'月'+date.getDate()+'日 '+clock;
+}
+/** 默认视图：时间越远信息越少，不带时分秒；底层 ISO 原样保留，详细历史再取准确时间。 */
+export function formatStoryBriefTime(iso:string): string {
+  const date=new Date(iso), now=new Date();
+  if(Number.isNaN(date.getTime()))return '';
+  if(sameLocalDay(date,now))return '今天';
+  if(sameLocalDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))return '昨天';
+  if(date.getFullYear()===now.getFullYear())return date.getMonth()===now.getMonth()?date.getDate()+'日':(date.getMonth()+1)+'月';
+  if(date.getFullYear()===now.getFullYear()-1)return '去年';
+  return date.getFullYear()+'年';
+}
+const withLocalTime = (rows:StoryHistoryEntry[]) => rows.map(row=>({...row,savedAtText:formatStoryLocalTime(row.savedAt)}));
 export async function loadStoryHistory(storyId:string): Promise<StoryHistoryEntry[]> {
   return measurePerformance('book.history',async()=>{
   if (usesCloudStorage() && (await call('capabilities')).ownerHistory === true) {
     const result=await readStoryState(data=>call('history',{...data,storyId})) as {history:StoryHistoryEntry[]};
     if (!Array.isArray(result.history)) throw new Error('历史版本暂时加载失败，请重试');
-    return result.history;
+    return withLocalTime(result.history);
   }
-  return core.history(await loadRoomStateRemoteFirst(),storyId);
+  return withLocalTime(core.history(await loadRoomStateRemoteFirst(),storyId) as StoryHistoryEntry[]);
   });
 }
 export async function loadStoryRevision(storyId:string,revisionId:string): Promise<ManuscriptRevision> {
@@ -25,6 +47,77 @@ export async function loadStoryRevision(storyId:string,revisionId:string): Promi
   if (result.revision?.id!==revisionId || result.revision.storyId!==storyId || !result.revision.draft) throw new Error('这一版暂时加载失败，请重试');
   return result.revision;
   });
+}
+export interface StoryFieldChange { at:string; by:string; bySelf?:boolean; principalId?:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string;
+  version?:number; offset?:number; offsets?:number[]; offsetText?:string; atText?:string; briefText?:string; byText?:string; versionText?:string; headText?:string }
+export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; earliestBySelf?:boolean; established:boolean;
+  establishedAt?:string; establishedBy?:string; establishedBySelf?:boolean; version?:number; versionKnown?:boolean;
+  latest:StoryFieldChange; changes:StoryFieldChange[];
+  establishedText?:string; latestText?:string; selfLine?:string }
+export interface StoryFieldHistoryPage { fields:StoryFieldHistory[]; hasMore:boolean; nextBefore:string }
+const actionText = (change:StoryFieldChange) => change.action==='added'?'新增':change.action==='removed'?'删除':'修改';
+const joinText = (...parts:(string|false|undefined)[]) => parts.filter(Boolean).join(' · ');
+/** 自己不署名，只展示他人的贡献；底层 by/principalId 不动。 */
+const byText = (by:string,self?:boolean) => self?'':by;
+const versionText = (version?:number) => version&&version>0?'第 '+version+' 版':'';
+/** 同一段多处改动都标出位置，详情里不用整段删除线或重复文字。 */
+const offsetText = (change:StoryFieldChange) => {
+  const offsets=change.offsets?.length?change.offsets:(change.offset?[change.offset]:[]);
+  return offsets.length?'第 '+offsets.join('、')+' 字附近':'';
+};
+/** 栏头已写建立时间，最早记录合进第一条，完整历史里不重复摊开这些信息。 */
+function decorateField(field:StoryFieldHistory): StoryFieldHistory {
+  // 展示从近到远：最近一次修改在最上面，最早记录仍在最后一条合进栏头。
+  const ordered=[...field.changes].sort((a,b)=>b.at.localeCompare(a.at));
+  const earliest=ordered.length-1;
+  const changes=ordered.map((change,index)=>({
+    ...change,
+    atText:formatStoryLocalTime(change.at),
+    briefText:formatStoryBriefTime(change.at),
+    byText:byText(change.by,change.bySelf),
+    versionText:versionText(change.version),
+    offsetText:offsetText(change),
+    headText:index===earliest&&field.established&&change.action==='added' ? '最初写下'
+      : joinText(index===earliest&&!field.established?'最早可查记录':'',formatStoryLocalTime(change.at),
+          byText(change.by,change.bySelf),actionText(change),versionText(change.version)),
+  }));
+  const brief=field.latest?formatStoryBriefTime(field.latest.at):'';
+  // 一行小字：自己最新不署名、家人最新带称呼；其他历史贡献进版本详情看。
+  return {...field,changes,latest:field.latest?{...field.latest,atText:formatStoryLocalTime(field.latest.at),
+    briefText:brief,byText:byText(field.latest.by,field.latest.bySelf),versionText:versionText(field.latest.version),
+    offsetText:offsetText(field.latest)}:field.latest,
+    establishedText:field.established?joinText('建立于 '+formatStoryLocalTime(field.establishedAt||''),byText(field.establishedBy||'',field.establishedBySelf)):'建立时间未记录',
+    latestText:field.latest?joinText(brief,byText(field.latest.by,field.latest.bySelf),actionText(field.latest)):'',
+    selfLine:joinText(byText(field.latest?.by||'',field.latest?.bySelf),brief,versionText(field.latest?.version))+
+      (brief||field.latest?.version?' ›':'')};
+}
+/** Same owner-only history action as loadStoryHistory, scoped to one chapter; reads the existing save receipts.
+ *  `before` walks one more 40-receipt window further back, never an unbounded read. */
+export async function loadStoryFieldHistory(storyId:string,chapterId:string,before='',
+  options:{blockId?:string;blocksOnly?:boolean}={}): Promise<StoryFieldHistoryPage> {
+  return measurePerformance('book.field-history',async()=>{
+    if(!usesCloudStorage())return {fields:[],hasMore:false,nextBefore:''};
+    const result=await readStoryState(data=>call('history',{...data,storyId,chapterId,...(before?{before}:{}),
+      ...(options.blockId?{blockId:options.blockId}:{}),...(options.blocksOnly?{blocksOnly:1}:{})})) as
+      {fields?:StoryFieldHistory[];hasMore?:boolean;nextBefore?:string};
+    if(!Array.isArray(result.fields))throw new Error('修改记录暂时加载失败，请重试');
+    return {fields:result.fields.map(decorateField),hasMore:result.hasMore===true,nextBefore:result.nextBefore||''};
+  });
+}
+/** 追溯更早的窗口时按栏合并，已看过的改动不重复出现。 */
+export function mergeFieldHistory(current:StoryFieldHistory[],incoming:StoryFieldHistory[]): StoryFieldHistory[] {
+  const merged=new Map(current.map(field=>[field.key,{...field,changes:[...field.changes]}]));
+  for(const field of incoming){
+    const target=merged.get(field.key);
+    if(!target){merged.set(field.key,field);continue;}
+    const seen=new Set(target.changes.map(change=>change.revisionId+change.action));
+    for(const change of field.changes){
+      const id=change.revisionId+change.action;
+      if(!seen.has(id)){target.changes.push(change);seen.add(id);}
+    }
+  }
+  // 合并后重算展示文案与近→远顺序，避免「最初写下」留在已被替换的中间记录上。
+  return [...merged.values()].map(decorateField);
 }
 
 export { activeStory, current as currentStoryManuscript, history as storyManuscriptHistory, fingerprint as storySourceFingerprint } from '../domain/storyBookCore';

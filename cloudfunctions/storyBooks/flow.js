@@ -1,5 +1,6 @@
 const {revisionAttribution,draftSummary,summarizeChanges}=require('./revisionAttribution');
 const {moduleChanges}=require('./article');
+const {evaluateStoryAccess,grantIdFor}=require('./access');
 const core = require('./core');
 const { measurePerformance } = require('./performance');
 const { ownNamesByAccount } = require('./displayNames');
@@ -31,6 +32,9 @@ const contributionForClient = (memory,member,ownName) => ({
   organizationMode:memory.organizationMode,
   memoryType:memory.memoryType,
   storyTitle:memory.storyTitle,
+  sourceArticleId:memory.sourceArticleId,
+  sourceChapterId:memory.sourceChapterId,
+  sourceBlockId:memory.sourceBlockId,
   relatedMemberIds:memory.relatedMemberIds,
   scope:memory.scope,
   sharedWithMemberIds:memory.sharedWithMemberIds,
@@ -42,6 +46,7 @@ const contributionForClient = (memory,member,ownName) => ({
   deletedAt:memory.deletedAt,
   photoIds:memory.photoIds,
   materialCaptureId:memory.materialCaptureId,
+  ...(memory.sourcePolicyRequired ? {sourcePolicyRequired:true} : {}),
 });
 function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null, now = ()=>new Date().toISOString(), publishLetters} = {}) {
   const memberError = (code,message) => { throw Object.assign(new Error(message),{code}); };
@@ -288,7 +293,7 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     ]);
     // With access enabled, the service's owner check precedes these reads.
     // They only depend on ctx.familyId; keep command/migration ordering unchanged.
-    let family, rows;
+    let family, rows, removedStoryTitles = [];
     if (home || memorySources) {
       const initial = await Promise.all([
         readFamily(),
@@ -300,6 +305,12 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       // Legacy shelves still derive books from personal manuscripts. Keep their
       // full reader until migration is active; a home projection is read-only.
       if (!memorySources && family.storyBooks?.status !== 'active') return load(ctx,{includeMemories,includeMembers,readState});
+      // A deleted story is filtered out of the home projection, but the client
+      // still holds memories carrying its storyTitle. Report the removed titles
+      // as legacy deletedStories entries so those memories cannot derive the
+      // book back into existence on the home page or the shelf.
+      removedStoryTitles = initial[1].filter(story=>story.familyId===ctx.familyId && story.deletedAt)
+        .map(story=>({key:'story:'+story.title,title:story.title,deletedAt:story.deletedAt}));
       const stories = initial[1].filter(story=>story.familyId===ctx.familyId && !story.deletedAt);
       const drafts = await measure('state.query.biography_drafts',()=>Promise.all(stories
         .filter(story=>story.currentRevisionId).map(async story=>{
@@ -326,7 +337,8 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       story.currentRevisionId && !revisionIds.has(story.currentRevisionId)
         ? {...story,orphanedRevisionId:story.currentRevisionId,currentRevisionId:''}
         : story);
-    const state={roomName:family.roomName || '',protagonistName:family.protagonistName || '',members:members.map(memberForClient),contributions,stories:visibleStories,deletedStories:family.deletedStories || [],
+    const state={roomName:family.roomName || '',protagonistName:family.protagonistName || '',members:members.map(memberForClient),contributions,stories:visibleStories,
+      deletedStories:[...(family.deletedStories || []),...removedStoryTitles],
       draft:drafts.find(d=>d.draftType==='family')?.draft,
       draftSourceFingerprint:drafts.find(d=>d.draftType==='family')?.sourceFingerprint || '',
       personalDrafts:Object.fromEntries(drafts.filter(d=>d.draftType==='personal' && d.memberId && d.draft).map(d=>[d.memberId,d.draft])),
@@ -341,17 +353,127 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
   async function state(ctx,event={}) {
     const loaded=await load(ctx,{includeMemories:true,includeMembers:true,readState:true,home:['home','memories'].includes(event.view),keepMemoryHistory:event.view==='memories',memorySources:event.view==='memory-sources'});
     const membersById=new Map(loaded.members.map(member=>[member.id,member]));
-    // 投稿作者显示本人在「我的」里起的称呼；主人自己跳过。所有账号并行读取，失败时静默退回备注名。
+    // 投稿作者与当前本人显示在「我的」里起的称呼；并行读取，失败时静默退回档案名。
     const accountOf=memberId=>membersById.get(memberId)?.role==='owner' ? undefined : loaded.memberAccountIds?.get(memberId);
-    const authorAccounts=[...new Set(loaded.contributions.map(memory=>accountOf(memory.authorMemberId)).filter(Boolean))];
+    const hasOwnerMember=loaded.members.some(member=>member.role==='owner');
+    const authorAccounts=[...new Set([
+      ...loaded.contributions.map(memory=>accountOf(memory.authorMemberId)),
+      ...(hasOwnerMember && ctx.accountId ? [ctx.accountId] : []),
+    ].filter(Boolean))];
     const ownNames=authorAccounts.length
       ? await measurePerformance('state.query.self_names',()=>ownNamesByAccount(repo,authorAccounts))
       : new Map();
+    const ownDisplayName=ctx.accountId ? ownNames.get(ctx.accountId) : '';
+    const members=ownDisplayName
+      ? loaded.members.map(member=>member.role==='owner'
+        ? {...member,name:ownDisplayName,avatarText:Array.from(ownDisplayName)[0] || member.avatarText}
+        : member)
+      : loaded.members;
+    let stories=loaded.storyMigration?.status==='active' ? loaded.stories : loaded.stories.filter(story=>!story.legacy);
+    let manuscriptRevisions=loaded.manuscriptRevisions;
+    // Read-only enrichment for authorized books:
+    // (1) retained copies fill missing draft.introduction & attach sourcePeople/participantCount;
+    // (2) owned books attach participantCount from approved co-authors/readers.
+    if(ctx.principalId && Array.isArray(stories) && stories.length) {
+      let clonedRevs=false, clonedStories=false;
+      const setStoryField=(index,patch)=>{
+        if(!clonedStories){stories=stories.slice();clonedStories=true;}
+        stories[index]={...stories[index],...patch};
+      };
+      const countApproved=async(famId,stId,skipPrincipal)=>{
+        try {
+          const dir=await repo.get('story_invite_indexes',docId(famId,stId));
+          if(!Array.isArray(dir?.ids) || !dir.ids.length)return 0;
+          const principals=new Set();
+          for(const invId of dir.ids) {
+            const inv=await repo.get('story_invitations',invId);
+            if(inv?.status==='approved' && inv.recipientPrincipalId && inv.recipientPrincipalId!==skipPrincipal)principals.add(inv.recipientPrincipalId);
+          }
+          return principals.size;
+        } catch { return 0; }
+      };
+      for(let storyIndex=0; storyIndex<stories.length; storyIndex++) {
+        const story=stories[storyIndex];
+        if(!story.sourcePolicyRequired) {
+          const joined=await countApproved(ctx.familyId,story.id,ctx.principalId);
+          if(joined>0)setStoryField(storyIndex,{participantCount:1+joined});
+          continue;
+        }
+        if(!Array.isArray(story.receivedSources) || !story.receivedSources.length)continue;
+        const revIndex=story.currentRevisionId && Array.isArray(manuscriptRevisions)
+          ? manuscriptRevisions.findIndex(rev=>rev?.id===story.currentRevisionId)
+          : -1;
+        const rev=revIndex>=0 ? manuscriptRevisions[revIndex] : undefined;
+        const needsIntro=Boolean(rev?.draft && rev.draft.introduction===undefined);
+        const sources=[...new Map(story.receivedSources
+          .filter(src=>src?.sourceFamilyId && src?.sourceStoryId)
+          .map(src=>[`${src.sourceFamilyId}:${src.sourceStoryId}`,{sourceFamilyId:src.sourceFamilyId,sourceStoryId:src.sourceStoryId}])).values()];
+        if(sources.length!==1)continue;
+        const {sourceFamilyId,sourceStoryId}=sources[0];
+        const chapterIds=[...new Set(story.receivedSources.map(src=>src?.sourceChapterId).filter(Boolean))];
+        if(!chapterIds.length)continue;
+        try {
+          const [space,sourceStory,grant]=await Promise.all([
+            repo.get('story_principal_spaces',sourceFamilyId),
+            repo.get('stories',docId(sourceFamilyId,sourceStoryId)),
+            repo.get('story_grants',grantIdFor(sourceFamilyId,sourceStoryId,ctx.principalId)),
+          ]);
+          if(space?.status!=='active' || !sourceStory || sourceStory.deletedAt || !grant)continue;
+          if(!evaluateStoryAccess({principalId:ctx.principalId,ownerPrincipalId:space.principalId,story:sourceStory,grant,action:'read',chapterIds}))continue;
+          const sourceRevId=sourceStory.currentRevisionId || story.receivedSources[0].sourceRevisionId;
+          if(!sourceRevId)continue;
+          const sourceRev=await repo.get('biography_drafts',docId(sourceFamilyId,sourceRevId));
+          const intro=sourceRev?.revision?.draft?.introduction;
+          if(needsIntro && typeof intro==='string' && intro.trim()) {
+            if(!clonedRevs){manuscriptRevisions=manuscriptRevisions.slice();clonedRevs=true;}
+            manuscriptRevisions[revIndex]={...rev,draft:{...rev.draft,introduction:intro}};
+          }
+          const allowedChapters=new Set(chapterIds);
+          const srcMemIds=[...new Set((sourceRev?.revision?.draft?.chapters || [])
+            .filter(chapter=>allowedChapters.has(chapter?.id))
+            .flatMap(chapter=>Array.isArray(chapter?.memoryIds) ? chapter.memoryIds : [])
+            .filter(id=>typeof id==='string' && id))].slice(0,30);
+          const [srcMembers,srcMemories,joined]=await Promise.all([
+            repo.all('family_members',sourceFamilyId),
+            srcMemIds.length ? Promise.all(srcMemIds.map(id=>repo.get('memories',docId(sourceFamilyId,id)))) : [],
+            countApproved(sourceFamilyId,sourceStoryId,space.principalId),
+          ]);
+          const peopleIds=new Set(Array.isArray(sourceStory.protagonistMemberIds) ? sourceStory.protagonistMemberIds : []);
+          for(const memory of srcMemories) {
+            if(!memory || memory.deletedAt)continue;
+            for(const id of Array.isArray(memory.relatedMemberIds) ? memory.relatedMemberIds : [])peopleIds.add(id);
+          }
+          const seen=new Set();
+          const sourcePeople=[];
+          const ownerMember=(Array.isArray(srcMembers) ? srcMembers : []).find(member=>member && !member.deletedAt && member.role==='owner');
+          if(ownerMember?.name) {
+            const ownerName=String(ownerMember.name).trim();
+            if(ownerName) {
+              seen.add(ownerName);
+              sourcePeople.push({name:ownerName,relation:'原作者',avatarText:ownerMember.avatarText || Array.from(ownerName)[0] || '作'});
+            }
+          }
+          for(const member of (Array.isArray(srcMembers) ? srcMembers : [])) {
+            if(!member || member.deletedAt || !peopleIds.has(storedMemberId(member)))continue;
+            const name=String(member.name || '').trim();
+            if(!name || seen.has(name))continue;
+            seen.add(name);
+            sourcePeople.push({name,relation:String(member.relation || ''),avatarText:member.avatarText || Array.from(name)[0] || '忆'});
+          }
+          setStoryField(storyIndex,{
+            participantCount:Math.max(2,1+joined),
+            ...(sourcePeople.length ? {sourcePeopleCount:sourcePeople.length,sourcePeople} : {}),
+          });
+        } catch {
+          // Read-only enrichment must never block loading the owner's room state.
+        }
+      }
+    }
     return {
       roomStateVersion:1,
       roomName:loaded.roomName,
       protagonistName:loaded.protagonistName,
-      members:loaded.members,
+      members,
       contributions:loaded.contributions.map(memory=>contributionForClient(memory,membersById.get(memory.authorMemberId),ownNames.get(accountOf(memory.authorMemberId)))),
       draft:loaded.draft,
       draftSourceFingerprint:loaded.draftSourceFingerprint,
@@ -359,8 +481,8 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       personalDraftSourceFingerprints:loaded.personalDraftSourceFingerprints,
       deletedStories:loaded.deletedStories,
       storyMigration:loaded.storyMigration,
-      stories:loaded.storyMigration?.status==='active' ? loaded.stories : loaded.stories.filter(story=>!story.legacy),
-      manuscriptRevisions:loaded.manuscriptRevisions,
+      stories,
+      manuscriptRevisions,
     };
   }
   async function recoverCompletedMigration(ctx) {
@@ -388,6 +510,13 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     // Saving edits only needs current manuscripts. Keep all memory provenance,
     // and point-read the submitted revision ID to preserve collision rejection.
     const writesManuscript=input.action==='save' || input.action==='create' && Boolean(input.revision);
+    const bounded=writesManuscript && !input.restoreRevisionId;
+    // Linking memories, renaming a book, or creating an EMPTY book only changes
+    // one book's metadata. Those actions need stories, current manuscripts and
+    // current memories, not every historical draft; a full read outgrows the
+    // 20s function limit. Migration state, collision checks and idempotency all
+    // still run below on the same bounded projection.
+    const metadataOnly=input.action==='link' || input.action==='update' || (input.action==='create' && !input.revision);
     // Soft deletion changes only this book's metadata. Never fetch every
     // manuscript and memory just to mark one book deleted.
     let previous;
@@ -398,7 +527,7 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       ]);
       previous={storyMigration:family?.storyBooks,stories:story?.familyId===ctx.familyId && story.id===input.storyId ? [story] : [],manuscriptRevisions:[]};
     } else {
-      previous=await load(ctx,{home:writesManuscript && !input.restoreRevisionId,keepMemoryHistory:true});
+      previous=await load(ctx,{home:bounded || metadataOnly,keepMemoryHistory:bounded});
     }
     if(writesManuscript && typeof input.revision?.id==='string') {
       const existing=await repo.get('biography_drafts',docId(ctx.familyId,input.revision.id));
@@ -623,7 +752,9 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     });
   }
   async function aiContext(ctx,event) {
-    const loaded=await load(ctx),story=core.activeStory(loaded,event.storyId);
+    // AI context needs the current manuscript and current memory text only.
+    // Reading every historical draft here times out on established accounts.
+    const loaded=await load(ctx,{home:true}),story=core.activeStory(loaded,event.storyId);
     if(loaded.storyMigration?.status!=='active')throw new Error('故事库尚未准备好');
     assertLegacyWritable(story,core.current(loaded,story.id).draft);
     if(story.writingMode!=='creative' && event.purpose!=='image')throw new Error('这本书当前使用客观记录');
