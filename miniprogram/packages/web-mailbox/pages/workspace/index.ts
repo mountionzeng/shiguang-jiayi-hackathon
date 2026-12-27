@@ -1,4 +1,5 @@
 import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
+import { storySharing } from "../../../../services/storySharing";
 type Chapter = { scope?: string; id: number; title: string; version: number };
 type Clip = {
   shot?: number;
@@ -82,6 +83,20 @@ const timed = <T extends { startMs?: number }>(item: T) => ({
   ...item,
   time: clock(item.startMs),
 });
+// The update service returns one latest letter and one track per active relationship.
+function peopleFor(r: Result) {
+  const letters = new Map(r.letters.map(letter => [letter.threadId, letter]));
+  const tracks = new Map(r.tracks.map(track => [track.id, track]));
+  return (r.preferences ?? []).map(person => {
+    const track = tracks.get(person.threadId);
+    return {
+      ...person,
+      letter: letters.get(person.threadId) ?? null,
+      clips: track?.clips.map(timed) ?? [],
+      assets: track?.assets ?? [],
+    };
+  });
+}
 type Line = { startMs: number; endMs: number; time: string; text: string; shot: number; cue: number };
 
 // Exported shot positions take priority over the editable timeline. Keep cue indexes
@@ -161,9 +176,9 @@ Page({
     filmEndMs: 0,
     filmNotice: "",
     player: null as Clip | null,
-    preferences: [] as Preference[],
-    letters: [] as Letter[],
-    tracks: [] as Track[],
+    people: [] as ReturnType<typeof peopleFor>,
+    accessId: "",
+    accessNote: "",
     entryId: "",
     review: [] as Review[],
   },
@@ -248,11 +263,11 @@ Page({
       assets: [],
       cuts: [],
       shots: [],
-      letters: [],
-      tracks: [],
+      people: [],
+      accessId: "",
+      accessNote: "",
       review: [],
       entryId: "",
-      preferences: [],
       notice: "",
     });
   },
@@ -288,7 +303,7 @@ Page({
     if (!quiet) this.setData({ notice: "", loaded: false });
     try {
       const film = section === "media" ? readBookFilmState(this.ref).catch(() => null) : null;
-      const info = section === "media" && !this.data.title
+      const info = section !== "read" && !this.data.title
         ? this.request("read").catch(() => null) : null;
       const r = await this.request(section);
       if (seq !== this.epoch) return;
@@ -356,16 +371,19 @@ Page({
         });
         for (const cue of r.cues) if (this.restore(cue.id)) break;
       } else {
+        const story = await info;
+        if (seq !== this.epoch) return;
+        const people = peopleFor(r);
         this.setData({
           loaded: true,
-          unread: r.letters.some((letter) => !letter.seen),
-          preferences: r.preferences ?? [],
-          letters: r.letters,
-          tracks: r.tracks.map((t) => ({ ...t, clips: t.clips.map(timed) })),
+          title: story?.title || this.data.title,
+          unread: people.some(p => p.letter && !p.letter.seen),
+          people,
           timelineVersion: r.version,
           entryId: "",
           review: [],
         });
+        if (!quiet) await this.checkPeopleAccess(seq);
       }
     } catch (err) {
       if (seq === this.epoch) {
@@ -376,6 +394,26 @@ Page({
         });
       }
     }
+  },
+  async checkPeopleAccess(seq: number) {
+    // Only the book service can confirm invitation rights. A web reference,
+    // display name or existing video collaboration alone grants no access.
+    let accessId = "", accessNote = "";
+    try {
+      const book = await storySharing.people(this.ref);
+      if (book.bookPeople && book.story.id === this.ref) accessId = book.story.id;
+      else accessNote = "这部作品还没有关联人物权限。";
+    } catch (error) {
+      accessNote = (error as {code?: string})?.code === "STORY_ACCESS_DISABLED"
+        ? "当前环境未开放新邀请。"
+        : "暂时无法核对邀请权限，请下拉重试。";
+    }
+    if (this.epoch === seq && this.data.section === "updates")
+      this.setData({ accessId, accessNote });
+  },
+  openPeople() {
+    if (this.data.section !== "updates" || !this.data.accessId || this.data.accessId !== this.ref) return;
+    wx.navigateTo({ url: "/pages/room/room?storyId=" + encodeURIComponent(this.data.accessId) });
   },
   section(e: Tap) {
     if (this.data.editing || this.data.busy) return;
@@ -699,7 +737,7 @@ Page({
   },
   async review(e: Tap) {
     if (this.data.busy) return;
-    const letter = this.data.letters[e.currentTarget.dataset.index];
+    const letter = this.data.people.find(p => p.threadId === e.currentTarget.dataset.thread)?.letter;
     if (!letter) return;
     const seq = ++this.epoch;
     this.setData({ busy: true, notice: "", entryId: "", review: [] });
