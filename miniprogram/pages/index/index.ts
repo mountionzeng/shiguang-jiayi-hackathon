@@ -1,3 +1,4 @@
+import { loadWebShelf, sortByRecent } from "../../services/webShelf";
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
 import { loadCurrentAccount } from '../../services/accountService';
 import { sharedReadPath, storySharing, type FriendLetter, type SharedBook } from '../../services/storySharing';
@@ -73,6 +74,7 @@ interface BookSlideView {
   sharedFamilyId?: string;
   sharedStoryId?: string;
   web?: boolean;
+  updatedAt?: string;
   memoryCount: number;
   chapterCount: number;
   peopleCount: number;
@@ -198,6 +200,7 @@ function bookSlidesFor(input: {
       manuscriptMemberId: story.manuscriptMemberId ?? "",
       coverImageId: story.coverImageId ?? coverStory?.coverImageId ?? "",
       coverUrl: "",
+      updatedAt: story.latestAt || "",
       memoryCount: story.memoryIds.length,
       chapterCount: story.chapterCount,
       peopleCount: coverStory?.participantCount ?? Math.max(peopleCountFor(memories, input.activeMemberIds), coverStory?.sourcePeopleCount ?? 0),
@@ -262,6 +265,11 @@ function sharedBookSlides(books: SharedBook[]): BookSlideView[] {
 
 function mergeBookSlides(owned: BookSlideView[], shared: BookSlideView[]): BookSlideView[] {
   const onlyEmptyLoose = owned.length === 1 && owned[0].key === "loose" && owned[0].memoryCount === 0;
+  if (shared.some(slide => slide.web)) {
+    // 全部作品按最近修改时间混排，不区分来源；空的临时本子留在最后。
+    const empty = onlyEmptyLoose ? owned : [];
+    return [...sortByRecent([...(onlyEmptyLoose ? [] : owned), ...shared], slide => slide.updatedAt ?? ""), ...empty];
+  }
   return onlyEmptyLoose && shared.length ? [...shared, ...owned] : [...owned, ...shared];
 }
 
@@ -462,27 +470,12 @@ Page({
   webKey: "",
   async refreshWebShelf() {
     const seq = ++this.webSequence;
-    const books = new Map<string,BookSlideView>();
-    let offset = 0;
-    try {
-      do {
-        const response = await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace",command:{op:"shelf",offset}}});
-        if (seq !== this.webSequence) return;
-        const page = response.result as {status:string;books?:{ref:string;title:string}[];nextOffset?:number|null};
-        if (page?.status === "unlinked") { books.clear(); break; }
-        if (page?.status !== "ok" || !Array.isArray(page.books)) throw new Error("shelf_unavailable");
-        for (const {ref,title} of page.books) {
-          if (!/^story-web-[1-9]\d*-[a-f0-9]{32}$/.test(ref)) continue;
-          books.set(ref,{web:true,key:ref,title,subtitle:"我的网页稿",storyTitle:"",storyKey:"",storyId:ref,
-            manuscriptMemberId:"",coverImageId:"",coverUrl:"",memoryCount:0,chapterCount:0,peopleCount:0});
-        }
-        if (!page.nextOffset || page.nextOffset<=offset) break;
-        offset = page.nextOffset;
-      } while (offset);
-    } catch { books.clear(); }
+    const books = await loadWebShelf(async offset =>
+      (await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace",command:{op:"shelf",offset}}})).result);
     if(seq!==this.webSequence)return;
-    if(!books.has(this.webKey))this.webKey="";
-    this.webSlides = [...books.values()];
+    this.webSlides = books.map(({ref,title,updatedAt}): BookSlideView => ({web:true,key:ref,title,subtitle:"",storyTitle:"",storyKey:"",storyId:ref,
+      manuscriptMemberId:"",coverImageId:"",coverUrl:"",updatedAt,memoryCount:0,chapterCount:0,peopleCount:0}));
+    if(!this.webSlides.some(book=>book.key===this.webKey))this.webKey="";
     this.applyBooksAndLetters(this.webKey || undefined);
   },
   openWebBook(section = "read", requested?: string) {

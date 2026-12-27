@@ -1,0 +1,43 @@
+// 网页作品书架：首页书架与「人生之书」读取同一份列表，按最近修改时间混排。
+export interface WebShelfBook { ref: string; title: string; updatedAt: string }
+
+const REF = /^story-web-[1-9]\d*-[a-f0-9]{32}$/;
+const MAX_PAGES = 20;
+
+export function parseWebShelfPage(page: unknown): { unlinked: boolean; books: WebShelfBook[]; next: number | null } {
+  const value = page as { status?: string; books?: unknown; nextOffset?: number | null } | undefined;
+  if (value?.status === "unlinked") return { unlinked: true, books: [], next: null };
+  if (value?.status !== "ok" || !Array.isArray(value.books)) throw new Error("shelf_unavailable");
+  const books: WebShelfBook[] = [];
+  for (const item of value.books as Array<{ ref?: unknown; title?: unknown; updatedAt?: unknown }>) {
+    if (typeof item?.ref !== "string" || !REF.test(item.ref)) continue;
+    books.push({
+      ref: item.ref,
+      title: typeof item.title === "string" && item.title ? item.title : "未命名故事",
+      updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : "",
+    });
+  }
+  return { unlinked: false, books, next: typeof value.nextOffset === "number" ? value.nextOffset : null };
+}
+
+/** Reads every page of the signed-in account's web works. Failure returns [] so native works still show. */
+export async function loadWebShelf(call: (offset: number) => Promise<unknown>): Promise<WebShelfBook[]> {
+  const books = new Map<string, WebShelfBook>();
+  try {
+    let offset = 0;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = parseWebShelfPage(await call(offset));
+      if (result.unlinked) return [];
+      for (const book of result.books) books.set(book.ref, book);
+      if (!result.next || result.next <= offset) break;
+      offset = result.next;
+    }
+  } catch { return []; }
+  return [...books.values()];
+}
+
+/** Newest first. Rows without a time keep their relative order after dated ones. */
+export function sortByRecent<T>(rows: T[], timeOf: (row: T) => string): T[] {
+  return rows.map((row, index) => ({ row, index, time: Date.parse(timeOf(row)) || 0 }))
+    .sort((a, b) => b.time - a.time || a.index - b.index).map(item => item.row);
+}

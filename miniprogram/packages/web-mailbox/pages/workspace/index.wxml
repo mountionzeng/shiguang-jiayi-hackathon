@@ -10,7 +10,7 @@
   </view>
 </template>
 <view class="workspace">
-  <view class="eyebrow">拾光家忆　 /　我的网页稿</view>
+  <view class="eyebrow">拾光家忆</view>
   <view class="heading serif">{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '共创记录' : '我的故事')}}</view>
   <view wx:if="{{!editing}}" class="tabs">
     <button data-section="read" class="{{section === 'read' ? 'active' : ''}}" bindtap="section">正文</button>
