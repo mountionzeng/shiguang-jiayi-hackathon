@@ -3,7 +3,7 @@ import { takeBookPeople } from '../../services/bookPeopleEntry';
 import { invalidatePendingReturns } from '../../services/storyReturnsInbox';
 
 interface PersonRow { key:string; memberId:string; invitationId:string; name:string; avatar:string; relation:string; label:string; isOwner:boolean; roleType:'author'|'reader' }
-const label=(inv:Invitation)=>inv.status==='approved'?(inv.member?.active?'已加入':'权限已关闭'):
+const label=(inv:Invitation)=>inv.status==='approved'?(inv.member?.active?(inv.returnedFilm?'有回传成片':'已加入'):'权限已关闭'):
   ({pending:inv.applicants?.some(a=>a.status==='pending')?'待核对接收人':'等待本人加入',expired:'邀请已过期',revoked:'邀请已撤销'}[inv.status] || '待确认');
 const roleFor=(person:BookPerson,invitations:Invitation[]):'author'|'reader'=>{
   if(person.isOwner || person.roleType==='author')return 'author';
@@ -14,7 +14,8 @@ const roleFor=(person:BookPerson,invitations:Invitation[]):'author'|'reader'=>{
 const rows=(people:BookPerson[],invitations:Invitation[]):PersonRow[]=>[
   ...people.filter(person=>person.isOwner || person.relation!=='自己').map(person=>{
     const roleType=roleFor(person,invitations);
-    const base=person.isOwner?'主笔':person.roleType==='author'?'作者':
+    const base=invitations.some(inv=>inv.memberId===person.id && inv.returnedFilm && inv.member?.active)?'有回传成片':
+      person.isOwner?'主笔':person.roleType==='author'?'作者':
       invitations.some(inv=>inv.memberId===person.id && inv.member?.active)?(roleType==='author'?'作者 · 已加入':'读者 · 已加入'):
       invitations.some(inv=>inv.memberId===person.id && inv.status==='pending' && inv.applicants?.some(a=>a.status==='pending'))?'待核对接收人':
       invitations.some(inv=>inv.memberId===person.id && inv.status==='pending')?'等待本人加入':'尚未邀请';
@@ -40,6 +41,7 @@ Component({
   data:{title:'这本书的人物',people:[] as PersonRow[],authorRows:[] as PersonRow[],readerRows:[] as PersonRow[],candidateRows:[] as PersonRow[],isCopyView:false,loading:false,busy:false,ready:false,notice:'',detail:false,
     name:'',relation:'',memberId:'',isOwner:false,isNew:false,editing:false,active:false,pending:false,inactive:false,copy:false,copyAvailable:false,
     push:false,receive:true,prefsReady:false,web:false,requests:[] as Invitation['applicants'],
+    offerId:'',previewUrl:'',
     chapters:[] as Array<{id:string;title:string;checked:boolean}>,allChaptersChecked:false,emptyHint:[] as string[],records:[] as Array<{id:string;label:string}>,selectedInvitationId:'',shareReady:false,candidates:[] as BookPerson[],
   accessStoryId:'',familyId:'',sourceStoryId:'',epoch:0,hidden:false,shareToken:'',model:null as ManagedBookPeople|null,focusedOnce:false },
   methods: {
@@ -50,6 +52,7 @@ Component({
   },
   onShow(){this.data.hidden=false;void this.refresh();},
   onHide(){this.data.hidden=true;this.data.epoch++;this.data.shareToken='';this.data.familyId='';this.data.sourceStoryId='';this.data.model=null;this.data.focusedOnce=false;
+    this.setData({offerId:'',previewUrl:''});
     this.setData({title:'这本书的人物',people:[],authorRows:[],readerRows:[],candidateRows:[],isCopyView:false,chapters:[],allChaptersChecked:false,emptyHint:[],records:[],candidates:[],ready:false,detail:false,shareReady:false,busy:false,loading:false,name:'',relation:'',notice:'',push:false,receive:true,prefsReady:false});},
   onUnload(){this.onHide();},
   notify(notice:string,toast?:string){this.setData({notice});wx.showToast?.({title:toast || notice,icon:'none'});},
@@ -82,7 +85,8 @@ Component({
     const row=this.data.people.find(item=>item.key===key) || rows(this.data.candidates,[]).find(item=>item.key===key);
     if(!row || !this.data.model)return;
     const invitations=this.data.model.invitations.filter((inv:Invitation)=>row.memberId?inv.memberId===row.memberId:inv.invitationId===row.invitationId);
-    const current=invitations.find((inv:Invitation)=>inv.member?.active) || invitations.find((inv:Invitation)=>inv.status==='pending') || invitations[0];
+    const current=invitations.find((inv:Invitation)=>inv.returnedFilm && inv.member?.active) ||
+      invitations.find((inv:Invitation)=>inv.member?.active) || invitations.find((inv:Invitation)=>inv.status==='pending') || invitations[0];
     this.data.shareToken='';
     // 先算好这一份邀请的章节与偏好，再展开详情；否则详情条件块会以空章节
     // 初次渲染，残留「先回到书里保存一个章节」与勾选框同时出现。
@@ -100,8 +104,36 @@ Component({
     const allChaptersChecked=rows.length>0 && rows.every(chapter=>chapter.checked);
     this.setData({selectedInvitationId:id,active,pending:inv?.status==='pending',inactive:inv?.status==='approved' && !active,copy:active?inv?.member?.permissions?.copy===true:inv?.permissions?.copy===true,
       push:inv?.myPrefs?.push==='auto',receive:inv?.myPrefs?.receive!==false,prefsReady:active && !!inv?.myPrefs,
+      offerId:active && inv?.returnedFilm || '',previewUrl:'',
       requests:this.data.web ? (inv?.applicants||[]).filter(a=>a.status==='pending') : [],
       chapters:rows,allChaptersChecked,emptyHint});
+  },
+  async reviewFilm(event:RowEvent){
+    const d=this.data,op=event.currentTarget.dataset.key;
+    if(op!=='preview' && op!=='adopt' && op!=='decline')return;
+    if(!d.web||!d.ready||d.busy||!d.active||!d.receive||!d.offerId||!d.detail||(!d.previewUrl && op==='adopt'))return;
+    const {epoch,selectedInvitationId,offerId}=d;
+    const current=()=>!d.hidden && d.epoch===epoch && selectedInvitationId===d.selectedInvitationId && d.offerId===offerId;
+    this.setData({busy:true,notice:''});
+    try{
+      const result=await storySharing.reviewFilm(d.familyId,d.accessStoryId,selectedInvitationId,offerId,op);
+      if(!current())return;
+      if(op==='preview'){
+        if(!result.url?.startsWith('https://'))throw new Error('暂时无法预览这版成片。');
+        this.setData({previewUrl:result.url});
+        return;
+      }
+      if(!result.ok)throw new Error('请刷新后核对处理结果。');
+      const inv=d.model?.invitations.find((item:Invitation)=>item.invitationId===selectedInvitationId);
+      if(inv && d.model){
+        delete inv.returnedFilm;
+        const people=rows(d.model.people,d.model.invitations);
+        this.setData({people,...splitGroups(people)});
+      }
+      this.setData({offerId:'',previewUrl:''});
+      this.notify(op==='adopt'?'已加入本作品的视频素材，原剪辑不变。':'已略过，双方的作品不变。');
+    }catch(error){if(current())this.notify(op==='adopt'?'尚未确认保存结果，请重试采用。同一版只保存一次。':error instanceof Error?error.message:'处理失败，请刷新重试。');}
+    finally{if(!d.hidden && d.epoch===epoch)this.setData({busy:false});}
   },
   async confirmPerson(event:RowEvent){
     const d=this.data,epoch=d.epoch,invite=d.selectedInvitationId;
@@ -124,7 +156,7 @@ Component({
     const person=this.data.candidates[Number(event.detail.value)];if(!person)return;
     this.openPerson({currentTarget:{dataset:{key:'person:'+person.id}}});
   },
-  back(){if(this.data.busy)return;this.data.shareToken='';this.setData({detail:false,shareReady:false,notice:''});},
+  back(){if(this.data.busy)return;this.data.shareToken='';this.setData({detail:false,shareReady:false,notice:'',offerId:'',previewUrl:''});},
   editPerson(){if(!this.data.busy)this.setData({editing:true});},
   enterName(event:WechatMiniprogram.Input){this.setData({name:event.detail.value});},
   enterRelation(event:WechatMiniprogram.Input){this.setData({relation:event.detail.value});},
@@ -156,7 +188,10 @@ Component({
       if(result.ok!==true)throw new Error('暂未确认保存结果，请刷新核对。');
       const inv=this.data.model?.invitations.find((item:Invitation)=>item.invitationId===id);
       if(inv?.myPrefs)Object.assign(inv.myPrefs,field==='push'?{push:value?'auto':'ask'}:{receive:value});
-      if(field==='receive')invalidatePendingReturns();
+      if(field==='receive'){
+        invalidatePendingReturns();
+        if(!value)this.setData({previewUrl:''});
+      }
       this.setData({notice:field==='push'?(value?'已开启推送我的更新。':'已关闭推送我的更新。'):(value?'已接收对方更新。':'已暂停接收更新提醒。')});
     }catch(error){if(!this.data.hidden && epoch===this.data.epoch)
       this.setData({...(field==='push'?{push:before}:{receive:before}),
@@ -205,6 +240,7 @@ Component({
           {read:true,edit:inv?.member?.permissions.edit===true,copy:this.data.copyAvailable && this.data.copy},chapterIds);
         if(this.data.hidden || epoch!==this.data.epoch)return;
         if(inv?.member){inv.member.chapterIds=chapterIds;inv.member.permissions.copy=this.data.copyAvailable && this.data.copy;}
+        if(this.data.offerId){this.setData({busy:false,offerId:'',previewUrl:''});await this.refresh();return;}
         if(this.data.model){const nextRows=rows(this.data.model.people,this.data.model.invitations);this.setData({people:nextRows,...splitGroups(nextRows)});}
         this.notify(this.data.web?'所选内容的权限已保存。':'章节权限已保存，马上生效。','权限已保存');
       }else{

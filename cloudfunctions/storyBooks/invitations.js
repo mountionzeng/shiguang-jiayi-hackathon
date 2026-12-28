@@ -228,6 +228,9 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
             expiresAtMs:inv.expiresAtMs, chapterIds:inv.chapterIds, permissions:inv.permissions,
             applicants:inv.applicants.map(a=>({applicantId:a.id,displayName:a.displayName,verificationCode:story.webBook?'':a.verificationCode,status:a.status})),
             ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(linked ? {name:linked.name} : {})} } : {}),
+            ...(story.webBook && ctx.principalId===inv.ownerPrincipalId && inv.status==='approved' &&
+              inv.returnedFilm && sides.ownerPrefs.receive && sides.recipientPrefs.push!=='off'
+              ? {returnedFilm:inv.returnedFilm.id} : {}),
             ...(inv.status === 'approved' && myPrefs ? { myPrefs } : {}) });
         }
         return { story:{id:story.id,title:story.title}, chapters:chapters.map(c=>({id:c.id,title:c.title})), invitations,
@@ -360,6 +363,10 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
       if (!chapterIds(scope) || scope.some(chapterId => !chapters.some(chapter => chapter.id === chapterId))) fail();
       const gid = grantIdFor(inv.familyId, inv.storyId, inv.recipientPrincipalId), grant = await tx.get('story_grants', gid);
       if (grant?.status !== 'active' || grant.invitationId !== id) fail();
+      if (inv.returnedFilm && (!next.copy || !scope.includes(inv.returnedFilm.filmId))) {
+        delete inv.returnedFilm;
+        await tx.set('story_invitations',id,inv);
+      }
       await tx.set('story_grants', gid, { ...grant, version:grant.version + 1, scope:{ type:'chapters', chapterIds:[...scope] },
         permissions:{ read:true, forward:false, edit:next.edit === true, copy:next.copy === true, publish:false } });
       return { ok:true };

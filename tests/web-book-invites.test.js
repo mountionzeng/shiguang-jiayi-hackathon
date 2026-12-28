@@ -119,6 +119,58 @@ test("web invitation binds one verified applicant and only the selected export",
   await assert.rejects(call("friend", "sharedRead", base));
   assert.equal(tables.has("stories:family_owner_" + storyId), false);
 });
+test("film returns bind the retained project, recipient, version, delivery settings and live grant",async()=>{
+  const ref="story-web-2-"+"b".repeat(32);
+  const stamp=1798378191742;
+  const {call,create}=setup({
+    sharedReadFamilyIds:["family_owner","family_friend"],
+    keepFilm:async()=>({ref}),
+    webFilm:async(ctx,id,at)=>{
+      const original=ctx.OPENID==="owner";
+      assert.equal(id,original?storyId:ref);
+      const createdAt=original?1795935931786:stamp;
+      return {versions:[{createdAt,durationSec:12}],film:{exportedAt:at??createdAt,url:"https://test.invalid/"+createdAt,storyboard:["private"]}};
+    }
+  });
+  const {token,invitationId}=await create([video],{permissions:{read:true,copy:true}});
+  const {applicantId,verificationCode}=await call("friend","inviteAccept",{token});
+  await call("owner","inviteDecide",{...base,invitationId,applicantId,verificationCode,decision:"approve"});
+  const send=(fields={})=>call("friend","filmReturn",{...base,filmId:video,op:"send",exportedAt:stamp,confirmed:true,...fields});
+  const prefs=(who,patch)=>call(who,"inviteSetPrefs",{...base,invitationId,prefs:patch});
+  const manage=async()=>(await call("owner","inviteManage",{...base,includePeople:true})).invitations[0];
+  await assert.rejects(send({ref}));
+  await call("friend","keepGrantedFilm",{...base,filmId:video});
+  assert.equal((await call("friend","sharedRead",base)).chapters[0].hasFilmCopy,true);
+  await assert.rejects(send({confirmed:false}));
+  await assert.rejects(send({exportedAt:stamp+1}));
+  await prefs("owner",{receive:false});
+  await assert.rejects(send());
+  await prefs("owner",{receive:true});
+  await prefs("friend",{push:"off"});
+  await assert.rejects(send());
+  await prefs("friend",{push:"ask"});
+  const concurrent=await Promise.allSettled([send(),send()]);
+  assert.equal(concurrent.filter(v=>v.status==="fulfilled").length,1);
+  const listed=await manage(),offerId=listed.returnedFilm;
+  assert.ok(offerId);
+  assert.doesNotMatch(JSON.stringify(listed),/story-web-2|https:|private/);
+  const view=(who="owner",op="preview")=>call(who,"filmReturn",{...base,op,offerId,invitationId});
+  await assert.rejects(view("friend"));
+  await assert.rejects(view("other"));
+  await prefs("owner",{receive:false});
+  assert.equal((await manage()).returnedFilm,undefined);
+  await assert.rejects(view());
+  await prefs("owner",{receive:true});
+  assert.deepEqual(await view(),{url:"https://test.invalid/"+stamp});
+  await view("owner","decline");
+  await send();
+  await assert.rejects(view());
+  const next=(await manage()).returnedFilm;
+  await call("owner","inviteSetAccess",{...base,invitationId,chapterIds:[video],permissions:{read:true,copy:false}});
+  await assert.rejects(send());
+  await assert.rejects(call("owner","filmReturn",{...base,op:"preview",offerId:next,invitationId}));
+  assert.equal((await manage()).returnedFilm,undefined);
+});
 test("bound person alone can accept and keep a separate text draft", async () => {
   const { call, create, tables, friend } = setup();
   tables.set("family_members:family_owner_person", {
