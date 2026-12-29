@@ -65,7 +65,7 @@ test("选段后还是同一条浮条：小忆常驻，标题下两排按钮已�
   assert.ok(!bookWxml.includes('class="article-audio-tools"'), "标题下转音乐/有声书已移入顶栏 ⋯");
   assert.ok(!bookWxml.includes('class="article-memory-actions"'), "加入记忆/进入记忆已移入顶栏 ⋯");
   assert.ok(bookWxml.includes('class="article-dock-tools"'), "浮条右侧工具区同时承载小忆与选中操作");
-  assert.ok(bookWxml.includes('compact="{{!!(excerptText || excerptSavedId) || multiSelect}}"'), "应把选段态与多选态都传给编辑器，多选时底部「＋ 添加图片」也收起");
+  assert.ok(bookWxml.includes('compact="{{multiSelect}}"'), "仅多选态收起文末三枚操作，单选与常态均可直达");
   assert.ok(editorWxml.includes('<button wx:if="{{!compact}}" class="article-add"'), "＋添加图片按选段态收起");
   assert.ok(editorTs.includes("compact: {type:Boolean,value:false}"), "编辑器应声明 compact 属性");
 });
