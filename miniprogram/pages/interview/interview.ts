@@ -38,7 +38,7 @@ import {requestWritingSearch, writingSearchContext, isWritingSearchRequest, edit
 import { generateInterviewPrompt } from "../../services/interviewService";
 import { organizeInlineAnswer, organizeMemory } from "../../services/memoryOrganizerService";
 import { hasAiConsent } from "../../services/aiConsent";
-import { buildExternalMaterialTranscript, CAPTURE_ORGANIZE_INSTRUCTION, extractReadableEvidence } from "../../services/xiaoyiExternalMaterial";
+import { buildExternalMaterialTranscript, CAPTURE_ORGANIZE_INSTRUCTION, extractReadableEvidence, readOrPromptExternalText } from "../../services/xiaoyiExternalMaterial";
 import {
   askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, xiaoyiMessagesAppend,
@@ -1178,12 +1178,10 @@ Page({
   async pasteCaptureText() {
     if (this.data.captureReadOnly || this.data.captureBusy || this.data.importing || this.data.captureDraft?.submitted) return;
     try {
-      const result = await new Promise<{ data: string }>((resolve, reject) =>
-        wx.getClipboardData({ success: resolve, fail: reject }));
-      if (this.interviewUnloaded) return;
-      const text = String(result?.data || "").trim();
+      const text = await readOrPromptExternalText();
+      if (text === null || this.interviewUnloaded) return;
       if (!text) {
-        this.setData({ captureError: "剪贴板里还没有文字，先复制一段再点。" });
+        this.setData({ captureError: "还没有输入或粘贴文字。" });
         return;
       }
       if (!this.data.captureDraft) await this.stageCapture([]);
@@ -1199,9 +1197,7 @@ Page({
       await storeCaptureDraft(draft);
       if (!this.interviewUnloaded) this.setData({ captureDraft: { ...draft }, captureError: "" });
     } catch (error) {
-      const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || "");
-      if (/cancel/i.test(msg)) return;
-      if (!this.interviewUnloaded) this.setData({ captureError: error instanceof Error ? error.message : "剪贴板暂时无法读取，也可以直接粘贴到输入框。" });
+      if (!this.interviewUnloaded) this.setData({ captureError: error instanceof Error ? error.message : "暂时无法添加这段文字，也可以直接粘贴到输入框。" });
     }
   },
   async removeCaptureText() {
@@ -1355,6 +1351,7 @@ Page({
         transcript,
         memoryType: 'note',
         writingMode: 'compose',
+        articleLength: 'medium',
         writingInstruction: CAPTURE_ORGANIZE_INSTRUCTION,
       });
       if (this.interviewUnloaded) return;
