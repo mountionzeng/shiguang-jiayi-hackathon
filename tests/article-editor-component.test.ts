@@ -254,7 +254,7 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.equal(textareas[0].includes(binding), true);
   assert.ok(!textareas[0].includes('|| !!reorderId'), 'must not toggle textarea disabled mid-touch during reorder');
   assert.match(template, /bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="cancelReorder"/, 'static touch listeners stay attached for active drag');
-  assert.match(template, /class="reorder-handle"[^>]*catchtouchstart="startReorderHandle" catchtouchmove="moveReorder" catchtouchend="endReorder" catchtouchcancel="cancelReorder"/);
+  assert.ok(!template.includes('reorder-handle'), 'long-press alone moves blocks without an extra grip handle');
   assert.match(template, /class="move-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
@@ -320,7 +320,7 @@ test('revealFocusedBlock measures the active textarea for keyboard occlusion and
   assert.equal(context.revealFocusedBlock(), false);
 });
 
-test('long-pressing any text, image, or audio block (or dragging its grip) reorders vertically without keyboard interference', async () => {
+test('long-pressing any text, image, or audio block reorders vertically without keyboard interference', async () => {
   const { context, events } = await caretEditor();
   const { addArticlePhoto, insertArticleAudioAfter } = await import('../miniprogram/services/articleModules');
   const base = articleChapter({ id: 'chapter-reorder-ui', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }] });
@@ -368,9 +368,9 @@ test('long-pressing any text, image, or audio block (or dragging its grip) reord
     assert.equal(context.data.current.content[2].blockId, a.blockId, 'original blockId is preserved after reordering');
     assert.equal(events.filter(item => item.name === 'change').length, 1);
 
-    // Audio block starts anchored after `a` (now at index 3). Drag it UP via the left-edge grip to after `b` (index 0).
+    // Audio block starts anchored after `a` (now at index 3). Long-press it and drag UP to after `b` (index 0).
     const movedAudio = context.data.pages[0].modules.find((m: any) => m.kind === 'audio');
-    context.startReorderHandle({ currentTarget: { dataset: { id: movedAudio.id } }, touches: [{ clientY: 390 }] });
+    context.beginMerge({ currentTarget: { dataset: { id: movedAudio.id, block: '' } }, touches: [{ clientY: 390 }] });
     assert.equal(context.data.reorderId, movedAudio.id);
     reorderQueries[1]([{ top: 60, height: 80 }, { top: 150, height: 120 }, { top: 280, height: 80 }, { top: 370, height: 48 }]);
     context.moveReorder({ changedTouches: [{ clientY: 70 }] });
@@ -396,6 +396,82 @@ test('long-pressing any text, image, or audio block (or dragging its grip) reord
     assert.equal(context.data.multiSelect, true);
     assert.deepEqual(context.data.mergeIds, [a.blockId, b.blockId]);
   } finally { (globalThis as any).wx = previous; }
+});
+
+test('scroll-compensated drag moves a block to index 0 while edge auto-scroll glides the viewport', async () => {
+  const { context, events } = await caretEditor();
+  context.data.current = articleChapter({ id: 'chapter-scroll-reorder', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }, { text: '丙' }, { text: '丁' }] });
+  context.properties.keyboardHeight = 0;
+  context.render();
+  const [m0, , , m3] = context.data.pages[0].modules;
+  const previous = (globalThis as any).wx;
+  (globalThis as any).wx = { hideKeyboard() {}, vibrateShort() {} };
+  try {
+    const reorderQueries: Array<(results: any[]) => void> = [];
+    context.createSelectorQuery = () => ({
+      select() { return this; }, boundingClientRect() { return this; },
+      exec(cb: any) { reorderQueries.push(cb); },
+    });
+    context.beginMerge({ currentTarget: { dataset: { id: m3.id, block: m3.blockId } }, touches: [{ clientY: 300 }] });
+    context.syncReorderScroll(500);
+    // Block 0 starts off-screen above (top: -420) when scrollTop is 500.
+    reorderQueries[0]([
+      { top: -420, height: 80 },
+      { top: -320, height: 80 },
+      { top: -220, height: 80 },
+      { top: 260, height: 80 },
+    ]);
+    context.moveReorder({ touches: [{ clientY: 90 }] });
+    context.syncReorderScroll(0);
+    assert.equal(context.data.reorderOffsetY, (90 - 300) + (0 - 500), 'block stays glued under finger as viewport scrolls up');
+    assert.equal(context.data.reorderDropId, m0.id);
+    assert.equal(context.data.reorderDropEdge, 'before');
+    context.endReorder();
+    assert.deepEqual(context.data.current.content.map((item: any) => item.text), ['丁', '甲', '乙', '丙']);
+    assert.equal(context.data.current.content[0].blockId, m3.blockId);
+    assert.equal(events.filter(item => item.name === 'change').length, 1);
+  } finally { (globalThis as any).wx = previous; }
+});
+
+test('book page edge auto-scroll glides up/down within bounds and cleans up timer on end', async () => {
+  const globals = globalThis as any, old = { Page: globals.Page, wx: globals.wx, getApp: globals.getApp };
+  let definition: any;
+  globals.Page = (page: any) => { definition = page; };
+  globals.getApp = () => ({ globalData: { cloudReady: false } });
+  globals.wx = { getStorageSync: () => null, setStorageSync() {}, hideKeyboard() {} };
+  try {
+    await import('../miniprogram/pages/book/book');
+    const synced: number[] = [];
+    const scrolled: number[] = [];
+    const queryCallbacks: Array<(res: any[]) => void> = [];
+    const page: any = {
+      ...definition,
+      unloaded: false,
+      reorderScroll: null,
+      data: { ...structuredClone(definition.data), articleScrollTop: 20, reorderingModule: false },
+      setData(patch: any) { Object.assign(this.data, patch); },
+      setArticleScrollTop(value: number) { const next = Math.max(0, value); scrolled.push(next); this.data.articleScrollTop = next; },
+      selectComponent: () => ({ syncReorderScroll: (top: number) => synced.push(top) }),
+      createSelectorQuery: () => ({ select() { return this; }, fields() { return this; }, exec(cb: any) { queryCallbacks.push(cb); } }),
+    };
+    page.onArticleReorderState({ detail: { active: true, clientY: 90 } });
+    assert.equal(page.data.reorderingModule, true);
+    queryCallbacks[0]([{ top: 80, bottom: 700, scrollTop: 20, scrollHeight: 1000, height: 620, node: { scrollTo: () => {} } }]);
+    assert.deepEqual(synced, [20]);
+    // Step up near top edge and clamp at 0.
+    page.stepReorderAutoScroll();
+    assert.equal(page.data.articleScrollTop, 0);
+    assert.equal(scrolled[scrolled.length - 1], 0);
+    assert.equal(synced[synced.length - 1], 0);
+    // Step down near bottom edge (effectiveBottom = 700 - 64 = 636).
+    page.onArticleReorderState({ detail: { active: true, clientY: 620 } });
+    page.stepReorderAutoScroll();
+    assert.ok(page.data.articleScrollTop > 0 && page.data.articleScrollTop <= 380);
+    // Clean stop clears timer and unlocks scroll.
+    page.onArticleReorderState({ detail: { active: false } });
+    assert.equal(page.reorderScroll, null);
+    assert.equal(page.data.reorderingModule, false);
+  } finally { Object.assign(globals, old); }
 });
 
 test('mergeSelected keeps the merged block selected and removeSelected deletes after confirmation', async () => {
