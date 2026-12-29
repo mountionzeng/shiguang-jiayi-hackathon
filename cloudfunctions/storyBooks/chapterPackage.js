@@ -1,4 +1,6 @@
 const {revisionAttribution}=require('./revisionAttribution');
+const {moduleChanges}=require('./article');
+const {initialChapterChanges,filterTrackedChanges}=require('./blockTimestamps');
 const crypto=require('node:crypto');
 const core=require('./core');
 const {assertSpaceOwner,identityError}=require('./identity');
@@ -78,6 +80,7 @@ async function importChapterPackage(repo,ctx,raw,{now=()=>new Date().toISOString
   const packageDigest=digest({chapter:input.chapter,layout:input.layout||null,target:input.target,origin:input.origin||null,packageId:input.packageId,
     senderName:input.senderName,lineage:input.lineage,assets:input.assets,assetPhotos:input.assetPhotos,coverAssetId:input.coverAssetId});
   const copyId='copy-'+digest([ctx.principalId,input.packageId,input.chapter.id,input.target.mode,input.target.storyId,'chapter-package-v1']);
+  await repo.ensureCollection?.('story_chapter_edits');
   return repo.transaction(async tx=>{
     await assertSpaceOwner(tx,ctx);
     const family=await tx.get('families',ctx.familyId);
@@ -160,6 +163,13 @@ async function importChapterPackage(repo,ctx,raw,{now=()=>new Date().toISOString
     story={...story,version:input.target.mode==='new'?1:story.version+1,currentRevisionId:revisionId,sourcePolicyRequired:true,
       receivedSources:[...(Array.isArray(story.receivedSources)?story.receivedSources:[]),...(route?[route]:[])],updatedAt:stamp};
     await tx.set('biography_drafts',docId(ctx.familyId,revisionId),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision});
+    const initChanges=initialChapterChanges(chapter,{defaultAt:stamp,defaultTimeBefore:true});
+    if(initChanges.length){
+      await tx.set('story_chapter_edits','pkg-init-'+digest([copyId,chapterId]),{
+        familyId:ctx.familyId,principalId:ctx.principalId,storyId:story.id,chapterId,
+        revisionId,createdAt:stamp,origin:'chapterPackage',timeBefore:true,changes:initChanges,
+      });
+    }
     await tx.set('story_source_policies',sourceId,{version:1,parents:[],permissions:{view:true,copy:false,forward:false,publish:false,ai:false,export:false},
       recipientPrincipalId:ctx.principalId,createdAt:stamp});
     await tx.set('stories',targetId,story);
@@ -226,7 +236,8 @@ async function reviseReceivedChapter(repo,ctx,raw,{now=()=>new Date().toISOStrin
     await tx.set('biography_drafts',docId(ctx.familyId,revisionId),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision:{
       ...await revisionAttribution(tx,ctx,`修改 ${input.edits.length} 段文字${input.layout!==undefined?'，调整排版':''}`),id:revisionId,storyId:story.id,memberId:'',kind:'version',label:'修改章节副本',savedAt:stamp,sourceFingerprint:'',draft}});
     await tx.set('stories',docId(ctx.familyId,story.id),{...story,version,currentRevisionId:revisionId,sourcePolicyRequired:true,updatedAt:stamp});
-    await tx.set('story_chapter_edits',requestKey,{familyId:ctx.familyId,principalId:ctx.principalId,fingerprint,storyId:story.id,revisionId,chapterId:input.chapterId,version,createdAt:stamp});
+    const changes=filterTrackedChanges(moduleChanges(chapter,revised));
+    await tx.set('story_chapter_edits',requestKey,{familyId:ctx.familyId,principalId:ctx.principalId,fingerprint,storyId:story.id,revisionId,sourceRevisionId:input.revisionId,chapterId:input.chapterId,version,createdAt:stamp,changes});
     return {ok:true,storyId:story.id,revisionId,chapterId:input.chapterId,version,alreadySaved:false};
   });
 }

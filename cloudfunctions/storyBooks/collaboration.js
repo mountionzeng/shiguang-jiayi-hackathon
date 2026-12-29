@@ -3,6 +3,7 @@ const core = require('./core');
 const { assertCurrentIdentity, identityError, FAMILY_ID } = require('./identity');
 const { evaluateStoryAccess, grantIdFor } = require('./access');
 const { moduleChanges } = require('./article');
+const { filterTrackedChanges } = require('./blockTimestamps');
 const { revisionAttribution, summarizeChanges } = require('./revisionAttribution');
 
 const STORY_ID = /^story-[a-z0-9-]{1,100}$/;
@@ -75,6 +76,7 @@ async function editAuthorizedChapter(repo, ctx, rawInput, { now = () => new Date
   if (await approve([input.title, ...input.textBlocks.map(block => block.text)].join('\n'),ctx.verifiedOpenid) !== true) {
     fail('CONTENT_REJECTED', '内容安全检查未通过，修改仍保留在本机');
   }
+  await repo.ensureCollection?.('story_chapter_edits');
   return repo.transaction(async tx => {
     const checked = await authorized(tx);
     if (checked.receipt) return checked.receipt.result;
@@ -88,7 +90,9 @@ async function editAuthorizedChapter(repo, ctx, rawInput, { now = () => new Date
     const existing = await tx.get('biography_drafts', `${input.familyId}_${revisionId}`);
     if (existing) fail('VERSION_CONFLICT', '版本编号冲突，请重新打开章节');
     core.validateDraft(draft, story);
-    const attribution = await revisionAttribution(tx, ctx, summarizeChanges(moduleChanges(before, chapter)));
+    const rawChanges = moduleChanges(before, chapter);
+    const tracked = filterTrackedChanges(rawChanges);
+    const attribution = await revisionAttribution(tx, ctx, summarizeChanges(rawChanges));
     const revision = { ...record.revision, ...attribution, id:revisionId, storyId:story.id, savedAt, draft,
       kind:'draft', label:'亲友编辑', sourceRevisionId:input.revisionId, expectedStoryVersion:story.version,
       editedByPrincipalId:ctx.principalId, editedChapterIds:[input.chapterId] };
@@ -96,6 +100,13 @@ async function editAuthorizedChapter(repo, ctx, rawInput, { now = () => new Date
     const result = { ok:true, storyId:story.id, chapterId:input.chapterId, revisionId, version:nextStory.version };
     await tx.set('biography_drafts', `${input.familyId}_${revisionId}`, { familyId:input.familyId, storyId:story.id, draftType:'story-revision', revision });
     await tx.set('stories', `${input.familyId}_${story.id}`, nextStory);
+    if (tracked.length) {
+      await tx.set('story_chapter_edits', `collab-auth-${digest(JSON.stringify([operationId, input.chapterId]))}`, {
+        familyId:input.familyId, principalId:ctx.principalId, storyId:story.id,
+        chapterId:input.chapterId, revisionId, sourceRevisionId:input.revisionId,
+        createdAt:savedAt, changes:tracked,
+      });
+    }
     await tx.set('story_collaboration_operations', operationId, { familyId:input.familyId, storyId:story.id,
       principalId:ctx.principalId, requestId:input.requestId, fingerprint, result, createdAt:savedAt });
     await publishLetters?.(tx,ctx,story,revision,[{chapterId:chapter.id,summary:revision.changeSummary}]);

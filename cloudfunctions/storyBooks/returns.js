@@ -7,6 +7,8 @@ const {applyBlockEdits,materializeOwnedDraft,protocolError}=require('./provenanc
 const {ownNamesByPrincipal}=require('./displayNames');
 const {grantIdFor}=require('./access');
 const {relationshipPrefs}=require('./updatePrefs');
+const {moduleChanges}=require('./article');
+const {filterTrackedChanges}=require('./blockTimestamps');
 const digest=value=>crypto.createHash('sha256').update(core.stable(value)).digest('hex');
 const docId=(family,id)=>`${family}_${id}`;
 const exact=(value,fields)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(key=>fields.includes(key));
@@ -149,6 +151,7 @@ function applyReturnedSourceEdits(chapter,edits){
 }
 async function decideReturn(repo,ctx,raw,{now=()=>new Date().toISOString()}={}){
   const input=normalizeDecision(raw),stamp=now(),decisionFingerprint=digest(input);
+  if(input.decision==='accept')await repo.ensureCollection?.('story_chapter_edits');
   return repo.transaction(async tx=>{
     await assertSpaceOwner(tx,ctx);
     const record=await tx.get('story_returns',input.returnId);
@@ -167,6 +170,7 @@ async function decideReturn(repo,ctx,raw,{now=()=>new Date().toISOString()}={}){
     let base=current.draft;
     if(base?.provenanceVersion===undefined)base=materializeOwnedDraft(base,{familyId:ctx.familyId,storyId:story.id,revisionId:current.id});
     const chapter=base.chapters.find(item=>item.id===record.sourceChapterId);if(!chapter)conflict();
+    const beforeTarget=JSON.parse(JSON.stringify(chapter));
     applyReturnedSourceEdits(chapter,record.sourceEdits||[]);
     Object.assign(base,core.flatten(base.chapters));
     const edits=record.blocks.map(block=>({action:'appendOwn',chapterId:chapter.id,text:block.text}));
@@ -206,6 +210,14 @@ async function decideReturn(repo,ctx,raw,{now=()=>new Date().toISOString()}={}){
       contributorPrincipalId:record.senderPrincipalId,sourceReturnId:input.returnId,createdAt:stamp});
     await tx.set('biography_drafts',docId(ctx.familyId,revisionId),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision:{
       ...await revisionAttribution(tx,ctx,'采用亲友修改',record.senderName),id:revisionId,storyId:story.id,memberId:'',kind:'version',label:'收下亲友补充',savedAt:stamp,sourceFingerprint:'',draft}});
+    const afterTarget=draft.chapters.find(item=>item.id===beforeTarget.id);
+    const changes=afterTarget?filterTrackedChanges(moduleChanges(beforeTarget,afterTarget)):[];
+    if(changes.length){
+      await tx.set('story_chapter_edits','return-accept-'+digest([input.returnId,input.requestId]),{
+        familyId:ctx.familyId,principalId:record.senderPrincipalId||ctx.principalId,storyId:story.id,
+        chapterId:beforeTarget.id,revisionId,sourceRevisionId:story.currentRevisionId||'',createdAt:stamp,changes,
+      });
+    }
     await tx.set('stories',docId(ctx.familyId,story.id),{...story,version:story.version+1,currentRevisionId:revisionId,sourcePolicyRequired:true,updatedAt:stamp});
     await tx.set('story_returns',input.returnId,{...record,status:'accepted',decisionFingerprint,decidedAt:stamp,resultRevisionId:revisionId});
     return {ok:true,status:'accepted',revisionId,alreadyDecided:false};

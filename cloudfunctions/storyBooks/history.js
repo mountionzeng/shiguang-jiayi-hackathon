@@ -7,8 +7,8 @@ const COPY_FIELDS = {familyId:true,storyId:true,revisionId:true,senderName:true}
 const EDIT_FIELDS = {familyId:true,storyId:true,revisionId:true,'changes.kind':true,'changes.action':true};
 // Version lines need the whole receipt history but only its metadata: never pull
 // every before/after body out of the database just to show 「今天 · 第 5 版」.
-const FIELD_META_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,createdAt:true,principalId:true,
-  'changes.kind':true,'changes.action':true,'changes.blockId':true};
+const FIELD_META_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,createdAt:true,principalId:true,timeBefore:true,
+  'changes.kind':true,'changes.action':true,'changes.blockId':true,'changes.at':true,'changes.timeBefore':true};
 const FIELD_FIELDS = {...FIELD_META_FIELDS,sourceRevisionId:true,'changes.before':true,'changes.after':true};
 const FIELD_EVENTS = 40, FIELD_TEXT = 240, TYPING_GAP = 30*1000;
 const ANCHOR = 16, MAX_PARTS = 4, PART_CONTEXT = 12;
@@ -93,42 +93,52 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   };
   // Group by block. `blockId` is the entry point filter: the version-line tap
   // only asks for one block, so the panel shows that block's history alone.
+  const validAt=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:'';
   const grouped=new Map();
   for(const event of events)for(const change of usable(event)){
     const key=keyOf(change);
     if(blockId&&key!==blockId)continue;
     if(!grouped.has(key))grouped.set(key,{kind:change.kind,rows:[]});
-    grouped.get(key).rows.push({event,change});
+    grouped.get(key).rows.push({
+      event,
+      change,
+      at:validAt(change.at)||event.createdAt,
+      timeBefore:change.timeBefore===true||event.timeBefore===true,
+    });
   }
   const fields=new Map();
   for(const [key,group] of grouped){
+    group.rows.sort((a,b)=>String(a.at).localeCompare(String(b.at))||String(a.event.revisionId||'').localeCompare(String(b.event.revisionId||'')));
     // Merge continuous typing/autosaves into one logical change before counting.
     const logical=[];
     for(const row of group.rows){
       const last=logical[logical.length-1];
-      if(last&&last.action==='changed'&&row.change.action==='changed'&&
+      if(last&&!last.timeBefore&&!row.timeBefore&&last.action==='changed'&&row.change.action==='changed'&&
          row.event.principalId===last.event.principalId&&
-         Date.parse(row.event.createdAt)-Date.parse(last.event.createdAt)<=TYPING_GAP){
-        last.rows.push(row);last.at=row.event.createdAt;continue;
+         Date.parse(row.at)-Date.parse(last.at)<=TYPING_GAP){
+        last.rows.push(row);last.at=row.at;continue;
       }
-      logical.push({event:row.event,action:row.change.action,at:row.event.createdAt,rows:[row]});
+      logical.push({event:row.event,action:row.change.action,at:row.at,timeBefore:row.timeBefore,rows:[row]});
     }
     const first=logical[0];
     const field={key,kind:group.kind,label:labelFor(key,group.kind),earliestAt:first.at,earliestBy:byOf(first.event),earliestBySelf:selfOf(first.event),
-      established:first.action==='added'&&group.kind!=='title',establishedAt:'',establishedBy:'',establishedBySelf:false,
+      earliestTimeBefore:first.timeBefore===true,
+      established:first.action==='added'&&group.kind!=='title'&&!first.timeBefore,establishedAt:'',establishedBy:'',establishedBySelf:false,
       version:0,versionKnown:true,latest:null,changes:[],logical};
     fields.set(key,field);
     if(field.established){field.establishedAt=first.at;field.establishedBy=field.earliestBy;field.establishedBySelf=field.earliestBySelf;}
     for(const item of logical){
       if(item.action!=='removed'){
-        if(!field.version){field.version=1;if(item.action!=='added')field.versionKnown=false;}
+        if(!field.version){field.version=1;if(item.action!=='added'||item.timeBefore)field.versionKnown=false;}
         else field.version+=1;
       }
       const entry={at:item.at,by:byOf(item.event),bySelf:selfOf(item.event),principalId:item.event.principalId||'',
         action:item.action,version:field.versionKnown?field.version:0,
-        revisionId:item.rows[item.rows.length-1].event.revisionId||''};
+        revisionId:item.rows[item.rows.length-1].event.revisionId||'',
+        ...(item.timeBefore?{timeBefore:true}:{})};
       item.entry=entry;item.key=key;field.latest=entry;
     }
+    if(!field.versionKnown)field.version=0;
   }
   // Window over logical changes (not raw saves); cursor walks one window back.
   // seq is a total order on (time, receipt, block, ordinal), so entries sharing
@@ -244,11 +254,13 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
       const entry={
         at,by,bySelf,principalId:ownerPrincipalId,
         action:'added',version:0,revisionId:story.currentRevisionId||'',
+        timeBefore:true,
         ...(blocksOnly?{}:focusText('',isText?block.text:block.photoId)),
       };
       out.push({
         key:block.blockId,kind,label:labelFor(block.blockId,kind),
         earliestAt:at,earliestBy:by,earliestBySelf:bySelf,
+        earliestTimeBefore:true,
         established:false,establishedAt:'',establishedBy:'',establishedBySelf:false,
         version:0,versionKnown:false,
         latest:entry,

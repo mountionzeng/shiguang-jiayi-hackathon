@@ -11,24 +11,28 @@ import { readStoryState } from './storyStateTransport';
 export type StoryHistoryEntry = Pick<ManuscriptRevision,'id'|'storyId'|'kind'|'label'|'savedAt'|'editorName'|'receivedFromName'|'changeSummary'> & { savedAtText?:string };
 const sameLocalDay=(a:Date,b:Date)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
 /** ISO 转设备当地时间的自然中文，历史面板不再露出技术时间戳；详细历史用这一份带时分的。 */
-export function formatStoryLocalTime(iso:string): string {
+export function formatStoryLocalTime(iso:string, beforeOnly = false): string {
   const date=new Date(iso), now=new Date();
   if(Number.isNaN(date.getTime()))return '';
   const hour=date.getHours(), period=hour<6?'凌晨':hour<12?'上午':hour<13?'中午':hour<18?'下午':'晚上';
   const clock=period+(hour===0?0:(hour%12||12))+':'+String(date.getMinutes()).padStart(2,'0');
-  if(sameLocalDay(date,now))return '今天 '+clock;
-  if(sameLocalDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))return '昨天 '+clock;
-  return (date.getFullYear()===now.getFullYear()?'':date.getFullYear()+'年')+(date.getMonth()+1)+'月'+date.getDate()+'日 '+clock;
+  let text:string;
+  if(sameLocalDay(date,now))text='今天 '+clock;
+  else if(sameLocalDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))text='昨天 '+clock;
+  else text=(date.getFullYear()===now.getFullYear()?'':date.getFullYear()+'年')+(date.getMonth()+1)+'月'+date.getDate()+'日 '+clock;
+  return beforeOnly?text+' 之前':text;
 }
 /** 默认视图：时间越远信息越少，不带时分秒；底层 ISO 原样保留，详细历史再取准确时间。 */
-export function formatStoryBriefTime(iso:string): string {
+export function formatStoryBriefTime(iso:string, beforeOnly = false): string {
   const date=new Date(iso), now=new Date();
   if(Number.isNaN(date.getTime()))return '';
-  if(sameLocalDay(date,now))return '今天';
-  if(sameLocalDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))return '昨天';
-  if(date.getFullYear()===now.getFullYear())return date.getMonth()===now.getMonth()?date.getDate()+'日':(date.getMonth()+1)+'月';
-  if(date.getFullYear()===now.getFullYear()-1)return '去年';
-  return date.getFullYear()+'年';
+  let text:string;
+  if(sameLocalDay(date,now))text='今天';
+  else if(sameLocalDay(date,new Date(now.getFullYear(),now.getMonth(),now.getDate()-1)))text='昨天';
+  else if(date.getFullYear()===now.getFullYear())text=date.getMonth()===now.getMonth()?date.getDate()+'日':(date.getMonth()+1)+'月';
+  else if(date.getFullYear()===now.getFullYear()-1)text='去年';
+  else text=date.getFullYear()+'年';
+  return beforeOnly?text+'之前':text;
 }
 const withLocalTime = (rows:StoryHistoryEntry[]) => rows.map(row=>({...row,savedAtText:formatStoryLocalTime(row.savedAt)}));
 export async function loadStoryHistory(storyId:string): Promise<StoryHistoryEntry[]> {
@@ -49,8 +53,9 @@ export async function loadStoryRevision(storyId:string,revisionId:string): Promi
   });
 }
 export interface StoryFieldChange { at:string; by:string; bySelf?:boolean; principalId?:string; action:'added'|'changed'|'removed'; before:string; after:string; revisionId:string;
+  timeBefore?:boolean;
   version?:number; offset?:number; offsets?:number[]; offsetText?:string; atText?:string; briefText?:string; byText?:string; versionText?:string; headText?:string }
-export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; earliestBySelf?:boolean; established:boolean;
+export interface StoryFieldHistory { key:string; kind:'text'|'image'|'title'; label:string; earliestAt:string; earliestBy:string; earliestBySelf?:boolean; earliestTimeBefore?:boolean; established:boolean;
   establishedAt?:string; establishedBy?:string; establishedBySelf?:boolean; version?:number; versionKnown?:boolean;
   latest:StoryFieldChange; changes:StoryFieldChange[];
   establishedText?:string; latestText?:string; selfLine?:string }
@@ -70,24 +75,31 @@ function decorateField(field:StoryFieldHistory): StoryFieldHistory {
   // 展示从近到远：最近一次修改在最上面，最早记录仍在最后一条合进栏头。
   const ordered=[...field.changes].sort((a,b)=>b.at.localeCompare(a.at));
   const earliest=ordered.length-1;
-  const changes=ordered.map((change,index)=>({
-    ...change,
-    atText:formatStoryLocalTime(change.at),
-    briefText:formatStoryBriefTime(change.at),
-    byText:byText(change.by,change.bySelf),
-    versionText:versionText(change.version),
-    offsetText:offsetText(change),
-    headText:index===earliest&&field.established&&change.action==='added' ? '最初写下'
-      : joinText(index===earliest&&!field.established?'最早可查记录':'',formatStoryLocalTime(change.at),
-          byText(change.by,change.bySelf),actionText(change),versionText(change.version)),
-  }));
-  const brief=field.latest?formatStoryBriefTime(field.latest.at):'';
+  const changes=ordered.map((change,index)=>{
+    const isBefore=change.timeBefore===true;
+    return {
+      ...change,
+      atText:formatStoryLocalTime(change.at,isBefore),
+      briefText:formatStoryBriefTime(change.at,isBefore),
+      byText:byText(change.by,change.bySelf),
+      versionText:versionText(change.version),
+      offsetText:offsetText(change),
+      headText:index===earliest&&field.established&&change.action==='added'&&!isBefore ? '最初写下'
+        : joinText(index===earliest&&!field.established?'最早可查记录':'',formatStoryLocalTime(change.at,isBefore),
+            byText(change.by,change.bySelf),isBefore?'已有内容':actionText(change),versionText(change.version)),
+    };
+  });
+  const latestBefore=field.latest?.timeBefore===true;
+  const brief=field.latest?formatStoryBriefTime(field.latest.at,latestBefore):'';
+  const establishedText=field.established
+    ? joinText('建立于 '+formatStoryLocalTime(field.establishedAt||''),byText(field.establishedBy||'',field.establishedBySelf))
+    : (field.earliestTimeBefore&&field.earliestAt ? '建立于 '+formatStoryLocalTime(field.earliestAt,true) : '建立时间未记录');
   // 一行小字：自己最新不署名、家人最新带称呼；其他历史贡献进版本详情看。
-  return {...field,changes,latest:field.latest?{...field.latest,atText:formatStoryLocalTime(field.latest.at),
+  return {...field,changes,latest:field.latest?{...field.latest,atText:formatStoryLocalTime(field.latest.at,latestBefore),
     briefText:brief,byText:byText(field.latest.by,field.latest.bySelf),versionText:versionText(field.latest.version),
     offsetText:offsetText(field.latest)}:field.latest,
-    establishedText:field.established?joinText('建立于 '+formatStoryLocalTime(field.establishedAt||''),byText(field.establishedBy||'',field.establishedBySelf)):'建立时间未记录',
-    latestText:field.latest?joinText(brief,byText(field.latest.by,field.latest.bySelf),actionText(field.latest)):'',
+    establishedText,
+    latestText:field.latest?joinText(brief,byText(field.latest.by,field.latest.bySelf),latestBefore?'已有内容':actionText(field.latest)):'',
     selfLine:joinText(byText(field.latest?.by||'',field.latest?.bySelf),brief,versionText(field.latest?.version))+
       (brief||field.latest?.version?' ›':'')};
 }
