@@ -952,9 +952,9 @@ Page({
     if (this.data.bookOpening) return;
     this.setData({ bookOpening: true });
     setTimeout(() => {
-      this.setData({ bookOpening: false });
       this.openStoryChapters();
-    }, 620);
+      setTimeout(() => this.setData({ bookOpening: false }), 240);
+    }, 380);
   },
 
   openCoverVideo(event: { currentTarget: { dataset: { story?: string } } }) {

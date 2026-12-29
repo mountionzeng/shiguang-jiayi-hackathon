@@ -282,8 +282,8 @@
   flex-direction: column;
   justify-content: center;
   z-index: 0;
-  margin-top: 68rpx;
-  perspective: 1200rpx;
+  margin: 68rpx -40rpx 0;
+  perspective: 1600rpx;
 }
 
 .book-stage-scrollable::before,
@@ -299,13 +299,13 @@
   pointer-events: none;
 }
 
-.book-stage-scrollable::before { left: -18rpx; }
-.book-stage-scrollable::after { right: -18rpx; }
+.book-stage-scrollable::before { left: 16rpx; }
+.book-stage-scrollable::after { right: 16rpx; }
 
 .book-swiper {
   position: relative;
   z-index: 1;
-  width: 620rpx;
+  width: 100%;
   height: 850rpx;
 }
 
@@ -337,6 +337,11 @@
   padding: 0;
   border: 0;
   background: transparent;
+  transition: opacity 150ms ease-out;
+}
+.book-slide-opening .book-source-update {
+  opacity: 0;
+  pointer-events: none;
 }
 .book-source-update text {
   width: 40rpx;
@@ -531,15 +536,15 @@
 .friend-letter-arrow { color: var(--jade); font-size: 35rpx; }
 
 @keyframes book-cover-open {
-  0% { transform: translateX(0) rotateY(0deg) scale(1); filter: brightness(1); }
-  45% { transform: translateX(-18rpx) rotateY(-38deg) scale(1.025); filter: brightness(1.03); }
-  100% { transform: translateX(-44rpx) rotateY(-76deg) scale(1.04); filter: brightness(0.96); }
+  0% { transform: perspective(1800rpx) rotateY(0deg); filter: brightness(1); opacity: 1; }
+  55% { transform: perspective(1800rpx) rotateY(-48deg); filter: brightness(0.97); opacity: 1; }
+  100% { transform: perspective(1800rpx) rotateY(-88deg); filter: brightness(0.9); opacity: 0.22; }
 }
 
 @keyframes book-pages-wake {
-  0% { opacity: 0.45; transform: rotate(1.4deg) scale(0.97); }
-  55% { opacity: 1; transform: rotate(0.6deg) scale(1.01); }
-  100% { opacity: 1; transform: rotate(0deg) scale(1); }
+  0% { opacity: 0; transform: scale(0.992); }
+  22% { opacity: 1; transform: scale(0.997); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
 /* ---- 树枝与双入口 ---- */
