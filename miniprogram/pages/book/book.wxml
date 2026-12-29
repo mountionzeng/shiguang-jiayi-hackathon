@@ -297,7 +297,7 @@ module.exports = {status: status};
     </button>
     <view class="article-dock-tools">
       <block wx:if="{{reorderingPicked || multiSelect || excerptText || excerptSavedId}}">
-        <text wx:if="{{reorderingPicked}}" class="article-dock-hint">拖动这块，或滑动后点目标位置</text>
+        <text wx:if="{{reorderingPicked}}" class="article-dock-hint">拖动这块，或点「移到这里」落位</text>
         <block wx:elif="{{!multiSelect || multiSelectIds.length}}">
           <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (multiSelect && multiSelectIds.length > 1 ? '合并（' + multiSelectIds.length + ' 块）' : (memorizingExcerpt ? '正在拆…' : '拆成记忆'))}}</button>
           <view wx:if="{{!excerptSavedId && (!multiSelect || multiSelectIds.length === 1)}}" class="excerpt-action-sub" bindtap="openExcerptImage" role="button" aria-label="转图片">转图片</view>
