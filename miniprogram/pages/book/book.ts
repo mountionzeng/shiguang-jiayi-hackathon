@@ -160,7 +160,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
-    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[], reorderingModule: false, moreActions: [] as Array<{label:string;action:string;danger?:boolean}>,
+    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[], reorderingModule: false, reorderingPicked: false, moreActions: [] as Array<{label:string;action:string;danger?:boolean}>,
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -1155,14 +1155,19 @@ Page({
     });
   },
   reorderScroll: null as { top: number; bottom: number; maxScroll: number; scrollTop: number; clientY: number; node?: { scrollTo?: (opts: { top: number; animated?: boolean }) => void }; timer: ReturnType<typeof setInterval> | null } | null,
-  onArticleReorderState(event: { detail?: { active?: boolean; clientY?: number } }) {
-    if (!event.detail?.active) { this.stopReorderAutoScroll(); return; }
+  onArticleReorderState(event: { detail?: { active?: boolean; picked?: boolean; lockScroll?: boolean; clientY?: number } }) {
+    const picked = !!event.detail?.picked;
+    const lockScroll = event.detail?.lockScroll !== false;
+    if (!event.detail?.active) { this.stopReorderAutoScroll(picked); return; }
     const clientY = typeof event.detail.clientY === 'number' && Number.isFinite(event.detail.clientY) ? event.detail.clientY : null;
     if (this.reorderScroll) {
       if (clientY !== null) this.reorderScroll.clientY = clientY;
+      if (this.data.reorderingModule !== lockScroll || this.data.reorderingPicked) {
+        this.setData({ reorderingModule: lockScroll, reorderingPicked: false });
+      }
       return;
     }
-    this.setData({ reorderingModule: true });
+    this.setData({ reorderingModule: lockScroll, reorderingPicked: false });
     this.startReorderAutoScroll(clientY);
   },
   startReorderAutoScroll(initialClientY: number | null) {
@@ -1176,15 +1181,21 @@ Page({
       timer: null as ReturnType<typeof setInterval> | null,
     };
     this.reorderScroll = state;
-    this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true, size: true, node: true }).exec(results => {
+    this.createSelectorQuery()
+      .select('.article-scroll').fields({ rect: true, scrollOffset: true, size: true })
+      .select('.article-scroll').node()
+      .exec(results => {
       if (this.unloaded || this.reorderScroll !== state) return;
-      const viewport = results[0] as { top?: number; bottom?: number; scrollTop?: number; scrollHeight?: number; height?: number; node?: { scrollTo?: (opts: { top: number; animated?: boolean }) => void } } | null;
-      if (!viewport || !Number.isFinite(viewport.top) || !Number.isFinite(viewport.bottom) || !Number.isFinite(viewport.scrollHeight) || !Number.isFinite(viewport.height)) return;
+      const viewport = results[0] as { top?: number; bottom?: number; scrollTop?: number; scrollHeight?: number; height?: number } | null;
+      const nodeResult = results[1] as { node?: { scrollTo?: (opts: { top: number; animated?: boolean }) => void } } | null;
+      if (!viewport || !Number.isFinite(viewport.top) || !Number.isFinite(viewport.bottom)) return;
       state.top = viewport.top!;
       state.bottom = viewport.bottom!;
       state.scrollTop = Math.max(0, Number.isFinite(viewport.scrollTop) ? viewport.scrollTop! : state.scrollTop);
-      state.maxScroll = Math.max(0, viewport.scrollHeight! - viewport.height!);
-      state.node = viewport.node;
+      state.maxScroll = Number.isFinite(viewport.scrollHeight) && Number.isFinite(viewport.height)
+        ? Math.max(0, viewport.scrollHeight! - viewport.height!)
+        : Infinity;
+      state.node = nodeResult?.node;
       this.selectComponent?.('#article-editor')?.syncReorderScroll?.(state.scrollTop);
       state.timer = setInterval(() => this.stepReorderAutoScroll(), 32);
     });
@@ -1212,10 +1223,12 @@ Page({
     this.setArticleScrollTop(nextTop);
     this.selectComponent?.('#article-editor')?.syncReorderScroll?.(nextTop);
   },
-  stopReorderAutoScroll() {
+  stopReorderAutoScroll(picked = false) {
     if (this.reorderScroll?.timer) clearInterval(this.reorderScroll.timer);
     this.reorderScroll = null;
-    if (this.data.reorderingModule) this.setData({ reorderingModule: false });
+    if (this.data.reorderingModule || this.data.reorderingPicked !== picked) {
+      this.setData({ reorderingModule: false, reorderingPicked: picked });
+    }
   },
   onHide() {
     this.stopReorderAutoScroll();
@@ -2450,6 +2463,10 @@ Page({
     });
   },
   clearExcerptSelection() {
+    if (this.data.reorderingPicked || this.data.reorderingModule) {
+      this.selectComponent?.('#article-editor')?.cancelReorder?.();
+      this.stopReorderAutoScroll(false);
+    }
     this.selectComponent?.('#article-editor')?.clear();
     this.setSelection('cancel', { excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] });
   },

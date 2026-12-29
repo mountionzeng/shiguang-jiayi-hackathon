@@ -38,6 +38,8 @@
 .article-module.reorder-before::before,.article-module.reorder-after::after { content:"";position:absolute;left:0;right:0;height:6rpx;border-radius:999rpx;background:#416757;z-index:8;pointer-events:none; }
 .article-module.reorder-before::before { top:-12rpx; }
 .article-module.reorder-after::after { bottom:-12rpx; }
+.reorder-drag-layer,.reorder-target-layer { position:absolute;inset:0;z-index:6; }
+.reorder-target-layer { border-radius:8rpx; }
 /* 选中块边框下方靠右的一行浅色小字：绝对定位，不占正文排版、不推文字、不动光标。 */
 .block-version { position:absolute;top:100%;right:0;z-index:5;margin-top:6rpx;text-align:right;white-space:nowrap;font-size:22rpx;line-height:1.5;color:#9aa79c; }
 .merge-select-layer { position:absolute;inset:0;z-index:4; }

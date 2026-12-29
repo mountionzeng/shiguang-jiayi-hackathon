@@ -253,7 +253,9 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.equal(textareas.length, 1, 'do not split focused/unfocused textareas with wx:if; remounting steals the native caret');
   assert.equal(textareas[0].includes(binding), true);
   assert.ok(!textareas[0].includes('|| !!reorderId'), 'must not toggle textarea disabled mid-touch during reorder');
-  assert.match(template, /bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="cancelReorder"/, 'static touch listeners stay attached for active drag');
+  assert.match(template, /bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="pauseReorderDrag"/, 'static touch listeners stay attached for active drag');
+  assert.match(template, /class="reorder-drag-layer"[^>]*catchtouchstart="startPickedDrag" catchtouchmove="moveReorder"/, 'picked block gets a pure-view drag layer bypassing textarea');
+  assert.match(template, /class="reorder-target-layer"[^>]*catchtap="placePickedAt"/, 'other blocks accept tap-to-place while native scroll stays free');
   assert.ok(!template.includes('reorder-handle'), 'long-press alone moves blocks without an extra grip handle');
   assert.match(template, /class="move-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
@@ -448,15 +450,18 @@ test('book page edge auto-scroll glides up/down within bounds and cleans up time
       ...definition,
       unloaded: false,
       reorderScroll: null,
-      data: { ...structuredClone(definition.data), articleScrollTop: 20, reorderingModule: false },
+      data: { ...structuredClone(definition.data), articleScrollTop: 20, reorderingModule: false, reorderingPicked: false },
       setData(patch: any) { Object.assign(this.data, patch); },
       setArticleScrollTop(value: number) { const next = Math.max(0, value); scrolled.push(next); this.data.articleScrollTop = next; },
-      selectComponent: () => ({ syncReorderScroll: (top: number) => synced.push(top) }),
-      createSelectorQuery: () => ({ select() { return this; }, fields() { return this; }, exec(cb: any) { queryCallbacks.push(cb); } }),
+      selectComponent: () => ({ syncReorderScroll: (top: number) => synced.push(top), cancelReorder: () => {}, clear: () => {} }),
+      createSelectorQuery: () => ({ select() { return this; }, fields() { return this; }, node() { return this; }, exec(cb: any) { queryCallbacks.push(cb); } }),
     };
     page.onArticleReorderState({ detail: { active: true, clientY: 90 } });
     assert.equal(page.data.reorderingModule, true);
-    queryCallbacks[0]([{ top: 80, bottom: 700, scrollTop: 20, scrollHeight: 1000, height: 620, node: { scrollTo: () => {} } }]);
+    queryCallbacks[0]([
+      { top: 80, bottom: 700, scrollTop: 20, scrollHeight: 1000, height: 620 },
+      { node: { scrollTo: () => {} } },
+    ]);
     assert.deepEqual(synced, [20]);
     // Step up near top edge and clamp at 0.
     page.stepReorderAutoScroll();
@@ -467,11 +472,62 @@ test('book page edge auto-scroll glides up/down within bounds and cleans up time
     page.onArticleReorderState({ detail: { active: true, clientY: 620 } });
     page.stepReorderAutoScroll();
     assert.ok(page.data.articleScrollTop > 0 && page.data.articleScrollTop <= 380);
-    // Clean stop clears timer and unlocks scroll.
-    page.onArticleReorderState({ detail: { active: false } });
+    // Entering pickup unlocks native scroll while keeping picked hint active.
+    page.onArticleReorderState({ detail: { active: false, picked: true, lockScroll: false } });
     assert.equal(page.reorderScroll, null);
     assert.equal(page.data.reorderingModule, false);
+    assert.equal(page.data.reorderingPicked, true);
+    // Clean stop via × clears both flags.
+    page.clearExcerptSelection();
+    assert.equal(page.data.reorderingPicked, false);
   } finally { Object.assign(globals, old); }
+});
+
+test('touchcancel keeps long-pressed block picked up for scroll-and-tap placement or pure-view re-drag', async () => {
+  const { context, events } = await caretEditor();
+  context.data.current = articleChapter({ id: 'chapter-pickup', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }, { text: '丙' }, { text: '丁' }] });
+  context.properties.keyboardHeight = 0;
+  context.render();
+  const [m0, m1, , m3] = context.data.pages[0].modules;
+  const previous = (globalThis as any).wx;
+  (globalThis as any).wx = { hideKeyboard() {}, vibrateShort() {} };
+  try {
+    const reorderQueries: Array<(results: any[]) => void> = [];
+    context.createSelectorQuery = () => ({
+      select() { return this; }, boundingClientRect() { return this; },
+      exec(cb: any) { reorderQueries.push(cb); },
+    });
+    // Simulate Android textarea cancelling initial long-press before moving.
+    context.beginMerge({ currentTarget: { dataset: { id: m3.id, block: m3.blockId } }, touches: [{ clientY: 300 }] });
+    context.pauseReorderDrag();
+    assert.equal(context.data.pickedId, m3.id);
+    assert.equal(events[events.length - 1].detail.picked, true);
+    assert.equal(events[events.length - 1].detail.lockScroll, false);
+
+    // User scrolls freely to top and taps paragraph 0 -> moves m3 to index 0!
+    context.placePickedAt({ currentTarget: { dataset: { id: m0.id } } });
+    assert.equal(context.data.pickedId, '');
+    assert.deepEqual(context.data.current.content.map((b: any) => b.text), ['丁', '甲', '乙', '丙']);
+    assert.equal(context.data.current.content[0].blockId, m3.blockId);
+
+    // Re-drag via picked pure-view overlay keeps lockScroll:false and survives partial null rects.
+    context.beginMerge({ currentTarget: { dataset: { id: m1.id, block: m1.blockId } }, touches: [{ clientY: 220 }] });
+    context.pauseReorderDrag();
+    assert.equal(context.data.pickedId, m1.id);
+    context.startPickedDrag({ currentTarget: { dataset: { id: m1.id } }, touches: [{ clientY: 220 }] });
+    assert.equal(events[events.length - 1].detail.lockScroll, false);
+    reorderQueries[reorderQueries.length - 1]([
+      null, // simulate one unmeasurable off-screen block
+      { top: 100, height: 60 },
+      { top: 180, height: 60 },
+      { top: 260, height: 60 },
+    ]);
+    context.moveReorder({ touches: [{ clientY: 320 }] });
+    assert.equal(context.data.reorderDropId, m1.id === context.data.pages[0].modules[3].id ? '' : context.data.pages[0].modules[3].id);
+    context.endReorder();
+    assert.equal(context.data.pickedId, '');
+    assert.equal(context.data.current.content[context.data.current.content.length - 1].blockId, m1.blockId);
+  } finally { (globalThis as any).wx = previous; }
 });
 
 test('mergeSelected keeps the merged block selected and removeSelected deletes after confirmation', async () => {
