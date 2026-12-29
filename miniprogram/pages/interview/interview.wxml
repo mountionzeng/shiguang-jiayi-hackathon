@@ -156,6 +156,72 @@
             <button wx:elif="{{item.status !== 'saved' && !captureBusy && !captureDraft.submitted}}" class="capture-link" data-id="{{item.id}}" data-original="{{true}}" bindtap="continueCapture">保存原件</button>
           </view>
         </view>
+        <view id="capture-xiaoyi-reply" wx:if="{{captureEntry}}">
+          <view class="row row-ai" wx:if="{{captureReading || captureOrganizing}}">
+            <image
+              class="ai-mark"
+              src="/assets/illustrations/xiaoyi-avatar.png"
+              mode="aspectFit"
+              aria-label="小忆"
+            ></image>
+            <view class="bubble bubble-ai"><generation-status text="{{captureOrganizing ? '小忆正在按你核对的原文整理…' : '小忆正在读取图片文字与录音…'}}" /></view>
+          </view>
+          <view class="row row-ai" wx:elif="{{capturePendingReadId && !captureReview}}">
+            <image
+              class="ai-mark"
+              src="/assets/illustrations/xiaoyi-avatar.png"
+              mode="aspectFit"
+              aria-label="小忆"
+            ></image>
+            <view class="bubble bubble-ai">
+              <view class="serif">原件已帮你收好。点下面让我把图片里的文字或录音读出来给你核对：</view>
+              <view class="capture-review-actions">
+                <view class="capture-review-run" role="button" bindtap="readAndReviewCapture">读取图片 / 语音原文</view>
+              </view>
+            </view>
+          </view>
+          <view class="row row-ai" wx:if="{{captureReview}}">
+            <image
+              class="ai-mark"
+              src="/assets/illustrations/xiaoyi-avatar.png"
+              mode="aspectFit"
+              aria-label="小忆"
+            ></image>
+            <view class="bubble bubble-ai capture-review-card">
+              <view class="capture-review-head">小忆 · {{captureReview.sourceLabel}}</view>
+              <view class="capture-review-hint">请先核对下面提取出的原文（可直接改字），确认是你要的内容再整理；原图/原录音始终保留。</view>
+              <textarea
+                class="capture-review-input"
+                value="{{captureReview.text}}"
+                maxlength="4000"
+                auto-height
+                fixed="{{true}}"
+                adjust-position="{{false}}"
+                show-confirm-bar="{{false}}"
+                disabled="{{captureOrganizing}}"
+                bindinput="onCaptureReviewInput"
+                bindkeyboardheightchange="onKeyboardHeightChange"
+              ></textarea>
+              <view class="capture-review-actions">
+                <view class="capture-review-run" role="button" bindtap="confirmCaptureOrganize">确认，让小忆整理</view>
+                <view class="capture-review-sub" role="button" bindtap="keepCaptureReviewOriginal">就留这段原文</view>
+                <view class="capture-review-dismiss" role="button" bindtap="dismissCaptureReview">收起</view>
+              </view>
+            </view>
+          </view>
+          <view class="row row-ai" wx:for="{{captureReplies}}" wx:key="id">
+            <image
+              class="ai-mark"
+              src="/assets/illustrations/xiaoyi-avatar.png"
+              mode="aspectFit"
+              aria-label="小忆"
+            ></image>
+            <view class="bubble bubble-ai">
+              <view class="capture-reply-label">{{item.label}}</view>
+              <view class="serif" selectable>{{item.text}}</view>
+            </view>
+          </view>
+        </view>
         <view class="row row-ai" wx:if="{{asking}}">
           <image
             class="ai-mark"

@@ -9,7 +9,9 @@ import ts from "typescript";
 import {
   boundedBasisText,
   buildExternalMaterialTranscript,
+  CAPTURE_ORGANIZE_INSTRUCTION,
   EXTERNAL_MATERIAL_INSTRUCTION,
+  extractReadableEvidence,
   makeExternalAudioMaterial,
   makeExternalTextMaterial,
 } from "../miniprogram/services/xiaoyiExternalMaterial";
@@ -26,6 +28,8 @@ function setupBook(overrides: {
   captionResult?: any;
   uploadFail?: Error;
   organizeCalls?: any[];
+  captureError?: Error;
+  captureEvidence?: Array<{ sourceId: string; kind: string; text: string }>;
 } = {}) {
   const storage = new Map<string, any>();
   const organizeCalls = overrides.organizeCalls || [];
@@ -35,6 +39,44 @@ function setupBook(overrides: {
     Page: (value: any) => { definition = value; },
     require: (name: string) => {
       const value = nativeRequire(name);
+      if (name.endsWith("/services/memoryCapture")) {
+        return {
+          ...value,
+          stageCaptureFiles: async () => ({
+            id: "capture-book-1",
+            familyId: "family_test",
+            text: "",
+            photoIds: [],
+            photoPaths: [],
+            audio: [],
+          }),
+          sendMemoryCapture: async (draft: any, _text: string, onReceipt: (r: any) => void) => {
+            if (overrides.captureError) throw overrides.captureError;
+            onReceipt({
+              id: draft.id,
+              familyId: draft.familyId,
+              status: "saved",
+              text: "",
+              photoIds: draft.photoIds,
+              audio: draft.audio.map((a: any) => ({ id: a.id, name: a.name })),
+              evidence: [],
+              memoryId: "memory-book-1",
+              message: "",
+              createdAtMs: 1,
+            });
+          },
+          readCaptureMaterials: async (items: any[], onReceipt: (r: any) => void) => {
+            const next = {
+              ...items[0],
+              evidence: overrides.captureEvidence ?? [
+                { sourceId: items[0].photoIds[0] || "photo-1", kind: "image-reading", text: "【可见文字】美学哲学研究的不只是美，还包括艺术与审美价值。\n【画面内容】深色底白字长截图。\n【不确定处】无。" },
+              ],
+            };
+            onReceipt(next);
+            return true;
+          },
+        };
+      }
       if (name.endsWith("/services/memoryOrganizerService")) {
         return {
           ...value,
@@ -279,7 +321,46 @@ test("打开小忆时不弹篇幅；点整理成文才询问，点选后收起�
   assert.equal(organizeCalls[0].articleLength, "short");
 });
 
-test("粘贴文字与移除外部素材，并可结合图片与全文整理成一行草稿", async () => {
+test("extractReadableEvidence 优先提取长截图可见文字，纯场景图与语音转写各自标注来源", () => {
+  const ocr = extractReadableEvidence({
+    photoIds: ["photo-1"],
+    audio: [],
+    evidence: [{
+      sourceId: "photo-1",
+      kind: "image-reading",
+      text: "【可见文字】" + "美学哲学研究的不只是美，还包括艺术与审美经验。".repeat(3) + "\n【画面内容】黑底白字手机截图\n【不确定处】无",
+    }],
+  });
+  assert.equal(ocr.sourceLabel, "图片文字提取");
+  assert.ok(ocr.text.includes("美学哲学"));
+  assert.ok(!ocr.text.includes("黑底白字手机截图"), "密字截图不夹杂画面描述");
+
+  const sceneOnly = extractReadableEvidence({
+    photoIds: ["photo-2"],
+    audio: [],
+    evidence: [{
+      sourceId: "photo-2",
+      kind: "image-reading",
+      text: "【可见文字】无文字\n【画面内容】傍晚的河边与路灯\n【不确定处】无",
+    }],
+  });
+  assert.equal(sceneOnly.sourceLabel, "图片文字提取");
+  assert.equal(sceneOnly.text, "傍晚的河边与路灯");
+
+  const combined = extractReadableEvidence({
+    photoIds: ["photo-3"],
+    audio: [{ id: "a1", name: "voice.mp3" }],
+    evidence: [
+      { sourceId: "a1", kind: "transcript", text: "今天在图书馆看到这段话很有感触" },
+      { sourceId: "photo-3", kind: "image-reading", text: "【可见文字】喜欢是更高层次的欣赏。\n【画面内容】白色纸页\n【不确定处】无" },
+    ],
+  });
+  assert.equal(combined.sourceLabel, "语音转写与图片识字");
+  assert.ok(combined.text.includes("今天在图书馆看到这段话很有感触"));
+  assert.ok(combined.text.includes("喜欢是更高层次的欣赏。"));
+});
+
+test("小忆帮写读图/语音后先停在可编辑核对框，确认后才让 AI 整理；纯粘贴文字直接整理", async () => {
   const { page, organizeCalls } = setupBook({ clipboard: "1998年夏天在车站买了一张站票。" });
   await page.pasteXiaoyiMaterial();
   assert.equal(page.data.xiaoyiExternalMaterials.length, 1);
@@ -287,19 +368,33 @@ test("粘贴文字与移除外部素材，并可结合图片与全文整理成�
   page.data.articleChatPhotos = [{ id: "photo-1", path: "/saved/p1.jpg" }];
   const originalArticle = structuredClone(page.data.article);
 
+  // 第一步：含图片时走 OCR，停在核对框，不提前调 AI 整理。
   await page.organizeXiaoyiMaterials();
+  assert.equal(organizeCalls.length, 0, "核对确认前不调用 AI 整理");
+  assert.equal(page.data.xiaoyiReviewSource, "图片文字提取");
+  assert.ok(page.data.xiaoyiReviewText.includes("1998年夏天在车站买了一张站票。"));
+  assert.ok(page.data.xiaoyiReviewText.includes("美学哲学研究的不只是美"));
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.xiaoyiExternalMaterials)), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.articleChatPhotos)), []);
+
+  // 用户手动修改核对框文字后点「确认并结合全文整理」。
+  page.onXiaoyiReviewInput({ detail: { value: "用户修订后的确认原文：美学与审美经验。" } });
+  await page.confirmXiaoyiMaterialsOrganize();
   assert.equal(organizeCalls.length, 1);
   assert.equal(organizeCalls[0].writingInstruction, EXTERNAL_MATERIAL_INSTRUCTION);
   assert.ok(organizeCalls[0].basisText.length <= 500);
-  const joined = organizeCalls[0].transcript.join("");
-  assert.ok(joined.includes("1998年夏天在车站买了一张站票。"));
-  assert.ok(joined.includes("一张泛黄的车票照片"));
+  assert.ok(organizeCalls[0].transcript.join("").includes("用户修订后的确认原文：美学与审美经验。"));
+  assert.equal(page.data.xiaoyiReviewText, "");
   assert.equal(page.data.xiaoyiDraftText, "整理后的一行文字。");
-  assert.deepEqual(JSON.parse(JSON.stringify(page.data.xiaoyiExternalMaterials)), []);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.data.articleChatPhotos)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(page.data.article)), originalArticle, "整理预览不改写原文");
 
-  // 移除单条外部素材
+  // 直接用原文也可用。
+  page.data.xiaoyiReviewText = "直接保留这段原文";
+  page.useXiaoyiReviewOriginal();
+  assert.equal(page.data.xiaoyiDraftText, "直接保留这段原文");
+  assert.equal(page.data.xiaoyiReviewText, "");
+
+  // 移除单条外部素材。
   await page.pasteXiaoyiMaterial();
   assert.equal(page.data.xiaoyiExternalMaterials.length, 1);
   assert.notEqual(page.data.xiaoyiExternalMaterials[0].id, itemId);
@@ -307,11 +402,18 @@ test("粘贴文字与移除外部素材，并可结合图片与全文整理成�
   assert.equal(page.data.xiaoyiExternalMaterials.length, 0);
 });
 
-test("外部素材整理失败时保留原素材以便重试", async () => {
+test("读图服务未开放时降级为 captionPhotos 并仍停在核对框；网络失败保留原素材", async () => {
+  const notReadyErr = Object.assign(new Error("CAPTURE_NOT_READY"), { code: "CAPTURE_NOT_READY" });
+  const { page: fallbackPage, organizeCalls } = setupBook({ captureError: notReadyErr });
+  fallbackPage.data.articleChatPhotos = [{ id: "photo-fb", path: "/saved/fb.jpg" }];
+  await fallbackPage.organizeXiaoyiMaterials();
+  assert.equal(organizeCalls.length, 0, "降级后仍先给用户核对");
+  assert.match(fallbackPage.data.xiaoyiReviewSource, /图片简述/);
+  assert.ok(fallbackPage.data.xiaoyiReviewText.includes("一张泛黄的车票照片"));
+
   const { page } = setupBook({
     clipboard: "备忘录里记下的旧事",
-    organizeResult: undefined,
-    uploadFail: new Error("网络暂不可用"),
+    captureError: new Error("网络暂不可用"),
   });
   await page.pasteXiaoyiMaterial();
   page.data.articleChatPhotos = [{ id: "photo-fail", path: "/saved/fail.jpg" }];
@@ -319,4 +421,105 @@ test("外部素材整理失败时保留原素材以便重试", async () => {
   assert.equal(page.data.xiaoyiExternalMaterials.length, 1, "失败后保留文字素材");
   assert.equal(page.data.articleChatPhotos.length, 1, "失败后保留图片素材");
   assert.match(page.data.xiaoyiStatus, /网络暂不可用/);
+});
+
+test("随手记发完含图消息：已授权自动读图并出核对卡，未授权主动出读取按钮", async () => {
+  const interviewFile = resolve("miniprogram/pages/interview/interview.ts");
+  const interviewRequire = createRequire(interviewFile);
+  const interviewCompiled = ts.transpileModule(readFileSync(interviewFile, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+
+  function makeInterview(consented: boolean) {
+    let readCalls = 0;
+    const organizeCalls: any[] = [];
+    let definition: any;
+    vm.runInNewContext(interviewCompiled, {
+      exports: {},
+      Page: (value: any) => { definition = value; },
+      require: (name: string) => {
+        const value = interviewRequire(name);
+        if (name.endsWith("/services/aiConsent")) return { ...value, hasAiConsent: () => consented };
+        if (name.endsWith("/services/memoryOrganizerService")) {
+          return {
+            ...value,
+            organizeInlineAnswer: async (input: any) => {
+              organizeCalls.push(input);
+              return { title: "整理", summary: "摘", body: "小忆整理后的简洁随手记。", generationMode: "cloud-ai" };
+            },
+          };
+        }
+        if (name.endsWith("/services/memoryCapture")) {
+          return {
+            ...value,
+            sendMemoryCapture: async (draft: any, text: string, onReceipt: (r: any) => void) => {
+              onReceipt({
+                id: draft.id,
+                sessionId: draft.sessionId,
+                familyId: draft.familyId,
+                status: "saved",
+                text,
+                photoIds: draft.photoIds,
+                audio: draft.audio,
+                evidence: [],
+                memoryId: "memory-cap-1",
+                message: "",
+                createdAtMs: 1,
+              });
+            },
+            readCaptureMaterials: async (items: any[], onReceipt: (r: any) => void) => {
+              readCalls += 1;
+              onReceipt({
+                ...items[0],
+                evidence: [{ sourceId: "photo-c1", kind: "image-reading", text: "【可见文字】这段文字探讨美学与审美经验。\n【画面内容】深色截图\n【不确定处】无" }],
+              });
+              return true;
+            },
+          };
+        }
+        return value;
+      },
+      wx: { showToast: () => undefined, getStorageSync: () => undefined, setStorageSync: () => undefined },
+      console, setTimeout, clearTimeout, Error,
+    }, { filename: interviewFile });
+    const page: any = {
+      ...definition,
+      data: {
+        ...definition.data,
+        captureEntry: true,
+        captureReadOnly: false,
+        inputText: "我觉得这段文字很有趣，帮我整理一下。",
+        captureDraft: { id: "c-img", sessionId: "s-img", familyId: "f1", text: "", photoIds: ["photo-c1"], photoPaths: ["/p.jpg"], audio: [] },
+      },
+      setData(patch: Record<string, unknown>) { Object.assign(this.data, patch); },
+      stageCapture: async () => undefined,
+      loadCapturePhotos: async () => undefined,
+    };
+    return { page, getReadCalls: () => readCalls, organizeCalls };
+  }
+
+  // 已授权：发完立刻自动读图并弹核对卡。
+  const granted = makeInterview(true);
+  await granted.page.sendCapture();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(granted.getReadCalls(), 1);
+  assert.equal(granted.organizeCalls.length, 0, "核对确认前不提前整理");
+  assert.equal(granted.page.data.captureReview.sourceLabel, "图片文字提取");
+  assert.ok(granted.page.data.captureReview.text.includes("这段文字探讨美学与审美经验。"));
+
+  granted.page.onCaptureReviewInput({ detail: { value: "修改后确认的截图文字" } });
+  await granted.page.confirmCaptureOrganize();
+  assert.equal(granted.organizeCalls.length, 1);
+  assert.equal(granted.organizeCalls[0].writingInstruction, CAPTURE_ORGANIZE_INSTRUCTION);
+  assert.ok(granted.organizeCalls[0].transcript.join("").includes("修改后确认的截图文字"));
+  assert.equal(granted.page.data.captureReview, null);
+  assert.equal(granted.page.data.captureReplies.length, 1);
+  assert.equal(granted.page.data.captureReplies[0].text, "小忆整理后的简洁随手记。");
+
+  // 未授权：不静默调 AI，但小忆立刻在聊天区回复读取按钮。
+  const ungranted = makeInterview(false);
+  await ungranted.page.sendCapture();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(ungranted.getReadCalls(), 0);
+  assert.equal(ungranted.page.data.capturePendingReadId, "c-img");
 });

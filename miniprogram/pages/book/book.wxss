@@ -236,6 +236,9 @@ page { height: 100%; overflow: hidden; }
 .xiaoyi-material-chip-label { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .xiaoyi-material-chip-del { flex:none;padding:0 4rpx;color:#68776c;font-size:24rpx;line-height:1; }
 .xiaoyi-material-run { flex:none;padding:8rpx 18rpx;font-size:23rpx;line-height:1.4;color:#fff;background:#416757;border-radius:999rpx;white-space:nowrap; }
+.xiaoyi-review-box { margin-top:10rpx;padding:12rpx 14rpx;background:#f4f7f1;border:1rpx solid #cfe0cf;border-radius:12rpx; }
+.xiaoyi-review-actions { display:flex;align-items:center;gap:12rpx;flex-wrap:wrap;margin-top:10rpx; }
+.xiaoyi-review-sub { flex:none;padding:6rpx 16rpx;font-size:23rpx;line-height:1.4;color:#416757;background:#fffefa;border:1rpx solid #a6b8a8;border-radius:999rpx;white-space:nowrap; }
 material-intake-bar { flex:none; }
 .xiaoyi-length-prompt { flex:none;margin-top:8rpx; }
 .xiaoyi-length-head { display:flex;align-items:center;justify-content:space-between;margin-bottom:4rpx; }

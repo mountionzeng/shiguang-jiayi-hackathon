@@ -36,7 +36,9 @@ import {saveWritingStory} from "../../services/writingStory";
 import {newStoryId} from "../../services/storyRecords";
 import {requestWritingSearch, writingSearchContext, isWritingSearchRequest, editWritingPreferences, type WritingSource} from '../../services/writingSupport';
 import { generateInterviewPrompt } from "../../services/interviewService";
-import { organizeMemory } from "../../services/memoryOrganizerService";
+import { organizeInlineAnswer, organizeMemory } from "../../services/memoryOrganizerService";
+import { hasAiConsent } from "../../services/aiConsent";
+import { buildExternalMaterialTranscript, CAPTURE_ORGANIZE_INSTRUCTION, extractReadableEvidence } from "../../services/xiaoyiExternalMaterial";
 import {
   askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, xiaoyiMessagesAppend,
@@ -190,6 +192,10 @@ Page({
     captureBusy: false,
     captureMaterialsRead: false,
     captureReading: false,
+    captureOrganizing: false,
+    capturePendingReadId: "",
+    captureReview: null as null | { receiptId: string; sourceLabel: string; text: string; userNote: string },
+    captureReplies: [] as Array<{ id: string; label: string; text: string }>,
     sourceMaterials: [] as MemoryCaptureReceipt[],
     sourceReadError: '',
     sourceTranscript: "",
@@ -1269,19 +1275,117 @@ Page({
     if(this.data.captureBusy || this.data.importing || this.data.captureRecording || !this.data.captureMemoryId)return;
     const draft=this.data.captureDraft;
     if(this.data.inputText.trim() || draft?.text || draft?.photoIds.length || draft?.audio.length){wx.showToast({title:'先发送当前内容，再一起读',icon:'none'});return;}
-    if(this.data.captureReceipts.some(captureHasUnreadMedia)) {
-      this.setData({captureBusy:true,captureReading:true,captureError:''});
-      try {
-        const complete=await readCaptureMaterials(this.data.captureReceipts,receipt=>{
-          this.updateCaptureReceipt(receipt);
-          this.setData({captureExpandedId:receipt.id});
-        },()=>!this.interviewUnloaded);
-        if(!this.interviewUnloaded && !complete)this.setData({captureError:'原件已保留。允许读取材料后，小忆才能根据内容帮你整理。'});
-      } catch(error) {if(!this.interviewUnloaded)this.setData({captureError:error instanceof Error?error.message:'材料未能读完，可继续读取。'});}
-      finally {if(!this.interviewUnloaded)this.setData({captureBusy:false,captureReading:false});}
+    const unread=this.data.captureReceipts.filter(captureHasUnreadMedia);
+    if(unread.length) {
+      await this.readAndReviewCapture(unread[unread.length - 1]);
       return;
     }
     wx.navigateTo({url:`/pages/interview/interview?sourceId=${encodeURIComponent(this.data.captureMemoryId)}`});
+  },
+  async readAndReviewCapture(target?: MemoryCaptureReceipt | { currentTarget?: { dataset?: { id?: string } } }) {
+    if (this.data.captureBusy || this.data.captureRecording) return;
+    let receipt: MemoryCaptureReceipt | undefined;
+    if (target && "evidence" in target && Array.isArray(target.evidence)) {
+      receipt = target;
+    } else {
+      const targetId = target && "currentTarget" in target ? target.currentTarget?.dataset?.id : undefined;
+      const lookupId = targetId || this.data.capturePendingReadId;
+      receipt = (lookupId ? this.data.captureReceipts.find(item => item.id === lookupId) : undefined)
+        || [...this.data.captureReceipts].reverse().find(captureHasUnreadMedia);
+    }
+    if (!receipt) return;
+    this.setData({ captureBusy: true, captureReading: true, captureError: '', capturePendingReadId: '', scrollIntoView: 'capture-xiaoyi-reply' });
+    try {
+      const complete = await readCaptureMaterials([receipt], updated => {
+        receipt = updated;
+        this.updateCaptureReceipt(updated);
+      }, () => !this.interviewUnloaded);
+      if (this.interviewUnloaded) return;
+      if (!complete) {
+        this.setData({
+          capturePendingReadId: receipt.id,
+          captureError: '原件已保留。允许读取后，小忆就能把图片文字或录音内容读出来给你核对。',
+          scrollIntoView: 'capture-xiaoyi-reply',
+        });
+        return;
+      }
+      const extracted = extractReadableEvidence(receipt);
+      const reviewText = extracted.text || receipt.text || '';
+      if (!reviewText.trim()) {
+        this.setData({ captureError: '没有从这份素材里读取到文字，原件已保留。' });
+        return;
+      }
+      this.setData({
+        captureReview: {
+          receiptId: receipt.id,
+          sourceLabel: extracted.sourceLabel,
+          text: reviewText,
+          userNote: receipt.text || '',
+        },
+        scrollIntoView: 'capture-xiaoyi-reply',
+      });
+    } catch (error) {
+      if (!this.interviewUnloaded) {
+        this.setData({
+          capturePendingReadId: receipt.id,
+          captureError: error instanceof Error ? error.message : '材料未能读完，可继续读取。',
+          scrollIntoView: 'capture-xiaoyi-reply',
+        });
+      }
+    } finally {
+      if (!this.interviewUnloaded) this.setData({ captureBusy: false, captureReading: false });
+    }
+  },
+  onCaptureReviewInput(event: { detail: { value: string } }) {
+    if (this.data.captureReview) this.data.captureReview.text = event.detail.value;
+  },
+  async confirmCaptureOrganize() {
+    if (this.data.captureOrganizing || !this.data.captureReview) return;
+    const confirmed = this.data.captureReview.text.trim();
+    if (!confirmed) {
+      this.setData({ captureError: '先保留或输入要整理的文字' });
+      return;
+    }
+    const userNote = this.data.captureReview.userNote;
+    this.setData({ captureOrganizing: true, captureError: '', scrollIntoView: 'capture-xiaoyi-reply' });
+    try {
+      const transcript = buildExternalMaterialTranscript({ texts: [{ text: confirmed }], note: userNote });
+      const draft = await organizeInlineAnswer({
+        answer: '',
+        transcript,
+        memoryType: 'note',
+        writingMode: 'compose',
+        writingInstruction: CAPTURE_ORGANIZE_INSTRUCTION,
+      });
+      if (this.interviewUnloaded) return;
+      if (!draft) {
+        this.setData({ captureError: '这次没有整理成功，你核对过的原文仍在上方，可以重试。' });
+        return;
+      }
+      this.setData({
+        captureReplies: [...this.data.captureReplies, { id: `reply-${Date.now().toString(36)}`, label: '小忆整理 · AI生成', text: draft.body }],
+        captureReview: null,
+        scrollIntoView: 'capture-xiaoyi-reply',
+      });
+    } catch (error) {
+      if (!this.interviewUnloaded) {
+        this.setData({ captureError: error instanceof Error ? error.message : '这次没有整理成功，你核对过的原文仍在上方，可以重试。' });
+      }
+    } finally {
+      if (!this.interviewUnloaded) this.setData({ captureOrganizing: false });
+    }
+  },
+  keepCaptureReviewOriginal() {
+    const confirmed = this.data.captureReview?.text.trim();
+    if (!confirmed) return;
+    this.setData({
+      captureReplies: [...this.data.captureReplies, { id: `reply-${Date.now().toString(36)}`, label: '小忆 · 已按你核对的原文记录', text: confirmed }],
+      captureReview: null,
+      scrollIntoView: 'capture-xiaoyi-reply',
+    });
+  },
+  dismissCaptureReview() {
+    this.setData({ captureReview: null });
   },
   async readSourceMaterials(){
     if(this.data.captureReading || this.data.asking || this.data.organizing)return;
@@ -1308,13 +1412,18 @@ Page({
     const draft=this.data.captureDraft;
     if(!draft.submitted && !draft.text.trim() && !originalText.trim() && !draft.photoIds.length && !draft.audio.length){this.setData({captureError:'先添加文字、图片或录音'});return;}
     this.setData({captureBusy:true,captureError:''});
+    let latestReceipt: MemoryCaptureReceipt | undefined;
     this.updateCaptureReceipt({id:draft.id,sessionId:draft.sessionId,familyId:draft.familyId,text:draft.submittedText || [draft.text,originalText].filter(Boolean).join('\n'),photoIds:draft.photoIds,audio:draft.audio,status:'received',evidence:[],memoryId:'',message:'',createdAtMs:Date.now()},'sending');
-    try {await sendMemoryCapture(this.data.captureDraft,originalText,receipt=>this.updateCaptureReceipt(receipt));if(!this.interviewUnloaded)this.setData({captureDraft:null,...(this.data.inputText===originalText?{inputText:''}:{})});}
+    try {await sendMemoryCapture(this.data.captureDraft,originalText,receipt=>{latestReceipt=receipt;this.updateCaptureReceipt(receipt);});if(!this.interviewUnloaded)this.setData({captureDraft:null,...(this.data.inputText===originalText?{inputText:''}:{})});}
     catch(error){if(!this.interviewUnloaded){const receipt=this.data.captureReceipts.find(item=>item.id===draft.id);if(receipt)this.updateCaptureReceipt(receipt,'failed');this.setData({captureError:error instanceof Error?error.message:'素材已保留，请稍后继续'});}}
     finally {if(!this.interviewUnloaded)this.setData({captureBusy:false});}
     if(!this.interviewUnloaded && this.data.captureEntry && !this.data.captureDraft){
       if(!draft.sessionId)this.setData({captureReadOnly:true});
       else await this.stageCapture([]);
+    }
+    if(!this.interviewUnloaded && this.data.captureEntry && latestReceipt && latestReceipt.status==='saved' && captureHasUnreadMedia(latestReceipt)){
+      if(hasAiConsent()) void this.readAndReviewCapture(latestReceipt);
+      else this.setData({capturePendingReadId:latestReceipt.id,scrollIntoView:'capture-xiaoyi-reply'});
     }
   },
   async continueCapture(event:{currentTarget:{dataset:{id:string;original?:boolean}}}){
