@@ -38,6 +38,10 @@ test("路线 A：网页作品复用原 book/story-images/room，视频页独立�
   assert.ok(!bookTs.includes("editWebChapter"), "book.ts must not jump to workspace single-textarea editor");
   assert.ok(!imagesWxml.includes("webWork"), "story-images.wxml must keep full original controls for synced web works");
   assert.ok(imagesWxml.includes("视频共用图像"), "story-images.wxml displays shared video images alongside native images");
+  const imagesTs = readFileSync("miniprogram/pages/story-images/story-images.ts", "utf8");
+  const sharedIdx = imagesTs.indexOf("readSharedWebImages(");
+  const listIdx = imagesTs.indexOf("storyImageApi.listStoryImages(bookId)");
+  assert.ok(sharedIdx > -1 && listIdx > -1 && sharedIdx < listIdx, "readSharedWebImages must start before storyImageApi.listStoryImages(bookId) so missing cloud function cannot block shared video images");
 
   // Video workspace keeps its single media view and hides raw -501000 stacks.
   await import("../miniprogram/packages/web-mailbox/pages/workspace/index");

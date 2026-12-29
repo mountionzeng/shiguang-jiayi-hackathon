@@ -193,6 +193,23 @@ Page({
     const current = currentManuscript(state, bookId);
     const chapters = current.draft ? chaptersOf(current.draft, current.sourceFingerprint) : [];
     const chapterIds = new Set(chapters.map(chapter => chapter.id));
+    const resolvedBookTitle = current.draft?.title ?? story?.bookTitle ?? story?.title ?? "";
+    if (story && webRefOf(story.id)) {
+      void readSharedWebImages(story.id).then(shared => {
+        if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
+        this.setData({
+          ...(!this.data.bookTitle && resolvedBookTitle ? { bookTitle: resolvedBookTitle } : {}),
+          sharedWebImages: shared.images.map(asset => ({
+            imageId: asset.id, url: asset.url, purposeLabel: "视频共用", sourceLabel: asset.label,
+            sourceText: "", uploaderLabel: "", sizeLabel: "", moderationLabel: "", qualityLabel: "", qualityFlawed: false,
+            isBackdrop: false, referenceReady: false, inUse: false, inText: false,
+          })),
+          sharedWebNotice: shared.failed ? "视频共用图像暂时未加载，不影响本书配图管理。" : "",
+        });
+      });
+    } else if (this.data.sharedWebImages.length || this.data.sharedWebNotice) {
+      this.setData({ sharedWebImages: [], sharedWebNotice: "" });
+    }
     const [list, photos, library] = await Promise.all([
       storyImageApi.listStoryImages(bookId),
       galleryPhotos(chapters.flatMap(chapterPhotoIds), !!story?.sourcePolicyRequired),
@@ -213,7 +230,7 @@ Page({
       coverImages:list.images.filter(image=>image.purpose === 'cover').map(image=>({...card(image),inUse:image.imageId === story?.coverImageId})),
       coverJobs:list.pending.filter(job=>job.purpose === 'cover').map(jobRow),
       storyId: story?.id || "", memberId: member?.id || this.requestedMemberId,
-      bookTitle: current.draft?.title ?? story?.bookTitle ?? story?.title ?? "",
+      bookTitle: resolvedBookTitle,
       groups: chapters.map((chapter, index) => {
         const backdropImageId = chapter.backdropImageId ?? "";
         const textImageReferences = new Set(chapter.content.flatMap(item => item.photoId && isStoryImageReference(item.photoId) ? [item.photoId] : []));
@@ -246,21 +263,6 @@ Page({
     }
     this.schedulePoll();
     void this.startSelectionGeneration();
-    if (story && webRefOf(story.id)) {
-      void readSharedWebImages(story.id).then(shared => {
-        if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
-        this.setData({
-          sharedWebImages: shared.images.map(asset => ({
-            imageId: asset.id, url: asset.url, purposeLabel: "视频共用", sourceLabel: asset.label,
-            sourceText: "", uploaderLabel: "", sizeLabel: "", moderationLabel: "", qualityLabel: "", qualityFlawed: false,
-            isBackdrop: false, referenceReady: false, inUse: false, inText: false,
-          })),
-          sharedWebNotice: shared.failed ? "视频共用图像暂时未加载，不影响本书配图管理。" : "",
-        });
-      });
-    } else if (this.data.sharedWebImages.length || this.data.sharedWebNotice) {
-      this.setData({ sharedWebImages: [], sharedWebNotice: "" });
-    }
   },
   async startSelectionGeneration() {
     if (!this.selectionGenerationPending || this.data.loading || this.hidden || this.unloaded
