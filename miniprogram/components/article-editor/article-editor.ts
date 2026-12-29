@@ -6,7 +6,7 @@ Component({
   options: { multipleSlots: true },
   properties: { audioAtTop: {type:Boolean,value:false}, playingAudioId: {type:String,value:''}, playingAudioState: {type:String,value:'idle'}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined },
     /** 按 blockId 的一行版本小字「今天 · 第 5 版 ›」；只在选中块下方显示。 */ blockInfo: { type: Object, value: {} as Record<string,string> } },
-  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, lastTouchY: null as number | null, reorder: null as { id: string; kind: 'text' | 'image' | 'audio'; startY: number; lastY: number; offsetY: number; fromIndex: number; targetIndex: number; displayItems: Array<{ id: string; kind: 'text' | 'image' | 'audio' }>; rects: Array<{ id: string; top: number; bottom: number; mid: number; height: number }>; chapter: ArticleChapter } | null, reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', reorderEndedAt: 0, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
+  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, lastTouchY: null as number | null, reorder: null as { id: string; kind: 'text' | 'image' | 'audio'; startY: number; lastY: number; offsetY: number; startScrollTop: number | null; currentScrollTop: number; fromIndex: number; targetIndex: number; displayItems: Array<{ id: string; kind: 'text' | 'image' | 'audio' }>; rects: Array<{ id: string; top: number; bottom: number; mid: number; height: number }>; chapter: ArticleChapter } | null, reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', reorderEndedAt: 0, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
   lifetimes: { detached() { this.data.editingBlock = ''; this.data.caretRequest++; if (this.data.reorder) this.cancelReorder(); } },
   observers: {
     sentenceReview(review: SentenceReview | null) {
@@ -243,9 +243,6 @@ Component({
       const also = selected?.kind === 'text' && selected.blockId ? selected.blockId as string : '';
       this.startMultiSelect(block, also === block ? '' : also);
     },
-    startReorderHandle(event: WechatMiniprogram.TouchEvent) {
-      this.startReorder(event);
-    },
     startReorder(event: WechatMiniprogram.TouchEvent, forcedY?: number) {
       const clientY = typeof forcedY === 'number' && Number.isFinite(forcedY)
         ? forcedY
@@ -257,10 +254,10 @@ Component({
       const fromIndex = modules.findIndex((item: any) => item.id === id);
       if (modules.length < 2 || fromIndex < 0) return;
       const displayItems = modules.map((item: any) => ({ id: item.id as string, kind: item.kind as 'text' | 'image' | 'audio' }));
-      const drag = { id, kind: displayItems[fromIndex].kind, startY: clientY, lastY: clientY, offsetY: 0, fromIndex, targetIndex: fromIndex, displayItems, rects: [] as Array<{ id: string; top: number; bottom: number; mid: number; height: number }>, chapter };
+      const drag = { id, kind: displayItems[fromIndex].kind, startY: clientY, lastY: clientY, offsetY: 0, startScrollTop: null as number | null, currentScrollTop: 0, fromIndex, targetIndex: fromIndex, displayItems, rects: [] as Array<{ id: string; top: number; bottom: number; mid: number; height: number }>, chapter };
       this.data.reorder = drag;
       this.setData({ selected: id, reorderId: id, reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', focused: '' });
-      this.triggerEvent('reorderstate', { active: true });
+      this.triggerEvent('reorderstate', { active: true, clientY });
       try { wx.hideKeyboard?.(); } catch { /* Optional cleanup. */ }
       try { wx.vibrateShort?.({ type: 'light' }); } catch { /* Optional tactile cue. */ }
       const query = this.createSelectorQuery();
@@ -274,9 +271,28 @@ Component({
         });
         if (rects.some(item => !item)) return;
         drag.rects = rects as typeof drag.rects;
-        const drop = this.updateReorderTarget(drag.lastY);
-        this.setData(drop);
+        this.applyReorderPosition();
       });
+    },
+    applyReorderPosition() {
+      const drag = this.data.reorder;
+      if (!drag) return;
+      const scrollDelta = drag.startScrollTop === null ? 0 : drag.currentScrollTop - drag.startScrollTop;
+      const offsetY = (drag.lastY - drag.startY) + scrollDelta;
+      drag.offsetY = offsetY;
+      const drop = this.updateReorderTarget(drag.lastY + scrollDelta);
+      this.setData({ reorderOffsetY: offsetY, ...drop });
+    },
+    syncReorderScroll(scrollTop: number) {
+      const drag = this.data.reorder;
+      if (!drag || !Number.isFinite(scrollTop)) return;
+      if (drag.startScrollTop === null) {
+        drag.startScrollTop = scrollTop;
+        drag.currentScrollTop = scrollTop;
+        return;
+      }
+      drag.currentScrollTop = scrollTop;
+      this.applyReorderPosition();
     },
     updateReorderTarget(clientY: number) {
       const drag = this.data.reorder;
@@ -304,11 +320,9 @@ Component({
       if (!drag) return;
       const clientY = event?.touches?.[0]?.clientY ?? event?.changedTouches?.[0]?.clientY;
       if (typeof clientY !== 'number' || !Number.isFinite(clientY)) return;
-      const offsetY = clientY - drag.startY;
       drag.lastY = clientY;
-      drag.offsetY = offsetY;
-      const drop = this.updateReorderTarget(clientY);
-      this.setData({ reorderOffsetY: offsetY, ...drop });
+      this.applyReorderPosition();
+      this.triggerEvent('reorderstate', { active: true, clientY });
     },
     endReorder() {
       const drag = this.data.reorder;

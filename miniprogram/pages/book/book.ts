@@ -1154,10 +1154,71 @@ Page({
       if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta);
     });
   },
-  onArticleReorderState(event: { detail?: { active?: boolean } }) {
-    this.setData({ reorderingModule: !!event.detail?.active });
+  reorderScroll: null as { top: number; bottom: number; maxScroll: number; scrollTop: number; clientY: number; node?: { scrollTo?: (opts: { top: number; animated?: boolean }) => void }; timer: ReturnType<typeof setInterval> | null } | null,
+  onArticleReorderState(event: { detail?: { active?: boolean; clientY?: number } }) {
+    if (!event.detail?.active) { this.stopReorderAutoScroll(); return; }
+    const clientY = typeof event.detail.clientY === 'number' && Number.isFinite(event.detail.clientY) ? event.detail.clientY : null;
+    if (this.reorderScroll) {
+      if (clientY !== null) this.reorderScroll.clientY = clientY;
+      return;
+    }
+    this.setData({ reorderingModule: true });
+    this.startReorderAutoScroll(clientY);
+  },
+  startReorderAutoScroll(initialClientY: number | null) {
+    const state = {
+      top: 0,
+      bottom: 0,
+      maxScroll: 0,
+      scrollTop: Math.max(0, this.data.articleScrollTop || 0),
+      clientY: initialClientY ?? 0,
+      node: undefined as { scrollTo?: (opts: { top: number; animated?: boolean }) => void } | undefined,
+      timer: null as ReturnType<typeof setInterval> | null,
+    };
+    this.reorderScroll = state;
+    this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true, size: true, node: true }).exec(results => {
+      if (this.unloaded || this.reorderScroll !== state) return;
+      const viewport = results[0] as { top?: number; bottom?: number; scrollTop?: number; scrollHeight?: number; height?: number; node?: { scrollTo?: (opts: { top: number; animated?: boolean }) => void } } | null;
+      if (!viewport || !Number.isFinite(viewport.top) || !Number.isFinite(viewport.bottom) || !Number.isFinite(viewport.scrollHeight) || !Number.isFinite(viewport.height)) return;
+      state.top = viewport.top!;
+      state.bottom = viewport.bottom!;
+      state.scrollTop = Math.max(0, Number.isFinite(viewport.scrollTop) ? viewport.scrollTop! : state.scrollTop);
+      state.maxScroll = Math.max(0, viewport.scrollHeight! - viewport.height!);
+      state.node = viewport.node;
+      this.selectComponent?.('#article-editor')?.syncReorderScroll?.(state.scrollTop);
+      state.timer = setInterval(() => this.stepReorderAutoScroll(), 32);
+    });
+  },
+  stepReorderAutoScroll() {
+    const state = this.reorderScroll;
+    if (!state || this.unloaded || state.bottom <= state.top) return;
+    const effectiveTop = state.top + 12;
+    const effectiveBottom = Math.max(effectiveTop + 40, state.bottom - 64);
+    const edge = Math.min(96, Math.max(56, (effectiveBottom - effectiveTop) * 0.2));
+    let step = 0;
+    if (state.clientY < effectiveTop + edge) {
+      const ratio = Math.min(1, Math.max(0.15, (effectiveTop + edge - state.clientY) / edge));
+      step = -Math.round(8 + ratio * 22);
+    } else if (state.clientY > effectiveBottom - edge) {
+      const ratio = Math.min(1, Math.max(0.15, (state.clientY - (effectiveBottom - edge)) / edge));
+      step = Math.round(8 + ratio * 22);
+    } else {
+      return;
+    }
+    const nextTop = Math.max(0, Math.min(state.maxScroll, state.scrollTop + step));
+    if (Math.abs(nextTop - state.scrollTop) < 1) return;
+    state.scrollTop = nextTop;
+    if (typeof state.node?.scrollTo === 'function') state.node.scrollTo({ top: nextTop, animated: false });
+    this.setArticleScrollTop(nextTop);
+    this.selectComponent?.('#article-editor')?.syncReorderScroll?.(nextTop);
+  },
+  stopReorderAutoScroll() {
+    if (this.reorderScroll?.timer) clearInterval(this.reorderScroll.timer);
+    this.reorderScroll = null;
+    if (this.data.reorderingModule) this.setData({ reorderingModule: false });
   },
   onHide() {
+    this.stopReorderAutoScroll();
     this.webSyncedStoryIds.clear();
     this.releaseTypingPosition();
     if (this.data.xiaoyiRecording) cancelCaptureAudio();
@@ -1185,6 +1246,7 @@ Page({
     }
   },
   onUnload() {
+    this.stopReorderAutoScroll();
     this.releaseTypingPosition();
     if (this.data.xiaoyiRecording) cancelCaptureAudio();
     this.clearFilmPoll();
