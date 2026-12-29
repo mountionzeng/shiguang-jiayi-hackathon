@@ -1,3 +1,4 @@
+import { isWebWork, readWebWork } from "../../services/webShelf";
 import {imageCropFrame, type ImageCrop} from '../../services/imageCrop';
 import { storyCoverApi } from '../../services/storyCoverService';
 import { chapterPhotoIds, galleryPhotos, type GalleryPhoto } from "../../services/storyImageGallery";
@@ -69,7 +70,7 @@ const imageLimitLabel = (limits: { daily: number | null; book: number | null; un
  */
 Page({
   data: {
-    memoryId: "", storyId: "", memberId: "", bookTitle: "", focusChapterId: "", focusPurpose: "" as "" | "illustration" | "backdrop",
+    webWork: false, memoryId: "", storyId: "", memberId: "", bookTitle: "", focusChapterId: "", focusPurpose: "" as "" | "illustration" | "backdrop",
     cropRole:'', cropWidth:220, cropHeight:330, cropStyle:'', cropZoom:100,
     roleChapterIndex:0, libraryImages: [] as ImageCard[], groups: [] as ChapterGroup[], otherImages: [] as ImageCard[],
     usageLabel: "", limitsLabel: "", loading: true, loadError: "", notice: "", noticeChapterId: "",
@@ -128,6 +129,10 @@ Page({
   },
   onHide() {
     this.hidden = true;
+    if (this.data.webWork) {
+      this.refreshId++;
+      this.setData({otherImages:[],bookTitle:"",usageLabel:""});
+    }
     this.clearPoll();
   },
   onUnload() {
@@ -137,6 +142,22 @@ Page({
   async refresh(imagesOnly = false) {
     if (imagesOnly && (this.data.savingPlacement || this.data.savingBackdrop || this.data.removingId)) return;
     const refreshId = ++this.refreshId;
+    if (isWebWork(this.requestedStoryId) && !this.requestedMemoryId) {
+      this.setData({ webWork:true, loading:true, loadError:"" });
+      const ref = this.requestedStoryId;
+      const [work, media] = await Promise.all([readWebWork(ref,"read"),readWebWork(ref,"media")]);
+      if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
+      // Only signed assets of this work. Never allow native delete or placement by a web ID.
+      const images = new Map<string,ImageCard>();
+      for (const asset of media.assets) {
+        if (asset.kind !== "image" || !asset.url) continue;
+        images.set(asset.id,{imageId:asset.id,url:asset.url,purposeLabel:"共用图像",sourceLabel:asset.label||"",
+          sourceText:"",uploaderLabel:"",sizeLabel:"",moderationLabel:"",qualityLabel:"",qualityFlawed:false,
+          isBackdrop:false,referenceReady:false,inUse:false,inText:false});
+      }
+      this.setData({bookTitle:work.title,otherImages:[...images.values()],usageLabel:"共 " + images.size + " 张",loading:false,loadError:""});
+      return;
+    }
     const state = imagesOnly && this.roomState ? this.roomState : await loadRoomStateRemoteFirst({ view: "home" });
     if (this.requestedMemoryId) {
       const memory = memoryPool(state.contributions).find(item => item.id === this.requestedMemoryId);
@@ -428,6 +449,11 @@ Page({
   previewImage(event: { currentTarget: { dataset: { url: string } } }) {
     const url = event.currentTarget.dataset.url;
     if (!url || this.data.savingPlacement || this.data.savingBackdrop || this.data.removingId || this.data.submitting) return;
+    if (this.data.webWork) {
+      const urls = this.data.otherImages.map(image => image.url);
+      if (urls.includes(url)) wx.previewImage({current:url,urls});
+      return;
+    }
     const cover = this.data.coverImages.find(image=>image.url === url);
     if(cover){this.setData({preview:{...cover,chapterId:'cover'},roleChapterIndex:0,previewNotice:''});return;}
     const group = this.data.groups.find(item => item.images.some(image => image.url === url));

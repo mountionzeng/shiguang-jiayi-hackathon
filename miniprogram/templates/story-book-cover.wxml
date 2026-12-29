@@ -61,13 +61,12 @@
     </button>
     <button
       class="book-stat-action book-stat-home"
-      bindtap="openPeople" disabled="{{readOnly}}"
+      bindtap="openPeople" disabled="{{readOnly && !item.web}}"
       hover-class="none"
-      aria-label="{{item.web ? '查看共创更新' : '这本书里的人物与章节权限'}}"
+      aria-label="这本书里的人物与章节权限"
     >
       <text wx:if="{{!item.web}}" class="book-stat-num">{{item.peopleCount}}</text>
-      <text wx:if="{{item.web}}" class="book-stat-label">共创</text>
-      <block wx:else><text class="book-stat-label">人物</text></block>
+      <text class="book-stat-label">人物</text>
     </button>
     <button class="book-stat-action" bindtap="openStoryImages" disabled="{{readOnly && !item.hasImages}}" hover-class="none" aria-label="这本书的图像与来源">
       <text class="book-stat-label">图像</text>

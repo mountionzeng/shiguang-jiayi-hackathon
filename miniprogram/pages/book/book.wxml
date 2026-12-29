@@ -146,12 +146,14 @@ module.exports = {status: status};
           <text class="chapter-number">第 {{index + 1}} 章</text><text class="chapter-copy chapter-name serif">{{item.title || '未命名章节'}}</text><text class="chapter-arrow">›</text>
         </button>
         <view wx:if="{{!mailboxBook.chapters.length}}" class="panel-note">这本书还没有章节。</view>
-        <button class="film-mailbox-details" bindtap="openMailboxDetails">分享详情 ›</button>
       </block>
       <block wx:else>
         <view class="panel-title serif">{{mailboxBook.chapters[mailboxChapterIndex].title}}</view>
-        <text class="retained-draft-text" user-select="true">{{mailboxBook.chapters[mailboxChapterIndex].text}}</text>
+        <text class="retained-draft-text" user-select="true">{{mailboxBook.chapters[mailboxChapterIndex].text || (webWork ? '这章还没有正文。' : '')}}</text>
       </block>
+      <button wx:if="{{mailboxBook && !mailboxBookError && !shelfSaving && (mailboxChapterIndex < 0 || webWork)}}" class="film-mailbox-details" bindtap="openMailboxDetails">
+        {{mailboxChapterIndex >= 0 ? '修改正文' : webWork ? (webUnread ? '有新修改 · 查看与采用 ›' : '查看修改与采用 ›') : '分享详情 ›'}}
+      </button>
     </view>
   </scroll-view>
 </view>

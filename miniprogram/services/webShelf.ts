@@ -5,6 +5,28 @@ export interface WebShelfBook { ref: string; title: string; updatedAt: string }
 const REF = /^story-web-[1-9]\d*-[a-f0-9]{32}$/;
 const MAX_PAGES = 20;
 
+export const isWebWork = (ref: string) => REF.test(ref);
+export function workPath(ref: string, target: "read" | "updates" | "images" | "media" = "read") {
+  const id = encodeURIComponent(ref);
+  if (target === "media") return "/packages/web-mailbox/pages/workspace/index?ref=" + id + "&section=media";
+  const path = target === "images" ? "story-images" : target === "updates" ? "room" : "book";
+  return "/pages/" + path + "/" + path + "?storyId=" + id;
+}
+
+type WebWorkData = {
+  status: string; unread?: boolean; title: string; text: string;
+  chapters: Array<{id: number; title: string; version: number}>;
+  assets: Array<{id: string; kind: string; url?: string; label?: string}>;
+};
+export async function readWebWork(ref: string, op: "read" | "media" | "chapter" | "unread", chapterId?: number) {
+  if (!isWebWork(ref)) throw new Error("作品地址无效");
+  const command = { ref, op, ...(op === "chapter" ? {chapterId} : {}) };
+  const response = await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace", command}});
+  const work = response.result as WebWorkData;
+  if (work?.status !== "ok") throw new Error("暂时无法读取这部作品，请重试");
+  return work;
+}
+
 export function parseWebShelfPage(page: unknown): { unlinked: boolean; books: WebShelfBook[]; next: number | null } {
   const value = page as { status?: string; books?: unknown; nextOffset?: number | null } | undefined;
   if (value?.status === "unlinked") return { unlinked: true, books: [], next: null };

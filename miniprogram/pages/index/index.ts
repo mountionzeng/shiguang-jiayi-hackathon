@@ -1,4 +1,4 @@
-import { readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
+import { workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
 import { loadCurrentAccount } from '../../services/accountService';
 import { sharedReadPath, storySharing, type FriendLetter, type SharedBook } from '../../services/storySharing';
@@ -491,11 +491,11 @@ Page({
     if(!this.webSlides.some(book=>book.key===this.webKey))this.webKey="";
     this.applyBooksAndLetters(this.webKey || undefined);
   },
-  openWebBook(section = "read", requested?: string) {
+  openWebBook(section: "read" | "updates" | "images" | "media" = "read", requested?: string) {
     const ref = requested || this.data.storyId;
     if(!ref?.startsWith("story-web-"))return false;
     if (!this.webSlides.some(book=>book.storyId===ref)) return true;
-    wx.navigateTo({url:"/packages/web-mailbox/pages/workspace/index?ref="+ref+"&section="+section});
+    wx.navigateTo({url:workPath(ref,section)});
     return true;
   },
   allFriendLetters: [] as FriendLetter[],
@@ -1000,7 +1000,7 @@ Page({
   },
 
   openStoryImages() {
-    if (this.openWebBook("media")) return;
+    if (this.openWebBook("images")) return;
     const shared = this.activeSharedSlide();
     if (shared) { wx.navigateTo({ url: sharedReadPath(shared.sharedFamilyId!, shared.sharedStoryId!) }); return; }
     const query = this.data.storyId ? 'storyId=' + encodeURIComponent(this.data.storyId)
