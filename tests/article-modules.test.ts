@@ -221,6 +221,34 @@ test('reorderArticleModule moves text and image blocks while preserving blockId,
  assert.deepEqual(baseChapter,snapshot);
 });
 
+test('reorderArticleModule moves audio modules inline in flow layout with valid anchors',()=>{
+ const baseChapter=articleChapter({id:'chapter-audio-reorder',title:'声音顺序',memoryIds:[],content:[
+  {text:'第一段'},{photoId:'photo-mid'},{text:'第三段'}]});
+ const [first,img,third]=baseChapter.content;
+ baseChapter.audioModules=[
+  {id:'audio-a',afterBlockId:first.blockId,operationId:'op-a',kind:'music'},
+  {id:'audio-b',afterBlockId:first.blockId,operationId:'op-b',kind:'narration'},
+ ];
+ const flowPage=articleEditorPages(baseChapter,0.4,{})[0];
+ assert.equal(flowPage.flow,true,'audio chapters stay in continuous flow layout');
+ assert.deepEqual(flowPage.modules.map(m=>m.kind),['text','audio','audio','image','text']);
+ for(let i=1;i<flowPage.modules.length;i++){
+  assert.ok(flowPage.modules[i].top>=flowPage.modules[i-1].top+flowPage.modules[i-1].height,'monotonic non-overlapping tops');
+ }
+ // Move audio-a to the end (after third paragraph)
+ const movedDown=reorderArticleModule(baseChapter,'audio-a',4);
+ assert.equal(movedDown.audioModules?.find(m=>m.id==='audio-a')?.afterBlockId,third.blockId);
+ assert.equal(movedDown.audioModules?.find(m=>m.id==='audio-b')?.afterBlockId,first.blockId);
+ assert.deepEqual(movedDown.audioModules?.map(m=>m.id),['audio-b','audio-a']);
+ // Move audio-a to index 0 (anchors to first content block so server validation always passes)
+ const movedTop=reorderArticleModule(movedDown,'audio-a',0);
+ assert.equal(movedTop.audioModules?.find(m=>m.id==='audio-a')?.afterBlockId,first.blockId);
+ assert.match(movedTop.audioModules![0].afterBlockId,/^block-[a-f0-9]{64}$/);
+ // Sibling image block remains a valid anchor
+ const movedAfterImg=reorderArticleModule(baseChapter,'audio-b',3);
+ assert.equal(movedAfterImg.audioModules?.find(m=>m.id==='audio-b')?.afterBlockId,img.blockId);
+});
+
 test('removeArticleBlocks removes multiple text blocks and keeps an editable blank if none remain',()=>{
  const chapter=addArticlePhoto(articleChapter({id:'chapter-batch-del',title:'',memoryIds:[],content:[{text:'甲'},{text:'乙'}]}),'photo-keep');
  const [a,b]=chapter.content.map(block=>block.blockId);

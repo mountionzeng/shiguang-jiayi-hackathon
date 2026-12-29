@@ -299,8 +299,6 @@ material-intake-bar { flex:none; }
 .xiaoyi-welcome { padding: 10rpx 0 14rpx; font-size: 25rpx; line-height: 1.65; color: #5d645d; white-space: pre-line; }
 
 .article-reference-add::after { border:0; }
-.article-audio-players { margin:0 24rpx 14rpx; }
-.article-audio-players button { font-size:25rpx; color:#416f60; background:#f1f3ed; margin-bottom:8rpx; }
 .article-image-direction { box-sizing:border-box; width:100%; height:108rpx; padding:12rpx; border:1rpx solid #d9ddd3; border-radius:10rpx; font-size:25rpx; line-height:1.5; background:#fffefa; }
 .article-image-references { display:flex; align-items:center; gap:12rpx; margin-top:14rpx; }
 .article-image-reference { position:relative; width:88rpx; height:88rpx; }

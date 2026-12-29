@@ -182,12 +182,58 @@ export function removeArticleModule(input: ArticleChapter, id: string): ArticleC
   }
   return articleChapter(next);
 }
-/** Reorder one text or image module across the chapter while keeping every blockId and block record intact. */
+/** Reorder one text, image, or audio module across the chapter while keeping every blockId and provenance intact. */
 export function reorderArticleModule(input: ArticleChapter, moduleId: string, toIndex: number): ArticleChapter {
   const next = clone(input);
   const modules = next.layout.pages.flatMap(page => [...page.modules].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x));
   const fromIndex = modules.findIndex(item => item.id === moduleId);
-  if (modules.length < 2 || fromIndex < 0) return input;
+  if (fromIndex < 0) {
+    const audios = next.audioModules || [];
+    if (!audios.some(item => item.id === moduleId)) return input;
+    const blockByPhotoId = new Map(next.content.filter(block => block.photoId).map(block => [block.photoId!, block.blockId]));
+    const used = new Set<string>();
+    const list: Array<{ kind: 'content'; blockId: string } | { kind: 'audio'; audio: (typeof audios)[number] }> = [];
+    for (const module of modules) {
+      let blockId = '';
+      if (module.kind === 'text' && 'blockId' in module.bind) blockId = module.bind.blockId;
+      else if (module.kind === 'image') {
+        const photoId = next.packageAssets?.[module.assetId]?.photoId || '';
+        blockId = photoId ? (blockByPhotoId.get(photoId) || '') : '';
+      }
+      if (!blockId) continue;
+      list.push({ kind: 'content', blockId });
+      for (const audio of audios) {
+        if (audio.afterBlockId === blockId && !used.has(audio.id)) {
+          used.add(audio.id);
+          list.push({ kind: 'audio', audio });
+        }
+      }
+    }
+    for (const audio of audios) {
+      if (!used.has(audio.id)) list.push({ kind: 'audio', audio });
+    }
+    const audioFrom = list.findIndex(item => item.kind === 'audio' && item.audio.id === moduleId);
+    if (list.length < 2 || audioFrom < 0) return input;
+    const audioTarget = Math.max(0, Math.min(list.length - 1, Math.round(toIndex)));
+    if (audioTarget === audioFrom) return input;
+    const [moved] = list.splice(audioFrom, 1);
+    if (moved.kind !== 'audio') return input;
+    list.splice(audioTarget, 0, moved);
+    let anchor = '';
+    for (let i = audioTarget - 1; i >= 0; i--) {
+      if (list[i].kind === 'content') { anchor = (list[i] as { kind: 'content'; blockId: string }).blockId; break; }
+    }
+    if (!anchor) {
+      for (let i = audioTarget + 1; i < list.length; i++) {
+        if (list[i].kind === 'content') { anchor = (list[i] as { kind: 'content'; blockId: string }).blockId; break; }
+      }
+    }
+    if (!anchor) return input;
+    moved.audio.afterBlockId = anchor;
+    next.audioModules = list.filter((item): item is { kind: 'audio'; audio: (typeof audios)[number] } => item.kind === 'audio').map(item => item.audio);
+    return next;
+  }
+  if (modules.length < 2) return input;
   const targetIndex = Math.max(0, Math.min(modules.length - 1, Math.round(toIndex)));
   if (targetIndex === fromIndex) return input;
   const [moved] = modules.splice(fromIndex, 1);

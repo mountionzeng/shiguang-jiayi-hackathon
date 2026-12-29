@@ -252,6 +252,9 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   const textareas = template.split('\n').filter(line => line.includes('<textarea'));
   assert.equal(textareas.length, 1, 'do not split focused/unfocused textareas with wx:if; remounting steals the native caret');
   assert.equal(textareas[0].includes(binding), true);
+  assert.ok(!textareas[0].includes('|| !!reorderId'), 'must not toggle textarea disabled mid-touch during reorder');
+  assert.match(template, /bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="cancelReorder"/, 'static touch listeners stay attached for active drag');
+  assert.match(template, /class="reorder-handle"[^>]*catchtouchstart="startReorderHandle" catchtouchmove="moveReorder" catchtouchend="endReorder" catchtouchcancel="cancelReorder"/);
   assert.match(template, /class="move-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
@@ -317,38 +320,45 @@ test('revealFocusedBlock measures the active textarea for keyboard occlusion and
   assert.equal(context.revealFocusedBlock(), false);
 });
 
-test('long-pressing a selected text or image block reorders vertically without keyboard interference', async () => {
+test('long-pressing any text, image, or audio block (or dragging its grip) reorders vertically without keyboard interference', async () => {
   const { context, events } = await caretEditor();
-  const { addArticlePhoto } = await import('../miniprogram/services/articleModules');
+  const { addArticlePhoto, insertArticleAudioAfter } = await import('../miniprogram/services/articleModules');
   const base = articleChapter({ id: 'chapter-reorder-ui', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }] });
-  context.data.current = addArticlePhoto(base, 'photo-mid');
+  const withImg = addArticlePhoto(base, 'photo-mid');
+  context.data.current = insertArticleAudioAfter(withImg, base.content[0].blockId, 'family_owner_audio-drag1', 'music');
   context.properties.keyboardHeight = 0;
   context.render();
-  const [a, b, img] = context.data.pages[0].modules;
+  const [a, audio, b, img] = context.data.pages[0].modules;
   const previous = (globalThis as any).wx;
   (globalThis as any).wx = { hideKeyboard() {}, vibrateShort() {} };
   try {
-    // When keyboard is open, longpress on the selected block must not enter reorder.
-    context.data.selected = a.id;
+    // select() must NOT set focused, otherwise a tapped-then-long-pressed block loses catchlongpress.
+    context.select({ currentTarget: { dataset: { id: a.id, block: a.blockId } } });
+    assert.equal(context.data.selected, a.id);
+    assert.equal(context.data.focused, '');
+
+    // When keyboard is open, longpress must not enter reorder.
     context.data.focused = a.blockId;
     context.properties.keyboardHeight = 300;
     context.startReorder({ currentTarget: { dataset: { id: a.id, block: a.blockId } }, touches: [{ clientY: 100 }] });
     assert.equal(context.data.reorder, null);
 
-    // Keyboard closed, selected text block drags down past the image.
+    // Direct long-press on an UNSELECTED text block (even when touches is empty, using detail.y) drags down past image.
     context.properties.keyboardHeight = 0;
     context.data.focused = '';
+    context.data.selected = '';
     const reorderQueries: Array<(results: any[]) => void> = [];
     context.createSelectorQuery = () => ({
       select() { return this; }, boundingClientRect() { return this; },
       exec(cb: any) { reorderQueries.push(cb); },
     });
-    context.beginMerge({ currentTarget: { dataset: { id: a.id, block: a.blockId } }, touches: [{ clientY: 100 }] });
+    context.beginMerge({ currentTarget: { dataset: { id: a.id, block: a.blockId } }, detail: { y: 100 } });
+    assert.equal(context.data.selected, a.id);
     assert.equal(context.data.reorderId, a.id);
     assert.equal(events.slice(-1)[0].name, 'reorderstate');
     assert.equal(events.slice(-1)[0].detail.active, true);
-    reorderQueries[0]([{ top: 60, height: 80 }, { top: 160, height: 80 }, { top: 260, height: 120 }]);
-    context.moveReorder({ touches: [{ clientY: 340 }] });
+    reorderQueries[0]([{ top: 60, height: 80 }, { top: 150, height: 48 }, { top: 210, height: 80 }, { top: 300, height: 120 }]);
+    context.moveReorder({ touches: [{ clientY: 380 }] });
     assert.equal(context.data.reorderDropId, img.id);
     assert.equal(context.data.reorderDropEdge, 'after');
     context.endReorder();
@@ -358,18 +368,31 @@ test('long-pressing a selected text or image block reorders vertically without k
     assert.equal(context.data.current.content[2].blockId, a.blockId, 'original blockId is preserved after reordering');
     assert.equal(events.filter(item => item.name === 'change').length, 1);
 
-    // Cancelling an image reorder leaves order untouched.
+    // Audio block starts anchored after `a` (now at index 3). Drag it UP via the left-edge grip to after `b` (index 0).
+    const movedAudio = context.data.pages[0].modules.find((m: any) => m.kind === 'audio');
+    context.startReorderHandle({ currentTarget: { dataset: { id: movedAudio.id } }, touches: [{ clientY: 390 }] });
+    assert.equal(context.data.reorderId, movedAudio.id);
+    reorderQueries[1]([{ top: 60, height: 80 }, { top: 150, height: 120 }, { top: 280, height: 80 }, { top: 370, height: 48 }]);
+    context.moveReorder({ changedTouches: [{ clientY: 70 }] });
+    context.endReorder();
+    assert.equal(context.data.current.audioModules[0].afterBlockId, b.blockId, 'audio anchor follows drop target');
+    assert.equal(events.filter(item => item.name === 'change').length, 2);
+    const playBefore = events.filter(item => item.name === 'playaudio').length;
+    context.playAudio({ currentTarget: { dataset: { id: movedAudio.id } } });
+    assert.equal(events.filter(item => item.name === 'playaudio').length, playBefore, 'no accidental play right after drag drop');
+
+    // onModuleTouchStart feeds fallback coordinate when longpress event carries neither touches nor detail.y.
     const movedImg = context.data.pages[0].modules.find((m: any) => m.kind === 'image');
-    context.data.selected = movedImg.id;
-    context.beginMerge({ currentTarget: { dataset: { id: movedImg.id, block: '' } }, touches: [{ clientY: 200 }] });
+    context.onModuleTouchStart({ touches: [{ clientY: 200 }] });
+    context.beginMerge({ currentTarget: { dataset: { id: movedImg.id, block: '' } } });
     assert.equal(context.data.reorderId, movedImg.id);
     context.cancelReorder();
     assert.equal(context.data.reorderId, '');
-    assert.equal(events.filter(item => item.name === 'change').length, 1);
+    assert.equal(events.filter(item => item.name === 'change').length, 2);
 
-    // Long-pressing an unselected text block still enters multi-select with the current block.
+    // Programmatic longpress without any touch coordinates still enters multi-select.
     context.data.selected = a.id;
-    context.beginMerge({ currentTarget: { dataset: { id: b.id, block: b.blockId } }, touches: [{ clientY: 100 }] });
+    context.beginMerge({ currentTarget: { dataset: { id: b.id, block: b.blockId } } });
     assert.equal(context.data.multiSelect, true);
     assert.deepEqual(context.data.mergeIds, [a.blockId, b.blockId]);
   } finally { (globalThis as any).wx = previous; }
