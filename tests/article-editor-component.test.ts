@@ -245,9 +245,9 @@ test('deselecting, background tap and chapter switch cancel merge without modify
 
 test('a focused paragraph unbinds catchlongpress and keeps a single mounted textarea', () => {
   const template = readFileSync('miniprogram/components/article-editor/article-editor.wxml', 'utf8');
-  const binding = "catchlongpress=\"{{focused === module.blockId ? '' : 'beginMerge'}}\"";
+  const binding = "catchlongpress=\"{{module.blockId && focused === module.blockId ? '' : 'beginMerge'}}\"";
   assert.equal((template.match(/catchlongpress=/g) || []).length, 2, 'only the module shell and textarea bind longpress');
-  assert.equal(template.split(binding).length - 1, 2, 'both bindings unbind while the paragraph is focused');
+  assert.equal(template.split(binding).length - 1, 2, 'both bindings unbind while a text paragraph is focused, while image blocks remain long-pressable');
   assert.doesNotMatch(template, /catchlongpress="beginMerge"/, 'a static longpress handler would swallow the system copy menu even when focused');
   const textareas = template.split('\n').filter(line => line.includes('<textarea'));
   assert.equal(textareas.length, 1, 'do not split focused/unfocused textareas with wx:if; remounting steals the native caret');
@@ -290,4 +290,119 @@ test('typing and the delayed save acknowledgement never rewrite a flowing textar
   assert.deepEqual(patches,[]);
   assert.equal(queries.length,0);
   assert.equal(events.filter(e=>e.name==='selectmodule').length,1);
+});
+
+test('revealFocusedBlock measures the active textarea for keyboard occlusion and drops stale callbacks', async () => {
+  const { context, chapter, queries, events } = await caretEditor();
+  const block = chapter.content[0].blockId;
+  context.data.editingBlock = block;
+  assert.equal(context.revealFocusedBlock(), true);
+  assert.equal(queries.length, 1);
+  queries[0].callback([{ top: 610, height: 48 }]);
+  const emitted = events.filter(item => item.name === 'keyboardreveal');
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].detail.top, 610);
+  assert.equal(emitted[0].detail.bottom, 658);
+  assert.equal(emitted[0].detail.height, 48);
+
+  // Dismissing the keyboard invalidates the pending measurement.
+  assert.equal(context.revealFocusedBlock(), true);
+  context.dismissKeyboard();
+  queries[1].callback([{ top: 610, height: 48 }]);
+  assert.equal(events.filter(item => item.name === 'keyboardreveal').length, 1);
+
+  // Multi-select never asks to reveal a focused textarea.
+  context.data.editingBlock = block;
+  context.data.multiSelect = true;
+  assert.equal(context.revealFocusedBlock(), false);
+});
+
+test('long-pressing a selected text or image block reorders vertically without keyboard interference', async () => {
+  const { context, events } = await caretEditor();
+  const { addArticlePhoto } = await import('../miniprogram/services/articleModules');
+  const base = articleChapter({ id: 'chapter-reorder-ui', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }] });
+  context.data.current = addArticlePhoto(base, 'photo-mid');
+  context.properties.keyboardHeight = 0;
+  context.render();
+  const [a, b, img] = context.data.pages[0].modules;
+  const previous = (globalThis as any).wx;
+  (globalThis as any).wx = { hideKeyboard() {}, vibrateShort() {} };
+  try {
+    // When keyboard is open, longpress on the selected block must not enter reorder.
+    context.data.selected = a.id;
+    context.data.focused = a.blockId;
+    context.properties.keyboardHeight = 300;
+    context.startReorder({ currentTarget: { dataset: { id: a.id, block: a.blockId } }, touches: [{ clientY: 100 }] });
+    assert.equal(context.data.reorder, null);
+
+    // Keyboard closed, selected text block drags down past the image.
+    context.properties.keyboardHeight = 0;
+    context.data.focused = '';
+    const reorderQueries: Array<(results: any[]) => void> = [];
+    context.createSelectorQuery = () => ({
+      select() { return this; }, boundingClientRect() { return this; },
+      exec(cb: any) { reorderQueries.push(cb); },
+    });
+    context.beginMerge({ currentTarget: { dataset: { id: a.id, block: a.blockId } }, touches: [{ clientY: 100 }] });
+    assert.equal(context.data.reorderId, a.id);
+    assert.equal(events.slice(-1)[0].name, 'reorderstate');
+    assert.equal(events.slice(-1)[0].detail.active, true);
+    reorderQueries[0]([{ top: 60, height: 80 }, { top: 160, height: 80 }, { top: 260, height: 120 }]);
+    context.moveReorder({ touches: [{ clientY: 340 }] });
+    assert.equal(context.data.reorderDropId, img.id);
+    assert.equal(context.data.reorderDropEdge, 'after');
+    context.endReorder();
+    assert.equal(context.data.reorderId, '');
+    assert.equal(context.data.selected, a.id);
+    assert.deepEqual(context.data.current.content.map((item: any) => item.text || item.photoId), ['乙', 'photo-mid', '甲']);
+    assert.equal(context.data.current.content[2].blockId, a.blockId, 'original blockId is preserved after reordering');
+    assert.equal(events.filter(item => item.name === 'change').length, 1);
+
+    // Cancelling an image reorder leaves order untouched.
+    const movedImg = context.data.pages[0].modules.find((m: any) => m.kind === 'image');
+    context.data.selected = movedImg.id;
+    context.beginMerge({ currentTarget: { dataset: { id: movedImg.id, block: '' } }, touches: [{ clientY: 200 }] });
+    assert.equal(context.data.reorderId, movedImg.id);
+    context.cancelReorder();
+    assert.equal(context.data.reorderId, '');
+    assert.equal(events.filter(item => item.name === 'change').length, 1);
+
+    // Long-pressing an unselected text block still enters multi-select with the current block.
+    context.data.selected = a.id;
+    context.beginMerge({ currentTarget: { dataset: { id: b.id, block: b.blockId } }, touches: [{ clientY: 100 }] });
+    assert.equal(context.data.multiSelect, true);
+    assert.deepEqual(context.data.mergeIds, [a.blockId, b.blockId]);
+  } finally { (globalThis as any).wx = previous; }
+});
+
+test('mergeSelected keeps the merged block selected and removeSelected deletes after confirmation', async () => {
+  const { context, events } = await caretEditor();
+  context.data.current = articleChapter({ id: 'chapter-merge-select', title: '', memoryIds: [], content: [{ text: '甲' }, { text: '乙' }, { text: '丙' }] });
+  context.render();
+  const [a, b, c] = context.data.pages[0].modules;
+  const previous = (globalThis as any).wx;
+  let modalTitle = '';
+  let confirm = false;
+  (globalThis as any).wx = {
+    hideKeyboard() {},
+    showModal({ title, success }: any) { modalTitle = title; success({ confirm }); },
+  };
+  try {
+    context.startMultiSelect(a.blockId, b.blockId);
+    const result = context.mergeSelected();
+    assert.equal(result.ok, true);
+    assert.equal(context.data.multiSelect, false);
+    assert.equal(context.data.selected, a.id, 'merged block remains selected for follow-up actions');
+    assert.deepEqual(context.data.current.content.map((item: any) => item.text), ['甲\n乙', '丙']);
+
+    context.startMultiSelect(a.blockId, c.blockId);
+    confirm = false;
+    assert.equal(await context.removeSelected(), false);
+    assert.equal(modalTitle, '删除选中的 2 块？');
+    assert.equal(context.data.current.content.length, 2);
+    confirm = true;
+    assert.equal(await context.removeSelected(), true);
+    assert.deepEqual(context.data.current.content.map((item: any) => item.text), ['']);
+    assert.ok(events.filter(item => item.name === 'change').length >= 2);
+  } finally { (globalThis as any).wx = previous; }
 });

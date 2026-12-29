@@ -157,6 +157,51 @@ export function removeArticleModule(input: ArticleChapter, id: string): ArticleC
   }
   return articleChapter(next);
 }
+/** Reorder one text or image module across the chapter while keeping every blockId and block record intact. */
+export function reorderArticleModule(input: ArticleChapter, moduleId: string, toIndex: number): ArticleChapter {
+  const next = clone(input);
+  const modules = next.layout.pages.flatMap(page => [...page.modules].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x));
+  const fromIndex = modules.findIndex(item => item.id === moduleId);
+  if (modules.length < 2 || fromIndex < 0) return input;
+  const targetIndex = Math.max(0, Math.min(modules.length - 1, Math.round(toIndex)));
+  if (targetIndex === fromIndex) return input;
+  const [moved] = modules.splice(fromIndex, 1);
+  if (moved.kind === 'image') delete moved.positioned;
+  modules.splice(targetIndex, 0, moved);
+  const remaining = new Map(next.content.map(block => [block.blockId, block]));
+  const ordered: ArticleBlock[] = [];
+  for (const module of modules) {
+    let blockId = '';
+    if (module.kind === 'text' && 'blockId' in module.bind) blockId = module.bind.blockId;
+    else if (module.kind === 'image') {
+      const photoId = next.packageAssets?.[module.assetId]?.photoId;
+      blockId = photoId ? ([...remaining.values()].find(block => block.photoId === photoId)?.blockId || '') : '';
+    }
+    const block = blockId ? remaining.get(blockId) : undefined;
+    if (!block) continue;
+    ordered.push(block);
+    remaining.delete(blockId);
+  }
+  next.content = [...ordered, ...remaining.values()];
+  next.layout.pages = [{ label: '1', modules: [] }];
+  for (const module of modules) place(next, module);
+  next.layout.pages = next.layout.pages.filter(page => page.modules.length);
+  next.layout.pages.forEach((page, index) => { page.label = String(index + 1); });
+  return next;
+}
+/** Remove multiple text blocks at once; keeps an editable blank block if no text remains. */
+export function removeArticleBlocks(input: ArticleChapter, blockIds: string[]): ArticleChapter {
+  const drop = new Set(blockIds.filter(Boolean));
+  if (!drop.size) return input;
+  const next = clone(input);
+  next.layout.pages.forEach(page => {
+    page.modules = page.modules.filter(item => !(item.kind === 'text' && 'blockId' in item.bind && drop.has(item.bind.blockId)));
+  });
+  next.content = next.content.filter(block => !drop.has(block.blockId));
+  next.layout.pages = next.layout.pages.filter(page => page.modules.length);
+  if (!next.layout.pages.length) next.layout.pages = [{ label: '1', modules: [] }];
+  return articleChapter(next);
+}
 export function addArticlePhoto(input: ArticleChapter, photoId: string, aiGenerated = false): ArticleChapter {
   if (Object.keys(input.packageAssets || {}).length >= 12) throw new Error('一章最多十二张图片');
   const next = clone(input), id = freshId(), assetId = chapterPackageAssetId(photoId);

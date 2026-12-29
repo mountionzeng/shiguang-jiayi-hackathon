@@ -145,7 +145,7 @@ Page({
     previewVersion: null as ManuscriptRevision | null,
     loadError: "", storageLabel: "", versionName: "", saveNotice: "",
     keyboardHeight: 0, viewportHeight: 0, navTop: 0, navHeight: 44, navRight: 96, panel: "", moreOpen: false, moreSection: "", editorKeys: [0], pickingPhoto: false, editorReady: false,
-    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[], moreActions: [] as Array<{label:string;action:string;danger?:boolean}>,
+    excerptText: "", excerptModuleId: "", excerptSavedId: "", moreActionsOpen: false, multiSelect: false, multiSelectIds: [] as string[], reorderingModule: false, moreActions: [] as Array<{label:string;action:string;danger?:boolean}>,
     storyImageSelected: false, refreshingStoryImage: false,
     previewBlocks: [] as Array<{ text?: string; path?: string }>,
     previewLayoutPages: [] as ChapterLayoutViewPage[],
@@ -218,6 +218,7 @@ Page({
   unloaded: false,
   fullWindowHeight: 0,
   lastWindowHeight: 0,
+  keyboardOpenAwaitingReveal: false,
   articleCaretEpoch: 0,
   typingPosition: null as { block: string; top: number; node?: WechatMiniprogram.ScrollViewContext } | null,
   selectionEpoch: 0,
@@ -1000,14 +1001,22 @@ Page({
   },
   updateViewport(height?: number) {
     const keyboardHeight = height ?? this.data.keyboardHeight;
+    const prevKeyboardHeight = this.data.keyboardHeight;
     // Apply the viewport and the keyboard CSS class together. Removing the
     // bottom clearance before shrinking the viewport clamps the scroll offset.
     const viewportHeight = this.fullWindowHeight
       ? Math.max(180, this.fullWindowHeight - keyboardHeight) : this.data.viewportHeight;
-    if (keyboardHeight === this.data.keyboardHeight && viewportHeight === this.data.viewportHeight) return;
+    if (keyboardHeight === prevKeyboardHeight && viewportHeight === this.data.viewportHeight) return;
     this.articleCaretEpoch++;
-    if (!keyboardHeight) this.releaseTypingPosition();
-    this.setData({keyboardHeight, viewportHeight});
+    if (!keyboardHeight) { this.releaseTypingPosition(); this.keyboardOpenAwaitingReveal = false; }
+    else if (keyboardHeight > prevKeyboardHeight) this.keyboardOpenAwaitingReveal = true;
+    const revealAfterResize = keyboardHeight > prevKeyboardHeight;
+    this.setData({keyboardHeight, viewportHeight}, () => {
+      if (!revealAfterResize || !this.keyboardOpenAwaitingReveal || keyboardHeight !== this.data.keyboardHeight ||
+          this.unloaded || this.data.panel || this.data.xiaoyiOpen || this.data.view !== 'chapter') return;
+      const editor = this.selectComponent?.('#article-editor') as { revealFocusedBlock?: () => boolean } | undefined;
+      if (editor?.revealFocusedBlock?.()) this.keyboardOpenAwaitingReveal = false;
+    });
   },
   /** 选中态的唯一写入口：手势、键盘、面板都不许顺手改选区；改一次就作废挂起的自动滚动。 */
   setSelection(source: 'module'|'multiselect'|'cancel'|'action'|'chapter', patch: Record<string, unknown>) {
@@ -1051,11 +1060,12 @@ Page({
     this.closeArticleMediaPanel();
   },
   onArticleScroll(event: WechatMiniprogram.ScrollViewScroll) {
+    this.keyboardOpenAwaitingReveal = false;
     this.articleCaretEpoch++;
     this.data.articleScrollTop = event.detail.scrollTop;
     this.correctTypingScroll();
   },
-  onArticleTitleFocus() { this.articleCaretEpoch++; this.setArticleScrollTop(0); },
+  onArticleTitleFocus() { this.keyboardOpenAwaitingReveal = false; this.articleCaretEpoch++; this.setArticleScrollTop(0); },
   onArticleCaret(event: { detail: { chapterId: string; top: number; bottom: number; reason?: 'input'|'caret'|'keyboard'|'layout' } }) {
     const caret = event.detail;
     // 滚动归属不靠时间猜：只有打字引起的光标移动能接管视线，点选/键盘弹起/排版重算都不行。
@@ -1081,6 +1091,32 @@ Page({
         : caret.top < viewport.top + gap ? caret.top - (viewport.top + gap) : 0;
       if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta);
     });
+  },
+  onArticleKeyboardReveal(event: { detail: { chapterId: string; top: number; bottom: number; height: number; lineHeight: number } }) {
+    const block = event.detail;
+    this.keyboardOpenAwaitingReveal = false;
+    if (this.unloaded || !this.data.keyboardHeight || this.data.panel || this.data.xiaoyiOpen || this.data.view !== 'chapter' || block.chapterId !== this.data.article?.id) return;
+    const selectionEpoch = this.selectionEpoch;
+    const epoch = ++this.articleCaretEpoch;
+    this.createSelectorQuery().select('.article-scroll').fields({ rect: true, scrollOffset: true }).exec(results => {
+      if (this.unloaded || epoch !== this.articleCaretEpoch || selectionEpoch !== this.selectionEpoch || !this.data.keyboardHeight || this.data.panel || this.data.xiaoyiOpen || this.data.view !== 'chapter' || block.chapterId !== this.data.article?.id) return;
+      const viewport = results[0] as { top: number; bottom: number; scrollTop: number } | null;
+      if (!viewport || ![viewport.top, viewport.bottom, viewport.scrollTop, block.top, block.bottom, block.height].every(Number.isFinite)) return;
+      const gap = 24;
+      const available = viewport.bottom - viewport.top;
+      if (available <= 2 * gap) return;
+      const line = Math.max(16, Number.isFinite(block.lineHeight) ? block.lineHeight : 24);
+      const fits = block.height <= available - 2 * gap;
+      let delta = 0;
+      // 只有真正被键盘挡住的编辑栏才滚入可见区；可见长段落不跳到段尾。
+      if (block.top >= viewport.bottom - gap) delta = (fits ? block.bottom : block.top + line) - (viewport.bottom - gap);
+      else if (block.bottom > viewport.bottom - gap && fits) delta = block.bottom - (viewport.bottom - gap);
+      else if (block.top < viewport.top + gap && fits) delta = block.top - (viewport.top + gap);
+      if (Math.abs(delta) > 1) this.setArticleScrollTop(viewport.scrollTop + delta);
+    });
+  },
+  onArticleReorderState(event: { detail?: { active?: boolean } }) {
+    this.setData({ reorderingModule: !!event.detail?.active });
   },
   onHide() {
     this.releaseTypingPosition();
@@ -2310,8 +2346,25 @@ Page({
       wx.showToast({ title: "先点选要一起处理的文字块", icon: "none" });
       return;
     }
+    if (this.data.multiSelect && this.data.multiSelectIds.length > 1) {
+      this.mergeSelectedBlocks();
+      return;
+    }
     if (!this.prepareSelectedBlocks()) return;
     this.openMemorySelection();
+  },
+  /** 多选 ≥ 2 块时点主按钮「合并（N 块）」：合成 1 块并保持单选，无缝衔接后续操作。 */
+  mergeSelectedBlocks() {
+    if (this.data.multiSelectIds.length < 2) return false;
+    if (!this.prepareSelectedBlocks()) return false;
+    this.ensureBlockInfo();
+    wx.showToast({ title: '已合并为一块', icon: 'none' });
+    return true;
+  },
+  /** 单选浮条的「转图片」快捷入口。 */
+  openExcerptImage() {
+    if (!this.prepareSelectedBlocks()) return;
+    this.openMediaKind('image');
   },
   /** 浮条第二态：上组对整章，下组对选中的这一块或几块。 */
   openMoreActions() { this.setData({ moreActionsOpen: !this.data.moreActionsOpen }); },
@@ -2336,7 +2389,7 @@ Page({
     const mergedModule = chapter?.layout?.pages?.flatMap(page => page.modules)
       .find(item => item.kind === 'text' && 'blockId' in item.bind && item.bind.blockId === result.blockId);
     if (mergedModule) this.articleChatModuleId = mergedModule.id;
-    this.setSelection('action', { mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), multiSelect: false, multiSelectIds: [] });
+    this.setSelection('action', { mediaSelectedBlock: result.blockId || '', excerptText: String(text).trim(), excerptModuleId: mergedModule?.id || '', excerptSavedId: '', moreActionsOpen: false, multiSelect: false, multiSelectIds: [] });
     return true;
   },
   /** 顶栏「多选／完成(n)」：单选态点一下带着当前块进多选，多选态点一下回到第一块单选。 */
@@ -2353,13 +2406,19 @@ Page({
     const editor = this.selectComponent?.('#article-editor') as { startMultiSelect?: (block?: string) => void } | undefined;
     editor?.startMultiSelect?.(this.data.mediaSelectedBlock);
   },
-  /** 浮条 ⋯ 第二态只有两项：转图片、＋ 添加图片；多块先合一块再执行。 */
+  /** 浮条 ⋯ 第二态：多选时提供拆成新记忆、转图片、批量删除；单选时放＋添加图片。 */
   runMoreAction(event: { currentTarget: { dataset: { index?: string | number } } }) {
     const index = Number(event.currentTarget.dataset.index);
     this.setData({ moreActionsOpen: false });
-    if (index !== 0 && index !== 1) return;
+    if (index === 3) {
+      const editor = this.selectComponent?.('#article-editor') as { removeSelected?: () => Promise<boolean> } | undefined;
+      void editor?.removeSelected?.();
+      return;
+    }
+    if (index !== 0 && index !== 1 && index !== 2) return;
     if (!this.prepareSelectedBlocks()) return;
     if (index === 0) this.openMediaKind('image');
+    else if (index === 2) this.openMemorySelection();
     else void this.addArticleImage({ detail: { blockId: this.data.mediaSelectedBlock, text: this.data.excerptText } });
   },
   /** 账号 + 故事 + 章节 + 选段文本的稳定标识；不含书稿版本，避免自动保存后重复记忆。 */
@@ -2682,6 +2741,10 @@ Page({
     this.articleChatModuleId = module.id;
     this.xiaoyiSavedMemoryId = '';
     this.setData({ xiaoyiSelectionLabel: module.kind === 'image' ? '已定位到当前图片' : '已定位到当前文字' });
+    if (textBlock && this.keyboardOpenAwaitingReveal && this.data.keyboardHeight && !this.data.panel && !this.data.xiaoyiOpen && this.data.view === 'chapter') {
+      this.keyboardOpenAwaitingReveal = false;
+      (this.selectComponent?.('#article-editor') as { revealFocusedBlock?: () => boolean } | undefined)?.revealFocusedBlock?.();
+    }
     if (this.data.xiaoyiOpen) await this.openXiaoyi();
   },
   articleChatKey() { return `article-chat:${cachedAccountScope()}:${this.xiaoyiContextKey()}`; },
