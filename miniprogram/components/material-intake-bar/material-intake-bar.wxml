@@ -1,0 +1,9 @@
+<view class="intake-bar" aria-label="添加外部素材">
+  <text class="intake-label">{{label}}</text>
+  <view class="intake-actions">
+    <view class="intake-pill {{disabled ? 'is-off' : ''}}" role="button" bindtap="onPaste">粘贴文字</view>
+    <view class="intake-pill {{recording ? 'is-recording' : disabled ? 'is-off' : ''}}" role="button" bindtap="onAudio">{{recording ? '停止录音' : '语音'}}</view>
+    <view class="intake-pill {{disabled ? 'is-off' : ''}}" role="button" bindtap="onPhoto">图片</view>
+    <view class="intake-pill {{disabled ? 'is-off' : ''}}" role="button" bindtap="onFile">文件</view>
+  </view>
+</view>

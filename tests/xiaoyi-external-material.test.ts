@@ -145,17 +145,116 @@ test("makeExternalTextMaterial 与 buildExternalMaterialTranscript 规范分片"
   assert.deepEqual(buildExternalMaterialTranscript({}), []);
 });
 
-test("book.wxml 默认隐藏篇幅选择，外部素材栏就位且 button 总数不增", () => {
+test("共享 material-intake-bar 组件零 button，book 与 interview 双端统一接入", () => {
+  const barWxml = readFileSync("miniprogram/components/material-intake-bar/material-intake-bar.wxml", "utf8");
+  const barJson = JSON.parse(readFileSync("miniprogram/components/material-intake-bar/material-intake-bar.json", "utf8"));
+  assert.equal(barJson.component, true);
+  assert.equal((barWxml.match(/<button/g) || []).length, 0);
+  for (const label of ["粘贴文字", "语音", "图片", "文件"]) {
+    assert.ok(barWxml.includes(label), `material-intake-bar 缺少 ${label}`);
+  }
+
+  const bookJson = JSON.parse(readFileSync("miniprogram/pages/book/book.json", "utf8"));
+  assert.equal(bookJson.usingComponents["material-intake-bar"], "/components/material-intake-bar/material-intake-bar");
   const wxml = readFileSync("miniprogram/pages/book/book.wxml", "utf8");
-  assert.ok(wxml.includes('wx:if="{{article && !xiaoyiLengthPrompt}}" class="xiaoyi-intake"'));
+  assert.ok(wxml.includes("<material-intake-bar"));
+  assert.ok(wxml.includes('wx:if="{{article && !xiaoyiLengthPrompt}}"'));
   assert.ok(wxml.includes('wx:if="{{!article || xiaoyiLengthPrompt}}" class="xiaoyi-length-prompt"'));
-  assert.ok(wxml.includes('bindtap="pasteXiaoyiMaterial"'));
-  assert.ok(wxml.includes('bindtap="toggleXiaoyiAudio"'));
-  assert.ok(wxml.includes('bindtap="addXiaoyiPhoto"'));
-  assert.ok(wxml.includes('bindtap="pickXiaoyiMessageFile"'));
+  assert.ok(wxml.includes('bind:paste="pasteXiaoyiMaterial"'));
+  assert.ok(wxml.includes('bind:audio="toggleXiaoyiAudio"'));
+  assert.ok(wxml.includes('bind:photo="addXiaoyiPhoto"'));
+  assert.ok(wxml.includes('bind:file="pickXiaoyiMessageFile"'));
   assert.ok(wxml.includes('bindtap="organizeXiaoyiMaterials"'));
-  const buttons = (wxml.match(/<button/g) || []).length;
-  assert.ok(buttons <= 93, `book.wxml button 数量应 <= 93，实际为 ${buttons}`);
+  const bookButtons = (wxml.match(/<button/g) || []).length;
+  assert.ok(bookButtons <= 93, `book.wxml button 数量应 <= 93，实际为 ${bookButtons}`);
+
+  const interviewJson = JSON.parse(readFileSync("miniprogram/pages/interview/interview.json", "utf8"));
+  assert.equal(interviewJson.usingComponents["material-intake-bar"], "/components/material-intake-bar/material-intake-bar");
+  const interviewWxml = readFileSync("miniprogram/pages/interview/interview.wxml", "utf8");
+  assert.ok(interviewWxml.includes("<material-intake-bar"));
+  assert.ok(interviewWxml.includes('wx:if="{{captureEntry && !captureReadOnly}}"'));
+  assert.ok(interviewWxml.includes('bind:paste="pasteCaptureText"'));
+  assert.ok(interviewWxml.includes('bind:audio="toggleCaptureAudio"'));
+  assert.ok(interviewWxml.includes('bind:photo="importFromAlbum"'));
+  assert.ok(interviewWxml.includes('bind:file="importFromMessage"'));
+  assert.ok(!interviewWxml.includes("添加图片 / 文字"), "随手记旧入口应已替换为统一素材栏");
+  assert.ok(interviewWxml.includes('bindtap="removeCaptureText"'), "随手记文字素材支持点击移除");
+});
+
+test("小忆带外部素材点发送 ↑ 直接走整理链路（与随手记点 → 一致）", async () => {
+  const { page } = setupBook();
+  let organized = 0;
+  page.organizeXiaoyiMaterials = async () => { organized += 1; };
+  page.data.xiaoyiExternalMaterials = [makeExternalTextMaterial("一段从备忘录粘贴的外部文字")];
+  page.data.xiaoyiAnswer = "";
+  await page.askXiaoyiQuestion();
+  assert.equal(organized, 1);
+
+  page.data.xiaoyiExternalMaterials = [];
+  page.data.articleChatPhotos = [{ id: "photo-send", path: "/saved/send.jpg" }];
+  await page.askXiaoyiQuestion();
+  assert.equal(organized, 2);
+});
+
+test("随手记支持粘贴文字素材、移除文字素材、切换录音", async () => {
+  const interviewFile = resolve("miniprogram/pages/interview/interview.ts");
+  const interviewRequire = createRequire(interviewFile);
+  const interviewCompiled = ts.transpileModule(readFileSync(interviewFile, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  let clipboardText = "";
+  let storedDraft: any;
+  let definition: any;
+  vm.runInNewContext(interviewCompiled, {
+    exports: {},
+    Page: (value: any) => { definition = value; },
+    require: (name: string) => {
+      const value = interviewRequire(name);
+      if (name.endsWith("/services/memoryCapture")) {
+        return { ...value, storeCaptureDraft: async (draft: any) => { storedDraft = draft; } };
+      }
+      return value;
+    },
+    wx: {
+      getClipboardData: ({ success }: any) => success?.({ data: clipboardText }),
+      showToast: () => undefined,
+      getStorageSync: () => undefined,
+      setStorageSync: () => undefined,
+    },
+    console, setTimeout, clearTimeout, Error,
+  }, { filename: interviewFile });
+  const page: any = {
+    ...definition,
+    data: { ...definition.data, captureEntry: true, captureReadOnly: false, captureDraft: null, inputText: "" },
+    setData(patch: Record<string, unknown>) { Object.assign(this.data, patch); },
+  };
+  page.stageCapture = async () => {
+    page.data.captureDraft = { id: "c1", familyId: "f1", text: "", photoIds: [], photoPaths: [], audio: [] };
+  };
+
+  clipboardText = "   ";
+  await page.pasteCaptureText();
+  assert.match(page.data.captureError, /剪贴板里还没有文字/);
+
+  clipboardText = "地铁上看到一句很有感触的话";
+  await page.pasteCaptureText();
+  assert.equal(page.data.captureDraft.text, "地铁上看到一句很有感触的话");
+  assert.equal(storedDraft.text, "地铁上看到一句很有感触的话");
+  assert.equal(page.data.captureError, "");
+
+  await page.removeCaptureText();
+  assert.equal(page.data.captureDraft.text, "");
+
+  let recorded = 0;
+  let stopped = 0;
+  page.recordCapture = () => { recorded += 1; };
+  page.stopCaptureRecording = () => { stopped += 1; };
+  page.data.captureRecording = false;
+  page.toggleCaptureAudio();
+  assert.equal(recorded, 1);
+  page.data.captureRecording = true;
+  page.toggleCaptureAudio();
+  assert.equal(stopped, 1);
 });
 
 test("打开小忆时不弹篇幅；点整理成文才询问，点选后收起并按所选档位整理", async () => {

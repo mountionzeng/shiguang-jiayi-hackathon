@@ -3721,6 +3721,9 @@ Page({
   },
   async askXiaoyiQuestion() {
     if (this.data.article) {
+      if (this.data.xiaoyiExternalMaterials.length || this.data.articleChatPhotos.length) {
+        return await this.organizeXiaoyiMaterials();
+      }
       const text = this.data.xiaoyiAnswer;
       if (!text.trim()) return;
       try {
@@ -3784,7 +3787,7 @@ Page({
       this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '先和小忆说点什么，再整理成文。' });
       return;
     }
-    this.setData({ xiaoyiLengthPrompt: true, xiaoyiStatus: '选一下这次想生成的字数，点选后马上开始整理。' });
+    this.setData({ xiaoyiLengthPrompt: true, xiaoyiStatus: '' });
   },
   cancelXiaoyiLengthPrompt() {
     this.setData({ xiaoyiLengthPrompt: false, xiaoyiStatus: '' });

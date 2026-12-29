@@ -179,7 +179,10 @@
           <view class="capture-file" wx:for="{{captureDraft.photoPaths}}" wx:key="*this"><image src="{{item}}" mode="aspectFill"/><view data-kind="photo" data-index="{{index}}" bindtap="removeCaptureFile">移除</view></view>
           <view class="capture-file" wx:for="{{captureDraft.audio}}" wx:key="id"><text>{{item.name}}</text><view data-kind="audio" data-index="{{index}}" bindtap="removeCaptureFile">移除</view></view>
         </scroll-view>
-        <view wx:if="{{captureDraft.text}}">已加入文字素材</view>
+        <view wx:if="{{captureDraft.text}}" class="capture-text-chip">
+          <text class="capture-text-chip-label">文字 · {{captureDraft.text}}</text>
+          <view class="capture-text-chip-del" role="button" aria-label="移除文字素材" bindtap="removeCaptureText">×</view>
+        </view>
         <generation-status wx:if="{{captureBusy}}" text="{{captureReading ? '正在读取材料…' : '正在保存原件…'}}" />
       </view>
       <view class="input-row" wx:if="{{!captureReadOnly}}">
@@ -207,8 +210,17 @@
       <view wx:if="{{searchError}}" class="capture-error">{{searchError}}</view>
       <generation-status wx:if="{{searching}}" text="正在检索公开资料并核对来源…" />
       <generation-status wx:if="{{organizing}}" text="正在结合材料和你的想法整理文章…" />
-      <view class="tool-row" wx:if="{{!captureReadOnly}}">
-        <view class="tool-chip {{importing ? 'tool-chip-off' : ''}}" bindtap="importMemory">{{importing ? '正在导入…' : captureEntry ? '添加图片 / 文字' : '导入'}}</view>
+      <material-intake-bar
+        wx:if="{{captureEntry && !captureReadOnly}}"
+        recording="{{captureRecording}}"
+        disabled="{{importing || captureBusy || captureDraft.submitted}}"
+        bind:paste="pasteCaptureText"
+        bind:audio="toggleCaptureAudio"
+        bind:photo="importFromAlbum"
+        bind:file="importFromMessage"
+      />
+      <view class="tool-row" wx:if="{{!captureEntry && !captureReadOnly}}">
+        <view class="tool-chip {{importing ? 'tool-chip-off' : ''}}" bindtap="importMemory">{{importing ? '正在导入…' : '导入'}}</view>
         <button wx:if="{{!captureEntry && !captureDraft}}" class="tool-chip" bindtap="searchWritingMaterials">AI查资料</button>
         <button wx:if="{{!captureEntry && !sharedFamilyId}}" class="tool-chip" bindtap="editWritingPreferences">写作偏好</button>
         <view class="tool-spacer"></view>

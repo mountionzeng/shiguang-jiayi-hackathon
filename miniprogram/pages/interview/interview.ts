@@ -1165,6 +1165,46 @@ Page({
     finally {if(!this.interviewUnloaded)this.setData({captureRecording:false});}
   },
   stopCaptureRecording(){stopCaptureAudio();},
+  toggleCaptureAudio() {
+    if (this.data.captureRecording) { this.stopCaptureRecording(); return; }
+    void this.recordCapture();
+  },
+  async pasteCaptureText() {
+    if (this.data.captureReadOnly || this.data.captureBusy || this.data.importing || this.data.captureDraft?.submitted) return;
+    try {
+      const result = await new Promise<{ data: string }>((resolve, reject) =>
+        wx.getClipboardData({ success: resolve, fail: reject }));
+      if (this.interviewUnloaded) return;
+      const text = String(result?.data || "").trim();
+      if (!text) {
+        this.setData({ captureError: "剪贴板里还没有文字，先复制一段再点。" });
+        return;
+      }
+      if (!this.data.captureDraft) await this.stageCapture([]);
+      const draft = this.data.captureDraft;
+      if (!draft || draft.submitted || this.interviewUnloaded) return;
+      const nextText = [draft.text, text].filter(Boolean).join("\n");
+      if (nextText.length > 4000) {
+        this.setData({ captureError: "一批最多4000字，请拆分后发送" });
+        return;
+      }
+      draft.text = nextText;
+      draft.composerText = this.data.inputText;
+      await storeCaptureDraft(draft);
+      if (!this.interviewUnloaded) this.setData({ captureDraft: { ...draft }, captureError: "" });
+    } catch (error) {
+      const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || "");
+      if (/cancel/i.test(msg)) return;
+      if (!this.interviewUnloaded) this.setData({ captureError: error instanceof Error ? error.message : "剪贴板暂时无法读取，也可以直接粘贴到输入框。" });
+    }
+  },
+  async removeCaptureText() {
+    const draft = this.data.captureDraft;
+    if (!draft || draft.submitted || this.data.captureBusy) return;
+    draft.text = "";
+    await storeCaptureDraft(draft);
+    if (!this.interviewUnloaded) this.setData({ captureDraft: { ...draft } });
+  },
   async removeCaptureFile(event:{currentTarget:{dataset:{kind:string;index:number}}}){
     const draft=this.data.captureDraft;if(!draft || draft.submitted || this.data.captureBusy)return;
     const index=Number(event.currentTarget.dataset.index);
