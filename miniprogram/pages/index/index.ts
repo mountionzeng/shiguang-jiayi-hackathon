@@ -1,4 +1,4 @@
-import { workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
+import { webRefOf, webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
 import { loadCurrentAccount } from '../../services/accountService';
 import { sharedReadPath, storySharing, type FriendLetter, type SharedBook } from '../../services/storySharing';
@@ -507,18 +507,20 @@ Page({
   },
   applyBooksAndLetters(preferredKey?: string) {
     const owned = this.ownedSlides.length ? this.ownedSlides : (this.data.bookSlides as BookSlideView[]).filter(slide => !slide.sharedFamilyId && !slide.web);
+    const ownedIds = new Set(owned.map(slide => slide.storyId).filter(Boolean));
+    const webSlides = this.webSlides.filter(slide => !ownedIds.has(webSyncStoryId(slide.storyId)));
     const filteredShared = visibleSharedBooks(this.sharedBooks, this.roomSnapshot?.stories);
-    const merged = mergeBookSlides(owned, [...sharedBookSlides(filteredShared), ...this.webSlides]);
+    const merged = mergeBookSlides(owned, [...sharedBookSlides(filteredShared), ...webSlides]);
     const currentKey = preferredKey ?? (this.data.bookSlides as BookSlideView[])[this.data.activeBookIndex]?.key;
     const onlyEmptyLoose = owned.length === 1 && owned[0].key === "loose" && owned[0].memoryCount === 0;
-    const targetIndex = (onlyEmptyLoose && (filteredShared.length || this.webSlides.length) && (!currentKey || (currentKey === "loose" && !this.pickedKey)))
+    const targetIndex = (onlyEmptyLoose && (filteredShared.length || webSlides.length) && (!currentKey || (currentKey === "loose" && !this.pickedKey)))
       ? 0
       : Math.max(0, currentKey ? merged.findIndex(slide => slide.key === currentKey) : 0);
     const active = merged[targetIndex] ?? merged[0];
     const patch: Record<string, unknown> = {
       friendLetters: prioritizeFriendLetters(this.allFriendLetters, active, this.roomSnapshot?.stories),
     };
-    if (filteredShared.length || this.webSlides.length || (this.data.bookSlides as BookSlideView[]).some(slide => slide.sharedFamilyId || slide.web)) {
+    if (filteredShared.length || webSlides.length || (this.data.bookSlides as BookSlideView[]).some(slide => slide.sharedFamilyId || slide.web)) {
       patch.bookSlides = merged;
       patch.activeBookIndex = targetIndex;
       if (!active) Object.assign(patch,{storyId:"",coverTitle:"",coverSubtitle:"",currentStoryLabel:""});
@@ -958,7 +960,9 @@ Page({
   openCoverVideo(event: { currentTarget: { dataset: { story?: string } } }) {
     const storyId = event.currentTarget.dataset.story;
     if (storyId && !this.data.bookOpening && this.data.bookSlides.some(slide => slide.storyId === storyId)) {
-      if (!this.openWebBook("media",storyId)) wx.navigateTo({ url: ownedBookVideoPath(storyId) });
+      const webRef = webRefOf(storyId);
+      if (webRef) wx.navigateTo({ url: workPath(webRef, "media") });
+      else wx.navigateTo({ url: ownedBookVideoPath(storyId) });
     }
   },
 

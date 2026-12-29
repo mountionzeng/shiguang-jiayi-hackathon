@@ -19,6 +19,8 @@ import { loadSharedFamilyRoom } from "../../services/familyInviteService";
 import { logLoadError } from "../../services/loadErrorLog";
 import { bookmarkDateParts } from "../../services/memoryDates";
 import { loadPendingReturns, PendingReturn } from "../../services/storyReturnsInbox";
+import { friendlyWebError, isWebWork } from "../../services/webShelf";
+import { ensureWebWorkSynced } from "../../services/webWorkSync";
 
 interface RoomLoadOptions { familyId?: string; account?: string; edit?: string; storyId?:string; }
 
@@ -85,6 +87,7 @@ Page({
   activitySequence: 0,
   requestedAccount: '',
   requestedEdit: false,
+  pendingWebRef: '',
   allActivity: [] as AccountActivity[],
   onHide() { this.loadSequence++; this.activitySequence++; },
   onUnload() { this.loadSequence++; this.activitySequence++; },
@@ -118,9 +121,12 @@ Page({
     this.allActivity = [];
     this.requestedEdit = options.edit === 'me';
     this.requestedAccount = options.account ? 'account:' + decodeFamilyId(options.account) : '';
-    const accessStoryId = options.storyId || '';
-    if (accessStoryId) wx.setNavigationBarTitle?.({ title: '亲友阅读与权限' });
-    this.setData({ sharedFamilyId: decodeFamilyId(options.familyId), accessStoryId, accessMemberId: '', accessStandalone: Boolean(accessStoryId), activeId: options.account ? 'account:' + decodeFamilyId(options.account) : ME, editorOpen: false, editingId: '' });
+    const rawStoryId = options.storyId || '';
+    const webRef = isWebWork(rawStoryId) ? rawStoryId : '';
+    this.pendingWebRef = webRef;
+    const accessStoryId = webRef ? '' : rawStoryId;
+    if (rawStoryId) wx.setNavigationBarTitle?.({ title: '亲友阅读与权限' });
+    this.setData({ sharedFamilyId: decodeFamilyId(options.familyId), accessStoryId, accessMemberId: '', accessStandalone: Boolean(rawStoryId), activeId: options.account ? 'account:' + decodeFamilyId(options.account) : ME, editorOpen: false, editingId: '' });
   },
 
   onShow() {
@@ -132,6 +138,20 @@ Page({
 
   async refresh(state?: FamilyRoomState, preview = false) {
     const sequence = state ? this.loadSequence : ++this.loadSequence;
+    if (this.pendingWebRef) {
+      this.setData({ loading: true, loadError: '' });
+      try {
+        const { storyId } = await ensureWebWorkSynced(this.pendingWebRef);
+        if (sequence !== this.loadSequence) return;
+        this.pendingWebRef = '';
+        this.setData({ accessStoryId: storyId, loading: false, loadError: '' });
+      } catch (error) {
+        if (sequence === this.loadSequence) {
+          this.setData({ loading: false, loadError: friendlyWebError(error, '暂时无法同步这部作品，请重试。') });
+        }
+        return;
+      }
+    }
     let currentState: FamilyRoomState;
     let viewer: FamilyMember | undefined;
     let viewerRole: FamilyMember["role"] | "";

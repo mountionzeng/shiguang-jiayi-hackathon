@@ -1,4 +1,5 @@
-import { isWebWork, readWebWork, workPath } from "../../services/webShelf";
+import { friendlyWebError, isWebWork, webRefOf, workPath } from "../../services/webShelf";
+import { ensureWebWorkSynced, pushChapterToWeb } from "../../services/webWorkSync";
 import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
@@ -103,10 +104,10 @@ const memoryRow = (memory: MemoryContribution): MemoryRow => ({
 
 Page({
   data: {
-    webWork: false, webUnread: false, mailboxBookMode: false, mailboxBook: null as MailboxBook | null, mailboxBookError: "",
+    mailboxBookMode: false, mailboxBook: null as MailboxBook | null, mailboxBookError: "",
     mailboxChapterIndex: -1, bookFilmOpen: false, bookFilmLoading: false, bookFilmError: "",
     bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "", forwardedFilm: false, directVideo: false,
-    mailboxCover: null as { web?: boolean; storyId?: string; title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
+    mailboxCover: null as { title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
     mailboxScrollTarget: "",
     filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
     bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
@@ -460,6 +461,13 @@ Page({
           chapterRows: this.data.chapterRows.map(row => row.id === attempt.chapter.id
             ? {...row, title: this.articlePending?.title ?? attempt.chapter.title, localOnly: Boolean(this.articlePending)} : row),
         });
+        if (webRefOf(story.id)) {
+          void pushChapterToWeb(story.id, attempt.chapter).then(sync => {
+            if (this.unloaded || this.activeChapterId !== attempt.chapter.id || this.articlePending) return;
+            if (sync.status === "conflict") this.setData({ articleStatus: "已保存到云端；网页端已有新版，未覆盖" });
+            else if (sync.status === "too_long") this.setData({ articleStatus: "已保存到云端；超出网页单章上限未回写" });
+          });
+        }
         return true;
       } catch (error) {
         if (isArticleRejected(error)) {
@@ -550,7 +558,7 @@ Page({
     } finally { if (!this.unloaded) this.setData({ articleSending: false }); }
   },
 
-  webChapterIds: [] as number[],
+  pendingWebRef: "",
   mailboxBookId: "", mailboxBookToken: "", bookFilmEpoch: 0, mailboxBookEpoch: 0, mailboxBookHidden: false, mailboxReceiveAttempted: false,
   filmPollTimer: 0 as unknown as ReturnType<typeof setTimeout>,
   filmTouch: null as { x: number; y: number } | null,
@@ -558,21 +566,6 @@ Page({
     const epoch = ++this.mailboxBookEpoch;
     this.setData({ mailboxBookError: "", mailboxBook: null, mailboxCover: null });
     try {
-      if (this.data.webWork) {
-        const ref = this.data.storyId;
-        const {title, chapters} = await readWebWork(ref, "read");
-        if (epoch !== this.mailboxBookEpoch || this.unloaded) return;
-        this.webChapterIds = chapters.map(c => c.id);
-        this.setData({
-          mailboxChapterIndex: -1, webUnread: false,
-          mailboxBook: {id:ref, title, mine:true, shared:false, media:[], chapters:chapters.map(c => ({title:c.title,text:""}))},
-          mailboxCover: {web:true,storyId:ref,title,subtitle:"",sharedCoverUrl:"",chapterCount:chapters.length,memoryCount:0,peopleCount:0,hasImages:true},
-        });
-        void readWebWork(ref, "unread").then(result => {
-          if (epoch === this.mailboxBookEpoch && !this.unloaded) this.setData({webUnread:!!result.unread});
-        }).catch(() => { /* A missing badge must not block reading. */ });
-        return;
-      }
       const document = await readMailboxBook(this.mailboxBookId, this.mailboxBookToken);
       if (epoch !== this.mailboxBookEpoch || this.unloaded) return;
       const cover = { title: document.title, subtitle: document.chapters.length ? `已分享 ${document.chapters.length} 章` : "",
@@ -593,13 +586,7 @@ Page({
   openStoryChapters() {
     this.setData({ mailboxScrollTarget: "" }, () => this.setData({ mailboxScrollTarget: "mailbox-chapters" }));
   },
-  openStoryImages() {
-    if (this.data.webWork) wx.navigateTo({url:workPath(this.data.storyId,"images")});
-    else this.openMailboxDetails();
-  },
-  openPeople() {
-    if (this.data.webWork) wx.navigateTo({url:workPath(this.data.storyId,"updates")});
-  },
+  openStoryImages() { this.openMailboxDetails(); },
   onSharedCoverError(event: { currentTarget: { dataset: { cover?: string } } }) {
     const cover = this.data.mailboxCover;
     if (cover?.sharedCoverUrl && cover.sharedCoverUrl === event.currentTarget.dataset.cover)
@@ -607,37 +594,12 @@ Page({
   },
   openMailboxDetails() {
     if (!this.data.mailboxBook) return;
-    if (this.data.webWork) {
-      if (this.data.mailboxChapterIndex >= 0) return this.editWebChapter();
-      wx.navigateTo({ url: "/packages/web-mailbox/pages/workspace/index?ref=" + encodeURIComponent(this.data.storyId) + "&section=updates" });
-      return;
-    }
     const id = encodeURIComponent(this.mailboxBookId);
     const token = this.mailboxBookToken;
     wx.navigateTo({ url: `/packages/web-mailbox/pages/index/index?id=${id}${token ? "&token=" + encodeURIComponent(token) : ""}` });
   },
-  async openMailboxChapter(event: WechatMiniprogram.TouchEvent) {
-    const index = Number(event.currentTarget.dataset.index);
-    if (!this.data.webWork) return this.setData({ mailboxChapterIndex: index });
-    const id = this.webChapterIds[index];
-    const book = this.data.mailboxBook;
-    if (!book || !Number.isSafeInteger(id)) return;
-    const epoch = ++this.mailboxBookEpoch;
-    try {
-      const chapter = await readWebWork(this.data.storyId, "chapter", id);
-      if (epoch !== this.mailboxBookEpoch || this.unloaded) return;
-      const chapters = book.chapters.map((c, i) => i === index ? {...c, text:chapter.text} : c);
-      this.setData({mailboxChapterIndex:index, mailboxBook:{...book, chapters}});
-    } catch {
-      if (epoch === this.mailboxBookEpoch && !this.unloaded)
-        wx.showToast({title:"章节读取失败，请重试", icon:"none"});
-    }
-  },
-  editWebChapter() {
-    const id = this.webChapterIds[this.data.mailboxChapterIndex];
-    if (this.data.webWork && Number.isSafeInteger(id)) wx.navigateTo({
-      url:"/packages/web-mailbox/pages/workspace/index?ref=" + encodeURIComponent(this.data.storyId) + "&section=read&chapterId=" + id,
-    });
+  openMailboxChapter(event: WechatMiniprogram.TouchEvent) {
+    this.setData({ mailboxChapterIndex: Number(event.currentTarget.dataset.index) });
   },
   mailboxBookBack() {
     if (this.data.forwardedFilm || this.data.directVideo) { wx.navigateBack({ fail: () => wx.reLaunch({ url: "/pages/index/index" }) }); return; }
@@ -657,7 +619,8 @@ Page({
     if (start && touch && leftSwipeFromCover(start, { x: touch.clientX, y: touch.clientY })) void this.openCoverVideo();
   },
   openCoverVideo() {
-    if (this.data.webWork) return wx.navigateTo({url:workPath(this.data.storyId,"media")});
+    const webRef = webRefOf(this.data.storyId);
+    if (webRef) return wx.navigateTo({ url: workPath(webRef, "media") });
     return this.openBookFilm();
   },
   applyBookFilm(film: BookFilm | null, state?: BookFilmState | null) {
@@ -982,12 +945,7 @@ Page({
       return;
     }
     if (isWebWork(options.storyId || "")) {
-      this.unloaded = false;
-      wx.hideShareMenu?.();
-      this.setData({storyId:options.storyId!, webWork:true, mailboxBookMode:true, viewportHeight:wx.getWindowInfo().windowHeight});
-      this.updateBookNavigation();
-      void this.loadMailboxBook();
-      return;
+      this.pendingWebRef = options.storyId!;
     }
     this.pendingChapterClaim = /^[A-Za-z0-9_-]{43}$/.test(options.chapterClaim || '') ? options.chapterClaim! : '';
     this.sendSnapshot = undefined;
@@ -1182,12 +1140,7 @@ Page({
     this.clearFilmPoll();
     if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
     if (this.data.mailboxBookMode) {
-      this.mailboxBookHidden = Boolean(this.mailboxBookId) || this.data.webWork;
-      if (this.data.webWork) {
-        this.mailboxBookEpoch++;
-        this.webChapterIds = [];
-        this.setData({mailboxBook:null,mailboxCover:null});
-      }
+      this.mailboxBookHidden = Boolean(this.mailboxBookId);
       return;
     }
     if (!this.data.mediaPickingReference) this.closeArticleMediaPanel();
@@ -1274,6 +1227,19 @@ Page({
   },
   async refreshBook(nextState?: Awaited<ReturnType<typeof loadRoomStateRemoteFirst>>, projection = false) {
     const refreshId = ++this.refreshId;
+    if (this.pendingWebRef) {
+      let syncedId = "";
+      try {
+        syncedId = (await ensureWebWorkSynced(this.pendingWebRef)).storyId;
+      } catch (error) {
+        throw new Error(friendlyWebError(error, "暂时无法同步这部网页作品，请重试。"));
+      }
+      this.pendingWebRef = "";
+      this.requestedStoryKey = syncedId;
+      this.requestedStoryExplicit = true;
+      nextState = undefined;
+      saveCurrentStoryId(syncedId);
+    }
     const candidateStoryId = this.requestedStoryKey || loadCurrentStoryId();
     // The preceding shelf read already authenticated this exact one-time
     // navigation. Reuse its account scope for the local-draft key; direct

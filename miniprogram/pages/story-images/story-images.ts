@@ -1,4 +1,5 @@
-import { isWebWork, readWebWork } from "../../services/webShelf";
+import { friendlyWebError, isWebWork, webRefOf } from "../../services/webShelf";
+import { ensureWebWorkSynced, readSharedWebImages } from "../../services/webWorkSync";
 import {imageCropFrame, type ImageCrop} from '../../services/imageCrop';
 import { storyCoverApi } from '../../services/storyCoverService';
 import { chapterPhotoIds, galleryPhotos, type GalleryPhoto } from "../../services/storyImageGallery";
@@ -70,7 +71,7 @@ const imageLimitLabel = (limits: { daily: number | null; book: number | null; un
  */
 Page({
   data: {
-    webWork: false, memoryId: "", storyId: "", memberId: "", bookTitle: "", focusChapterId: "", focusPurpose: "" as "" | "illustration" | "backdrop",
+    sharedWebImages: [] as ImageCard[], sharedWebNotice: "", memoryId: "", storyId: "", memberId: "", bookTitle: "", focusChapterId: "", focusPurpose: "" as "" | "illustration" | "backdrop",
     cropRole:'', cropWidth:220, cropHeight:330, cropStyle:'', cropZoom:100,
     roleChapterIndex:0, libraryImages: [] as ImageCard[], groups: [] as ChapterGroup[], otherImages: [] as ImageCard[],
     usageLabel: "", limitsLabel: "", loading: true, loadError: "", notice: "", noticeChapterId: "",
@@ -129,9 +130,9 @@ Page({
   },
   onHide() {
     this.hidden = true;
-    if (this.data.webWork) {
+    if (this.data.sharedWebImages.length) {
       this.refreshId++;
-      this.setData({otherImages:[],bookTitle:"",usageLabel:""});
+      this.setData({ sharedWebImages: [] });
     }
     this.clearPoll();
   },
@@ -143,20 +144,17 @@ Page({
     if (imagesOnly && (this.data.savingPlacement || this.data.savingBackdrop || this.data.removingId)) return;
     const refreshId = ++this.refreshId;
     if (isWebWork(this.requestedStoryId) && !this.requestedMemoryId) {
-      this.setData({ webWork:true, loading:true, loadError:"" });
-      const ref = this.requestedStoryId;
-      const [work, media] = await Promise.all([readWebWork(ref,"read"),readWebWork(ref,"media")]);
-      if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
-      // Only signed assets of this work. Never allow native delete or placement by a web ID.
-      const images = new Map<string,ImageCard>();
-      for (const asset of media.assets) {
-        if (asset.kind !== "image" || !asset.url) continue;
-        images.set(asset.id,{imageId:asset.id,url:asset.url,purposeLabel:"共用图像",sourceLabel:asset.label||"",
-          sourceText:"",uploaderLabel:"",sizeLabel:"",moderationLabel:"",qualityLabel:"",qualityFlawed:false,
-          isBackdrop:false,referenceReady:false,inUse:false,inText:false});
+      this.setData({ loading: true, loadError: "" });
+      try {
+        const { storyId } = await ensureWebWorkSynced(this.requestedStoryId);
+        if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
+        this.requestedStoryId = storyId;
+      } catch (error) {
+        if (!this.unloaded && refreshId === this.refreshId) {
+          this.setData({ loading: false, loadError: friendlyWebError(error, "暂时无法同步这部作品，请重试。") });
+        }
+        return;
       }
-      this.setData({bookTitle:work.title,otherImages:[...images.values()],usageLabel:"共 " + images.size + " 张",loading:false,loadError:""});
-      return;
     }
     const state = imagesOnly && this.roomState ? this.roomState : await loadRoomStateRemoteFirst({ view: "home" });
     if (this.requestedMemoryId) {
@@ -248,6 +246,21 @@ Page({
     }
     this.schedulePoll();
     void this.startSelectionGeneration();
+    if (story && webRefOf(story.id)) {
+      void readSharedWebImages(story.id).then(shared => {
+        if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
+        this.setData({
+          sharedWebImages: shared.images.map(asset => ({
+            imageId: asset.id, url: asset.url, purposeLabel: "视频共用", sourceLabel: asset.label,
+            sourceText: "", uploaderLabel: "", sizeLabel: "", moderationLabel: "", qualityLabel: "", qualityFlawed: false,
+            isBackdrop: false, referenceReady: false, inUse: false, inText: false,
+          })),
+          sharedWebNotice: shared.failed ? "视频共用图像暂时未加载，不影响本书配图管理。" : "",
+        });
+      });
+    } else if (this.data.sharedWebImages.length || this.data.sharedWebNotice) {
+      this.setData({ sharedWebImages: [], sharedWebNotice: "" });
+    }
   },
   async startSelectionGeneration() {
     if (!this.selectionGenerationPending || this.data.loading || this.hidden || this.unloaded
@@ -449,9 +462,9 @@ Page({
   previewImage(event: { currentTarget: { dataset: { url: string } } }) {
     const url = event.currentTarget.dataset.url;
     if (!url || this.data.savingPlacement || this.data.savingBackdrop || this.data.removingId || this.data.submitting) return;
-    if (this.data.webWork) {
-      const urls = this.data.otherImages.map(image => image.url);
-      if (urls.includes(url)) wx.previewImage({current:url,urls});
+    if (this.data.sharedWebImages.some(image => image.url === url)) {
+      const urls = this.data.sharedWebImages.map(image => image.url);
+      wx.previewImage({ current: url, urls });
       return;
     }
     const cover = this.data.coverImages.find(image=>image.url === url);

@@ -1,5 +1,6 @@
 import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
 import { storySharing } from "../../../../services/storySharing";
+import { friendlyWebError } from "../../../../services/webShelf";
 type Chapter = { scope?: string; id: number; title: string; version: number };
 type Clip = {
   shot?: number;
@@ -392,7 +393,7 @@ Page({
         this.stop();
         this.clearView();
         this.setData({
-          notice: err instanceof Error ? err.message : "读取失败，请下拉重试。",
+          notice: friendlyWebError(err, "暂未同步，请下拉重试。"),
         });
       }
     }

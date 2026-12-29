@@ -4,8 +4,7 @@
     <view class="images-title serif">{{memoryId ? '这段回忆的图' : '这本书的图'}}</view>
     <view class="images-usage" wx:if="{{usageLabel}}">{{usageLabel}}</view>
     <view class="images-note" wx:if="{{limitsLabel}}">{{limitsLabel}}</view>
-    <view wx:if="{{webWork}}" class="images-note">书和视频共用这部作品的图片。</view>
-    <view wx:elif="{{selectedText}}">
+    <view wx:if="{{selectedText}}">
       <view class="images-note {{selectionExpanded ? '' : 'selection-collapsed'}}">根据选中的文字生成：{{selectedText}}</view>
       <button class="tool-button" bindtap="toggleSelection">{{selectionExpanded ? '收起原文' : '查看选中文字'}}</button>
     </view>
@@ -15,8 +14,7 @@
   <view class="notice" wx:if="{{loadError || (notice && !noticeChapterId)}}">{{loadError || notice}}</view>
   <button wx:if="{{loadError}}" class="tool-button" bindtap="retryLoad">重新加载</button>
   <view wx:if="{{loading && !loadError}}" class="images-note images-loading">正在读取…</view>
-  <view wx:elif="{{webWork && !loadError && !otherImages.length}}" class="images-note images-loading">这部作品还没有图片。</view>
-  <view wx:elif="{{!webWork && !loadError && !groups.length}}" class="images-note images-loading">这本书还没有章节。先在书稿里新开一章、写几句并保存，再来配图。</view>
+  <view wx:elif="{{!loadError && !groups.length}}" class="images-note images-loading">这本书还没有章节。先在书稿里新开一章、写几句并保存，再来配图。</view>
 
   <view class="chapter-group" wx:if="{{storyId && !loading && !loadError}}">
     <view class="group-name serif">封面</view>
@@ -93,7 +91,7 @@
   </view>
 
   <view wx:if="{{otherImages.length}}" class="chapter-group">
-    <view class="group-head"><text class="group-name serif">{{webWork ? '作品图像' : '封面与其他图像'}}</text></view>
+    <view class="group-head"><text class="group-name serif">封面与其他图像</text></view>
     <view class="image-grid">
       <view class="image-card" wx:for="{{otherImages}}" wx:key="imageId" wx:for-item="image">
         <image class="image-thumb" src="{{image.url}}" mode="aspectFill" data-url="{{image.url}}" bindtap="previewImage" aria-label="查看大图" />
@@ -105,10 +103,23 @@
           <text wx:if="{{image.uploaded}}">上传者：{{image.uploaderLabel}}</text>
           <text wx:if="{{image.qualityLabel}}" class="{{image.qualityFlawed ? 'quality-flawed' : ''}}">{{image.qualityLabel}}</text>
         </view>
-        <view class="card-actions" wx:if="{{!webWork}}">
+        <view class="card-actions">
           <button class="tool-button" data-id="{{image.imageId}}" bindtap="remove" disabled="{{removingId === image.imageId}}">
             <view class="action-icon icon-delete" aria-hidden="true"></view>删除
           </button>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view wx:if="{{sharedWebImages.length || sharedWebNotice}}" class="chapter-group">
+    <view class="group-head"><text class="group-name serif">视频共用图像</text></view>
+    <view class="images-note" wx:if="{{sharedWebNotice}}">{{sharedWebNotice}}</view>
+    <view class="image-grid" wx:if="{{sharedWebImages.length}}">
+      <view class="image-card" wx:for="{{sharedWebImages}}" wx:key="imageId" wx:for-item="image">
+        <image class="image-thumb" src="{{image.url}}" mode="aspectFill" data-url="{{image.url}}" bindtap="previewImage" aria-label="查看大图" />
+        <view class="image-meta">
+          <text class="purpose-badge">{{image.purposeLabel}}</text>
+          <text wx:if="{{image.sourceLabel}}">{{image.sourceLabel}}</text>
         </view>
       </view>
     </view>
