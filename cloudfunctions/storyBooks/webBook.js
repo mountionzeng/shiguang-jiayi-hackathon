@@ -124,7 +124,7 @@ async function webBook(repo, ctx, input, options, canary) {
   requireValid(
     typeof title === "string" &&
       Array.isArray(rows) &&
-      rows.length > 0 &&
+      rows.length >= 0 &&
       rows.length <= 30,
   );
   const chapters = [];
@@ -173,6 +173,7 @@ async function webBook(repo, ctx, input, options, canary) {
       memoryIds: [],
     });
   }
+  requireValid(action === "inviteManage" || rows.length > 0 || versions.size > 0);
   if (copy) requireValid(ids.every((key) => key.startsWith("chapter-web-")));
   const draft = { title, chapters, ...core.flatten(chapters) };
   core.validateDraft(draft, story);
