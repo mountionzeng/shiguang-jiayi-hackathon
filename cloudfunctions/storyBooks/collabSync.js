@@ -5,6 +5,7 @@ const { assertSpaceOwner, identityError, FAMILY_ID, PRINCIPAL_ID } = require('./
 const { ownNamesByPrincipal } = require('./displayNames');
 const { approveOutgoingText } = require('./outgoingText');
 const { moduleChanges } = require('./article');
+const { filterTrackedChanges, readSourceChapterBlockTimes, matchAdoptedBlocks } = require('./blockTimestamps');
 const { revisionAttribution, summarizeChanges } = require('./revisionAttribution');
 const { candidateFile, validateMetadata } = require('./copyAssets');
 const { decisionFor, FRIEND_LETTER_INBOX } = require('./updatePrefs');
@@ -304,6 +305,16 @@ async function decideCollabUpdate(repo, ctx, event, { canaryFamilies, approveTex
   }
 
   const stamp = now();
+  const peerBlockTimes = await readSourceChapterBlockTimes(repo, {
+    sourceFamilyId: pair.peerStory.familyId,
+    sourceStoryId: pair.peerStory.id,
+    sourceStory: pair.peerStory,
+    sourceOwnerPrincipalId: pair.peerPrincipalId,
+    selectedChapters: [pair.peerChapter],
+    fallbackAt: pair.peerRev?.revision?.savedAt || stamp,
+  });
+  const peerChapterMeta = peerBlockTimes.get(pair.peerChapter.id) || new Map();
+
   await repo.ensureCollection?.('story_chapter_edits');
   return repo.transaction(async tx => {
     await assertSpaceOwner(tx, ctx);
@@ -336,21 +347,10 @@ async function decideCollabUpdate(repo, ctx, event, { canaryFamilies, approveTex
 
     const beforeChapter = pair.targetChapterId ? draft.chapters.find(c => c.id === pair.targetChapterId) : null;
     const adoptedChapterId = beforeChapter ? beforeChapter.id : `chapter-${hash([copyId, pair.peerChapter.id]).slice(0, 40)}`;
-    const nextContent = [];
-    for (const [index, block] of (pair.peerChapter.content || []).entries()) {
-      if (typeof block.text === 'string') {
-        const blockId = beforeChapter?.content?.[index]?.blockId && /^block-[a-f0-9]{64}$/.test(beforeChapter.content[index].blockId)
-          ? beforeChapter.content[index].blockId
-          : `block-${hash([copyId, adoptedChapterId, index])}`;
-        nextContent.push({ blockId, text: block.text, ...(isProtected ? { sourceIds: [sourcePolicyId] } : {}) });
-      } else if (block.photoId) {
-        const mappedPhotoId = copiedPhotoMap.get(block.photoId);
-        if (mappedPhotoId) {
-          const blockId = `block-${hash([copyId, adoptedChapterId, 'img', index])}`;
-          nextContent.push({ blockId, photoId: mappedPhotoId, ...(isProtected ? { sourceIds: [sourcePolicyId] } : {}) });
-        }
-      }
-    }
+    const reservedIds = new Set(draft.chapters.filter(c => c.id !== adoptedChapterId).flatMap(c => (c.content || []).map(b => b?.blockId).filter(Boolean)));
+    const { nextContent, destToPeerBlockId } = matchAdoptedBlocks(beforeChapter?.content || [], pair.peerChapter.content || [], {
+      copiedPhotoMap, copyId, adoptedChapterId, isProtected, sourcePolicyId, reservedIds,
+    });
     if (!nextContent.length) {
       nextContent.push({ blockId: `block-${hash([copyId, adoptedChapterId, 0])}`, text: '', ...(isProtected ? { sourceIds: [sourcePolicyId] } : {}) });
     }
@@ -365,6 +365,21 @@ async function decideCollabUpdate(repo, ctx, event, { canaryFamilies, approveTex
       ? { ...beforeChapter, content: beforeChapter.content.map((b, i) => ({ ...b, blockId: b.blockId || `block-${hash(['article-existing', beforeChapter.id, i])}` })) }
       : { id: adoptedChapterId, title: '', content: [] };
     const changes = moduleChanges(normalizedBefore, afterChapter);
+    const fallbackPeerAt = pair.peerRev?.revision?.savedAt || stamp;
+    const trackedChanges = filterTrackedChanges(changes).map(change => {
+      if ((change.kind !== 'text' && change.kind !== 'image') || !['added', 'changed'].includes(change.action)) return change;
+      const peerId = destToPeerBlockId.get(change.blockId);
+      const meta = peerId ? peerChapterMeta.get(peerId) : null;
+      const at = meta?.at || fallbackPeerAt;
+      const timeBefore = meta ? meta.timeBefore === true : true;
+      const principalId = meta?.principalId || pair.peerPrincipalId;
+      return {
+        ...change,
+        ...(at ? { at } : {}),
+        ...(timeBefore ? { timeBefore: true } : {}),
+        ...(PRINCIPAL_ID.test(principalId || '') ? { principalId } : {}),
+      };
+    });
     if (beforeChapter) {
       draft.chapters = draft.chapters.map(c => c.id === adoptedChapterId ? afterChapter : c);
     } else {
@@ -405,11 +420,14 @@ async function decideCollabUpdate(repo, ctx, event, { canaryFamilies, approveTex
       ...story, version, currentRevisionId: revisionId, updatedAt: stamp,
       ...(nextReceivedSources.length ? { receivedSources: nextReceivedSources } : {}),
     });
-    await tx.set('story_chapter_edits', `collab-edit-${hash([opId])}`, {
-      familyId: ctx.familyId, principalId: pair.peerPrincipalId, storyId: story.id,
-      chapterId: adoptedChapterId, revisionId, sourceRevisionId: story.currentRevisionId,
-      createdAt: stamp, fingerprint, changes, result: { ok: true, storyId: story.id, revisionId, version },
-    });
+    if (trackedChanges.length) {
+      await tx.set('story_chapter_edits', `collab-edit-${hash([opId])}`, {
+        familyId: ctx.familyId, principalId: pair.peerPrincipalId, storyId: story.id,
+        chapterId: adoptedChapterId, revisionId, sourceRevisionId: story.currentRevisionId,
+        createdAt: stamp, blockMatched: true, fingerprint, changes: trackedChanges,
+        result: { ok: true, storyId: story.id, revisionId, version },
+      });
+    }
     await clearLetterFromInbox(tx, ctx.principalId, pair.peerStory.familyId, pair.peerStory.id, pair.peerChapter.id);
     const result = { ok: true, storyId: story.id, chapterId: adoptedChapterId, revisionId, version, adoptedImages: pendingAssets.length };
     await tx.set('story_operations', opId, { familyId: ctx.familyId, fingerprint, result });

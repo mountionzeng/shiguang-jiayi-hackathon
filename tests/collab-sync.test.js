@@ -433,3 +433,119 @@ test('publicRollout opens collaboration to all valid authenticated families whil
   await assert.rejects(service(strangerCtx, { action: 'sharedRead', familyId: 'family_alice', storyId: 'story-alice', chapterIds: ['chapter-one'] }), { code: 'STORY_FORBIDDEN' });
   await assert.rejects(service(strangerCtx, { action: 'sharedRead', familyId: 'bad-family', storyId: 'story-alice', chapterIds: ['chapter-one'] }), { code: 'STORY_ACCESS_DISABLED' });
 });
+
+test('collabDecide matches blocks by identity/content, preserves untouched authors/times, and skips pure reorder receipts', async () => {
+  const { f, owner, friend, ownerCtx, service } = await setupCoCreation();
+  const bOrig1 = blockId('orig-keep-1');
+  const bOrig2 = blockId('orig-keep-2');
+  const bOrig3 = blockId('orig-edit-3');
+  const origCreatedAt = '2026-12-26T05:12:31.393Z';
+  const janeEditAt = '2026-12-28T03:00:00.000Z';
+  const adoptAt = '2026-12-29T14:56:00.000Z';
+
+  // Seed owner source book with 3 tracked blocks from 2026-12-26
+  const origChapters = [{
+    id: 'chapter-one', title: '第一章', memoryIds: [],
+    content: [
+      { blockId: bOrig1, text: '或许是因为我天生的善良，为了自洽一直自我攻击。' },
+      { blockId: bOrig2, text: '小时候不愿意信任别人。' },
+      { blockId: bOrig3, text: '第三段原有内容。' },
+    ],
+  }];
+  const origDraft = { title: '岱', chapters: origChapters, ...core.flatten(origChapters), sourceCount: 0, generatedAt: origCreatedAt, generationMode: 'local-demo' };
+  f.tables.set('biography_drafts:family_owner_revision-source', {
+    familyId: 'family_owner', storyId: 'story-original', draftType: 'story-revision',
+    revision: { id: 'revision-source', storyId: 'story-original', memberId: '', kind: 'version', label: '初稿', savedAt: origCreatedAt, sourceFingerprint: '', draft: origDraft },
+  });
+  f.tables.set('story_chapter_edits:article-orig-init', {
+    familyId: 'family_owner', storyId: 'story-original', chapterId: 'chapter-one',
+    revisionId: 'revision-source', principalId: owner.principalId, createdAt: origCreatedAt,
+    changes: origChapters[0].content.map(b => ({ kind: 'text', action: 'added', blockId: b.blockId, before: '', after: b.text })),
+  });
+
+  // Update friend's copy: insert a new top paragraph (shifting all indices!) and edit only block 3
+  const copyStory = f.tables.get('stories:family_friend_story-copy');
+  const bNewTop = blockId('jane-top-insert');
+  const bCopy1 = blockId('copy-b1');
+  const bCopy2 = blockId('copy-b2');
+  const bCopy3 = blockId('copy-b3');
+  const copyChapters = [{
+    id: copyStory.receivedSources[0].destinationChapterId, title: '第一章', memoryIds: [],
+    content: [
+      { blockId: bNewTop, text: 'Jane 新插在最顶部的一段。' },
+      { blockId: bCopy2, text: '小时候不愿意信任别人。' },
+      { blockId: bCopy1, text: '或许是因为我天生的善良，为了自洽一直自我攻击。' },
+      { blockId: bCopy3, text: '第三段原有内容（Jane 补充）。' },
+    ],
+  }];
+  const copyDraft = { title: '我的副本', chapters: copyChapters, ...core.flatten(copyChapters), sourceCount: 0, generatedAt: janeEditAt, generationMode: 'local-demo' };
+  const copyRevId = 'revision-jane-edit-1';
+  f.tables.set('biography_drafts:family_friend_' + copyRevId, {
+    familyId: 'family_friend', storyId: 'story-copy', draftType: 'story-revision',
+    revision: { id: copyRevId, storyId: 'story-copy', memberId: '', kind: 'version', label: '自动保存', savedAt: janeEditAt, sourceFingerprint: '', draft: copyDraft },
+  });
+  f.tables.set('stories:family_friend_story-copy', { ...copyStory, version: copyStory.version + 1, currentRevisionId: copyRevId });
+  f.tables.set('story_chapter_edits:article-jane-edit-1', {
+    familyId: 'family_friend', storyId: 'story-copy', chapterId: copyChapters[0].id,
+    revisionId: copyRevId, principalId: friend.principalId, createdAt: janeEditAt,
+    changes: [
+      { kind: 'text', action: 'added', blockId: bNewTop, before: '', after: 'Jane 新插在最顶部的一段。', at: janeEditAt },
+      { kind: 'text', action: 'changed', blockId: bCopy3, before: '第三段原有内容。', after: '第三段原有内容（Jane 补充）。', at: janeEditAt },
+      { kind: 'text', action: 'added', blockId: bCopy1, before: '', after: origChapters[0].content[0].text, at: origCreatedAt, timeBefore: true, principalId: owner.principalId },
+      { kind: 'text', action: 'added', blockId: bCopy2, before: '', after: origChapters[0].content[1].text, at: origCreatedAt, timeBefore: true, principalId: owner.principalId },
+    ],
+  });
+
+  const timedService = createStoryService(f.repo, {
+    accessEnabled: true, rulesReady: true, invitationsEnabled: true,
+    sharedEditEnabled: false, copyReceiveEnabled: true,
+    bootstrapAppId: APPID, sharedReadFamilyIds: ['family_owner'],
+    approveChapterText: async () => true,
+    now: () => adoptAt,
+  });
+
+  const adopted = await timedService(ownerCtx, {
+    action: 'collabDecide', decision: 'adopt', direction: 'copy-to-source',
+    peerFamilyId: 'family_friend', peerStoryId: 'story-copy', peerChapterId: copyChapters[0].id,
+    sourceFamilyId: 'family_owner', sourceStoryId: 'story-original', targetChapterId: 'chapter-one',
+    expectedTargetVersion: 1, requestId: 'collab-adopt-match-1',
+  });
+  assert.equal(adopted.ok, true);
+
+  const hist = await timedService(ownerCtx, { action: 'history', storyId: 'story-original', chapterId: 'chapter-one', blocksOnly: 1 });
+  const field1 = hist.fields.find(item => item.key === bOrig1);
+  const field2 = hist.fields.find(item => item.key === bOrig2);
+  const field3 = hist.fields.find(item => item.key === bOrig3);
+  assert.equal(field1.earliestBy, '岱');
+  assert.equal(field1.latest.by, '岱');
+  assert.equal(field1.latest.at, origCreatedAt, '未改动段落在顶部插入和重排后仍保留原始建立时间');
+  assert.equal(field1.version, 1);
+  assert.equal(field2.latest.by, '岱');
+  assert.equal(field2.latest.at, origCreatedAt);
+  assert.equal(field2.version, 1);
+  assert.equal(field3.latest.by, 'Jane');
+  assert.equal(field3.latest.at, janeEditAt, '真实改动段保留 Jane 的真实编辑时间，而不是采纳时刻');
+  assert.notEqual(field3.latest.at, adoptAt);
+
+  // Pure reorder adoption must not write any collab-edit-* receipt
+  const prevReceipts = [...f.tables.keys()].filter(key => key.startsWith('story_chapter_edits:collab-edit-')).length;
+  const copyStory2 = f.tables.get('stories:family_friend_story-copy');
+  const reorderChapters = [{
+    id: copyChapters[0].id, title: '第一章', memoryIds: [],
+    content: [copyChapters[0].content[1], copyChapters[0].content[0], copyChapters[0].content[2], copyChapters[0].content[3]],
+  }];
+  const reorderDraft = { ...copyDraft, chapters: reorderChapters, ...core.flatten(reorderChapters) };
+  f.tables.set('biography_drafts:family_friend_revision-jane-reorder', {
+    familyId: 'family_friend', storyId: 'story-copy', draftType: 'story-revision',
+    revision: { id: 'revision-jane-reorder', storyId: 'story-copy', memberId: '', kind: 'version', label: '自动保存', savedAt: adoptAt, sourceFingerprint: '', draft: reorderDraft },
+  });
+  f.tables.set('stories:family_friend_story-copy', { ...copyStory2, version: copyStory2.version + 1, currentRevisionId: 'revision-jane-reorder' });
+  await timedService(ownerCtx, {
+    action: 'collabDecide', decision: 'adopt', direction: 'copy-to-source',
+    peerFamilyId: 'family_friend', peerStoryId: 'story-copy', peerChapterId: copyChapters[0].id,
+    sourceFamilyId: 'family_owner', sourceStoryId: 'story-original', targetChapterId: 'chapter-one',
+    expectedTargetVersion: adopted.version, requestId: 'collab-adopt-reorder-2',
+  });
+  const nextReceipts = [...f.tables.keys()].filter(key => key.startsWith('story_chapter_edits:collab-edit-')).length;
+  assert.equal(nextReceipts, prevReceipts, '纯拖动排序采纳不应产生 collab-edit 假改动回执');
+});

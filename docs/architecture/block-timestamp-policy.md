@@ -19,17 +19,19 @@
 | 编辑器保存 | `article.js` (`saveArticle`) | `article-` | 精确服务端 `createdAt`，按 `moduleChanges` 记录新增/修改/删除 |
 | 新建章节 | `article.js` (`addArticleChapter`) | `article-add-` | 精确服务端 `createdAt`，记录空首段 `added` |
 | 整稿保存 / 创建 / 恢复 | `flow.js` | `flow-edit-` | 使用 `diffDraftChapterChanges`，仅记录带合法 `blockId` 的段落变更 |
-| 保留亲友章节副本 | `copies.js` (`commitCopy`) | `copy-init-` | 在事务外经授权校验后调用 `readSourceChapterBlockTimes` 只读继承源块元数据（无源回执则以 `sourceRevision.savedAt` 记 `timeBefore: true`） |
+| 保留亲友章节副本 | `copies.js` (`commitCopy`) | `copy-init-` | 在事务外经授权校验后调用 `readSourceChapterBlockTimes` 只读继承源块 `{ at, timeBefore, principalId }`（无源回执则回退至源书不可变凭据或最早修订时间，记 `timeBefore: true`） |
 | 在副本中补充经历 | `copies.js` (`appendOwnExperience`) | `copy-append-` | 精确服务端 `createdAt`，记录新增自有段落 |
 | 导入章节包 | `chapterPackage.js` (`importChapterPackage`) | `pkg-init-` | 导入时刻记 `timeBefore: true` 上界（包内不携带原端私有回执） |
 | 修订已收章节副本 | `chapterPackage.js` (`reviseReceivedChapter`) | `chapter-edit-` | 在既有回执中补写 `sourceRevisionId` 与 `changes` |
 | 授权亲友直接编辑 | `collaboration.js` (`editAuthorizedChapter`) | `collab-auth-` | 精确服务端 `createdAt`，记录 `principalId` 与 `changes` |
 | 采纳亲友回传补充 | `returns.js` (`decideReturn`) | `return-accept-` | 精确服务端 `createdAt`，记录 `senderPrincipalId` 与 `changes` |
-| 采用协作更新 | `collabSync.js` (`decideCollabUpdate`) | `collab-edit-` | 精确服务端 `createdAt`，事务前确保集合存在 |
+| 采用协作更新 | `collabSync.js` (`decideCollabUpdate`) | `collab-edit-` | 使用 `matchAdoptedBlocks` 按 `blockId`/内容匹配（严禁按下标复用），纯排序不写回执；真实新增/改动逐块保留对端 `{ at, timeBefore, principalId }` 并标记 `blockMatched: true` |
 
 ## 三、不变性约束
 
 - **调整顺序 / 排版 / 无变化保存**：`blockId` 与文字未变时，不产生该块的 `added`/`changed` 记录，不刷新时间，不增长版本号。
+- **跨账号采用与复制严禁按下标复用 `blockId`**：采用更新必须优先按 `blockId`、其次按精确内容、最后按锚点窗口内的文本相似性配对，保留未改动块的原 `blockId` 与 `sourceIds`；每条回执变更逐块携带 `principalId` 与 `at`/`timeBefore`，避免把原作者覆盖成最后发送者。
+- **旧版错位 `collab-edit-*` 回执只读自愈**：`history.js` 对未带 `blockMatched: true` 的历史 `collab-edit-*` 回执按内容守恒做只读重连（同一回执内 `after === 另一块的 before` 视为旧下标错位挪动，剥离假改动并把较早回执链回当前 `blockId`），不修改数据库存量记录。
 - **连续输入合并**：`history.js` 中 `TYPING_GAP`（30 秒）仅合并同一人、非 `timeBefore` 的连续 `changed` 记录；上界记录（`timeBefore: true`）永不与精确编辑合并。
 - **跨副本继承边界**：`readSourceChapterBlockTimes` 仅在接收副本并完成授权校验时投影元数据字段（不读取对方正文），不开放跨账号实时查询他人私有编辑日志。
 

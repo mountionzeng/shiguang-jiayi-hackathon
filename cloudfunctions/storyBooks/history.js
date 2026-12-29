@@ -1,15 +1,18 @@
 const {ownNamesByPrincipal}=require('./displayNames');
 const {summarizeChanges}=require('./revisionAttribution');
 const { identityError } = require('./identity');
+const { reconcileLegacyCollabEvents } = require('./blockTimestamps');
 const SUMMARY_FIELDS = { familyId:true, storyId:true, 'revision.id':true, 'revision.storyId':true,
   'revision.kind':true, 'revision.label':true, 'revision.savedAt':true, 'revision.editedByPrincipalId':true, 'revision.editorName':true, 'revision.changeSummary':true, 'revision.receivedFromName':true };
 const COPY_FIELDS = {familyId:true,storyId:true,revisionId:true,senderName:true};
 const EDIT_FIELDS = {familyId:true,storyId:true,revisionId:true,'changes.kind':true,'changes.action':true};
 // Version lines need the whole receipt history but only its metadata: never pull
 // every before/after body out of the database just to show 「今天 · 第 5 版」.
-const FIELD_META_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,createdAt:true,principalId:true,timeBefore:true,
-  'changes.kind':true,'changes.action':true,'changes.blockId':true,'changes.at':true,'changes.timeBefore':true};
+const FIELD_META_FIELDS = {familyId:true,storyId:true,chapterId:true,revisionId:true,createdAt:true,principalId:true,timeBefore:true,blockMatched:true,
+  'changes.kind':true,'changes.action':true,'changes.blockId':true,'changes.at':true,'changes.timeBefore':true,'changes.principalId':true};
 const FIELD_FIELDS = {...FIELD_META_FIELDS,sourceRevisionId:true,'changes.before':true,'changes.after':true};
+const PRINCIPAL_ID = /^principal_[0-9a-f]{32}$/;
+const validPrincipal = value => typeof value === 'string' && PRINCIPAL_ID.test(value) ? value : '';
 const FIELD_EVENTS = 40, FIELD_TEXT = 240, TYPING_GAP = 30*1000;
 const ANCHOR = 16, MAX_PARTS = 4, PART_CONTEXT = 12;
 const chars = value => Array.from(String(value ?? ''));
@@ -73,14 +76,33 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   const rows=await optionalRows('story_chapter_edits',FIELD_META_FIELDS,{storyId:story.id,chapterId});
   const events=rows.filter(row=>row?.familyId===ctx.familyId&&row.storyId===story.id&&row.chapterId===chapterId&&typeof row.createdAt==='string')
     .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.revisionId||'').localeCompare(String(b.revisionId||'')));
-  const names=await ownNamesByPrincipal(repo,events.map(event=>event.principalId));
-  const byOf=event=>names.get(event.principalId)||(event.principalId===ctx.principalId&&ctx.principalId?'你':'一位亲友');
-  // 自己不署名；底层仍带完整 principalId 与显示称呼，界面只按 bySelf 省略。
-  const selfOf=event=>event.principalId===ctx.principalId&&!!ctx.principalId;
   const usable=event=>(Array.isArray(event.changes)?event.changes:[]).filter(change=>
     ['text','image','title'].includes(change.kind)&&['added','changed','removed'].includes(change.action)&&
     (change.kind==='title'||String(change.blockId||'')));
   const keyOf=change=>change.kind==='title'?'title':String(change.blockId||'');
+  const isLegacyCollabEvent=event=>String(event?._id||'').startsWith('collab-edit-')&&event.blockMatched!==true;
+  const legacyCollabEvents=events.filter(isLegacyCollabEvent);
+  const legacyFullByRev=new Map();
+  if(legacyCollabEvents.length){
+    const legacyRevIds=[...new Set(legacyCollabEvents.map(event=>event.revisionId||'').filter(Boolean))];
+    const cmd=repo.command,filter={storyId:story.id,chapterId};
+    if(cmd&&typeof cmd.in==='function'&&legacyRevIds.length)filter.revisionId=cmd.in(legacyRevIds);
+    const fullLegacy=await optionalRows('story_chapter_edits',FIELD_FIELDS,filter);
+    for(const row of fullLegacy){
+      if(row?.revisionId)legacyFullByRev.set(row.revisionId,row);
+    }
+  }
+  // Heal legacy index-shifted `collab-edit-*` receipts on read via the shared helper.
+  const healedEvents=reconcileLegacyCollabEvents(events,legacyFullByRev);
+  const validAt=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:'';
+  const allPrincipals=[
+    ...events.map(event=>event.principalId),
+    ...healedEvents.flatMap(({changes})=>changes.map(change=>change.principalId)),
+  ];
+  const names=await ownNamesByPrincipal(repo,allPrincipals);
+  const byOf=principalId=>names.get(principalId)||(principalId===ctx.principalId&&ctx.principalId?'你':'一位亲友');
+  // 自己不署名；底层仍带完整 principalId 与显示称呼，界面只按 bySelf 省略。
+  const selfOf=principalId=>principalId===ctx.principalId&&!!ctx.principalId;
   // Current body order keeps 「第 N 段」 aligned with the chapter the reader sees.
   const current=story.currentRevisionId?await repo.get('biography_drafts',ctx.familyId+'_'+story.currentRevisionId):undefined;
   const chapter=current?.revision?.draft?.chapters?.find(item=>item.id===chapterId);
@@ -93,15 +115,16 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
   };
   // Group by block. `blockId` is the entry point filter: the version-line tap
   // only asks for one block, so the panel shows that block's history alone.
-  const validAt=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:'';
   const grouped=new Map();
-  for(const event of events)for(const change of usable(event)){
+  for(const {event,changes} of healedEvents)for(const change of changes){
     const key=keyOf(change);
     if(blockId&&key!==blockId)continue;
     if(!grouped.has(key))grouped.set(key,{kind:change.kind,rows:[]});
+    const rowPrincipalId=validPrincipal(change.principalId)||event.principalId||'';
     grouped.get(key).rows.push({
       event,
       change,
+      principalId:rowPrincipalId,
       at:validAt(change.at)||event.createdAt,
       timeBefore:change.timeBefore===true||event.timeBefore===true,
     });
@@ -114,14 +137,14 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     for(const row of group.rows){
       const last=logical[logical.length-1];
       if(last&&!last.timeBefore&&!row.timeBefore&&last.action==='changed'&&row.change.action==='changed'&&
-         row.event.principalId===last.event.principalId&&
+         row.principalId===last.principalId&&
          Date.parse(row.at)-Date.parse(last.at)<=TYPING_GAP){
         last.rows.push(row);last.at=row.at;continue;
       }
-      logical.push({event:row.event,action:row.change.action,at:row.at,timeBefore:row.timeBefore,rows:[row]});
+      logical.push({event:row.event,principalId:row.principalId,action:row.change.action,at:row.at,timeBefore:row.timeBefore,rows:[row]});
     }
     const first=logical[0];
-    const field={key,kind:group.kind,label:labelFor(key,group.kind),earliestAt:first.at,earliestBy:byOf(first.event),earliestBySelf:selfOf(first.event),
+    const field={key,kind:group.kind,label:labelFor(key,group.kind),earliestAt:first.at,earliestBy:byOf(first.principalId),earliestBySelf:selfOf(first.principalId),
       earliestTimeBefore:first.timeBefore===true,
       established:first.action==='added'&&group.kind!=='title'&&!first.timeBefore,establishedAt:'',establishedBy:'',establishedBySelf:false,
       version:0,versionKnown:true,latest:null,changes:[],logical};
@@ -132,7 +155,7 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
         if(!field.version){field.version=1;if(item.action!=='added'||item.timeBefore)field.versionKnown=false;}
         else field.version+=1;
       }
-      const entry={at:item.at,by:byOf(item.event),bySelf:selfOf(item.event),principalId:item.event.principalId||'',
+      const entry={at:item.at,by:byOf(item.principalId),bySelf:selfOf(item.principalId),principalId:item.principalId||'',
         action:item.action,version:field.versionKnown?field.version:0,
         revisionId:item.rows[item.rows.length-1].event.revisionId||'',
         ...(item.timeBefore?{timeBefore:true}:{})};

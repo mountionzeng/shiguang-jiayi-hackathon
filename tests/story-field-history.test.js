@@ -925,3 +925,116 @@ test('flow.js / chapterPackage / collaboration / returns 均在事务前 init �
   assert.equal(returnReceipts[0][1].principalId, friendPrincipalId);
   assert.ok(returnReceipts[0][1].changes.some(c => c.action === 'added' && c.after === '补充一段经历'));
 });
+
+test('旧版未带 blockMatched 的 collab-edit 错位回执在读路径自愈，且多作者逐条保留真实 principalId', async () => {
+  const { resolveStoryIdentity } = require('../cloudfunctions/storyBooks/identity');
+  const { receiveTextCopy } = require('../cloudfunctions/storyBooks/copies');
+  const { grantIdFor } = require('../cloudfunctions/storyBooks/access');
+  const core = require('../cloudfunctions/storyBooks/core');
+  const f = fixture();
+  const daiAcct = f.account('dai');
+  const janeAcct = f.account('jane');
+  f.account('third');
+  f.tables.get('user_accounts:' + daiAcct.accountId).displayName = '岱';
+  f.tables.get('user_accounts:' + janeAcct.accountId).displayName = 'Jane';
+
+  const daiPrincipal = (await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'dai' }, { bootstrapAppId: 'wx-original' })).principalId;
+  const janePrincipal = (await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'jane' }, { bootstrapAppId: 'wx-original' })).principalId;
+  const thirdCtx = await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'third' }, { bootstrapAppId: 'wx-original' });
+
+  const b1 = 'block-' + '1'.repeat(64);
+  const b2 = 'block-' + '2'.repeat(64);
+  const b3 = 'block-' + '3'.repeat(64);
+  const b4 = 'block-' + '4'.repeat(64);
+  const origAt = '2026-12-26T05:12:31.393Z';
+  const janeEditAt = '2026-12-28T09:00:00.000Z';
+  const badShiftAt = '2026-12-29T14:56:00.000Z';
+  const targetText = '或许是因为我天生的善良，为了自洽。我从始至终一直在自我攻击。';
+  const chapters = [{
+    id: 'chapter-dai', title: '我', memoryIds: [],
+    content: [
+      { blockId: b1, text: '顶上新插一' },
+      { blockId: b2, text: '顶上新插二' },
+      { blockId: b3, text: 'Jane 真的改过这一段' },
+      { blockId: b4, text: targetText },
+    ],
+  }];
+  f.tables.set('stories:family_dai_story-dai', {
+    id: 'story-dai', familyId: 'family_dai', title: '岱', bookTitle: '岱', writingMode: 'objective',
+    protagonistMemberIds: [], memoryIds: [], version: 4, currentRevisionId: 'revision-dai-4',
+    createdAt: origAt, updatedAt: badShiftAt,
+  });
+  f.tables.set('biography_drafts:family_dai_revision-dai-4', {
+    familyId: 'family_dai', storyId: 'story-dai', draftType: 'story-revision',
+    revision: { id: 'revision-dai-4', storyId: 'story-dai', memberId: '', kind: 'version', label: '采用Jane的更新', savedAt: badShiftAt, sourceFingerprint: '',
+      draft: { title: '岱', introduction: '', chapters, ...core.flatten(chapters), sourceCount: 0, generatedAt: origAt, generationMode: 'local-demo' } },
+  });
+  // 最初：targetText 写在 b1，由岱于 12-26 建立；b3 为 Jane 真正改过
+  f.tables.set('story_chapter_edits:article-dai-0', {
+    familyId: 'family_dai', storyId: 'story-dai', chapterId: 'chapter-dai', revisionId: 'revision-dai-0',
+    principalId: daiPrincipal, createdAt: origAt,
+    changes: [{ kind: 'text', action: 'added', blockId: b1, before: '', after: targetText }],
+  });
+  // 3 次旧版无 blockMatched 的下标错位回执：b1 -> b2 -> b3 -> b4
+  f.tables.set('story_chapter_edits:collab-edit-1', {
+    familyId: 'family_dai', storyId: 'story-dai', chapterId: 'chapter-dai', revisionId: 'revision-dai-1',
+    principalId: janePrincipal, createdAt: '2026-12-29T12:00:00.000Z',
+    changes: [
+      { kind: 'text', action: 'changed', blockId: b1, before: targetText, after: '顶上新插一' },
+      { kind: 'text', action: 'added', blockId: b2, before: '', after: targetText },
+    ],
+  });
+  f.tables.set('story_chapter_edits:collab-edit-2', {
+    familyId: 'family_dai', storyId: 'story-dai', chapterId: 'chapter-dai', revisionId: 'revision-dai-2',
+    principalId: janePrincipal, createdAt: '2026-12-29T13:00:00.000Z',
+    changes: [
+      { kind: 'text', action: 'changed', blockId: b2, before: targetText, after: '顶上新插二' },
+      { kind: 'text', action: 'added', blockId: b3, before: '', after: targetText },
+    ],
+  });
+  f.tables.set('story_chapter_edits:collab-edit-3', {
+    familyId: 'family_dai', storyId: 'story-dai', chapterId: 'chapter-dai', revisionId: 'revision-dai-3',
+    principalId: janePrincipal, createdAt: badShiftAt,
+    changes: [
+      { kind: 'text', action: 'changed', blockId: b3, before: targetText, after: 'Jane 真的改过这一段', at: janeEditAt },
+      { kind: 'text', action: 'added', blockId: b4, before: '', after: targetText },
+    ],
+  });
+
+  const service = createStoryService(f.repo, { accessEnabled: true, rulesReady: true, bootstrapAppId: 'wx-original' });
+  const histAll = await service({ APPID: 'wx-original', OPENID: 'dai' }, { action: 'history', storyId: 'story-dai', chapterId: 'chapter-dai', blocksOnly: 1 });
+  const healed = histAll.fields.find(item => item.key === b4);
+  assert.equal(healed.established, true);
+  assert.equal(healed.establishedBy, '岱');
+  assert.equal(healed.latest.by, '岱', '自愈后不再错标成 Jane');
+  assert.equal(healed.latest.at, origAt, '自愈后恢复真实时间 12-26');
+  assert.equal(healed.version, 1, '3 条假错位回执被剥离，不再变成第 4 版');
+
+  const realJaneEdit = histAll.fields.find(item => item.key === b3);
+  assert.equal(realJaneEdit.latest.by, 'Jane', '真实被 Jane 修改的段落仍署名 Jane');
+  assert.equal(realJaneEdit.latest.at, janeEditAt);
+
+  // 单块过滤模式与 blocksOnly 结果完全一致
+  const histOne = await service({ APPID: 'wx-original', OPENID: 'dai' }, { action: 'history', storyId: 'story-dai', chapterId: 'chapter-dai', blockId: b4 });
+  assert.equal(histOne.fields.length, 1);
+  assert.equal(histOne.fields[0].latest.by, '岱');
+  assert.equal(histOne.fields[0].latest.at, origAt);
+  assert.equal(histOne.fields[0].version, 1);
+
+  // 多跳复制保留每个块各自的真实 principalId 与时间
+  f.tables.set('story_grants:' + grantIdFor('family_dai', 'story-dai', thirdCtx.principalId), {
+    familyId: 'family_dai', storyId: 'story-dai', principalId: thirdCtx.principalId, ownerPrincipalId: daiPrincipal,
+    status: 'active', version: 1, scope: { type: 'chapters', chapterIds: ['chapter-dai'] },
+    permissions: { read: true, copy: true, forward: false, publish: false, edit: false },
+  });
+  const thirdCopy = await receiveTextCopy(f.repo, thirdCtx, {
+    sourceFamilyId: 'family_dai', sourceStoryId: 'story-dai', sourceRevisionId: 'revision-dai-4',
+    chapterIds: ['chapter-dai'], requestId: 'receive-multi-author-1',
+    target: { mode: 'new', storyId: 'story-third', title: '岱' },
+  }, { approveText: async () => true });
+  const copyRev = f.tables.get('biography_drafts:family_third_' + thirdCopy.revisionId).revision;
+  const copyB3 = copyRev.draft.chapters[0].content[2].blockId;
+  const thirdHist = await service({ APPID: 'wx-original', OPENID: 'third' }, { action: 'history', storyId: 'story-third', chapterId: thirdCopy.firstChapterId, blocksOnly: 1 });
+  assert.equal(thirdHist.fields.find(item => item.key === copyB3).latest.by, 'Jane', '复制时逐块保留真实作者 Jane，而非覆盖成发送者岱');
+  assert.equal(thirdHist.fields.find(item => item.key === copyB3).latest.at, janeEditAt);
+});

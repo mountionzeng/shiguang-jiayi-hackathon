@@ -95,6 +95,8 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
     sourceBlockTimes=await readSourceChapterBlockTimes(repo,{
       sourceFamilyId:input.sourceFamilyId,
       sourceStoryId:source.source.id,
+      sourceStory:source.source,
+      sourceOwnerPrincipalId:source.space.principalId,
       selectedChapters:source.selected,
       fallbackAt:source.sourceRevision.savedAt||stamp,
     });
@@ -172,7 +174,7 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
         senderMemberId:senderMemberId(grant.invitationId)});
       const atByDestBlockId=new Map();
       const srcTimes=sourceBlockTimes?.get(chapter.id);
-      const fallbackMeta={at:sourceRevision.savedAt||stamp,timeBefore:true};
+      const fallbackMeta={at:sourceRevision.savedAt||stamp,timeBefore:true,principalId:space.principalId};
       const content=chapter.content.flatMap((block,index)=>{
         const destId='block-'+digest([copyId,chapter.id,index]);
         const meta=srcTimes?.get(block.blockId)||fallbackMeta;
@@ -195,7 +197,7 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
       const destChapter={id:destinationChapterId,title:chapter.title,...(audioModules.length?{audioModules}:{}),memoryIds:(chapter.memoryIds || []).map(id=>memoryMap.get(id)).filter(Boolean),
         ...(coverPhotoId?{packageCoverAssetId:'cover',packageAssets:{cover:{photoId:coverPhotoId,aiGenerated:!!materials.coverKey}}}:{}),content};
       base.chapters.push(destChapter);
-      const initChanges=initialChapterChanges(destChapter,{atByBlockId:atByDestBlockId,defaultAt:sourceRevision.savedAt||stamp,defaultTimeBefore:true});
+      const initChanges=initialChapterChanges(destChapter,{atByBlockId:atByDestBlockId,defaultAt:sourceRevision.savedAt||stamp,defaultTimeBefore:true,defaultPrincipalId:space.principalId});
       if(initChanges.length)copyReceipts.push([destinationChapterId,initChanges]);
     }
     const pendingPolicies=new Map(receipts),policyReader={get:(table,id)=>table==='story_source_policies' && pendingPolicies.has(id)?pendingPolicies.get(id):tx.get(table,id)};
