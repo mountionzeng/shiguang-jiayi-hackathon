@@ -56,7 +56,7 @@
         skip-hidden-item-layout="{{true}}"
       >
         <swiper-item class="book-slide" wx:for="{{bookSlides}}" wx:key="key">
-          <view class="book-slide-inner">
+          <view class="book-slide-inner {{bookOpening && activeBookIndex === index ? 'book-slide-opening' : ''}}">
             <view
               class="book {{bookOpening && activeBookIndex === index ? 'book-opening' : ''}}"
               bindtap="openMemoryArchive"

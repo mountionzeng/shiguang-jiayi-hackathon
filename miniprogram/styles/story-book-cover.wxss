@@ -3,6 +3,7 @@
   z-index: 0;
   width: 540rpx;
   height: 810rpx;
+  perspective: 1600rpx;
   transform-style: preserve-3d;
   cursor: pointer;
 }
@@ -13,15 +14,18 @@
 
 .book-pages-under {
   position: absolute;
-  top: 36rpx;
-  right: 22rpx;
-  bottom: 34rpx;
-  left: 58rpx;
-  border: 2rpx solid rgba(129, 117, 93, 0.16);
-  border-radius: 8rpx 22rpx 20rpx 8rpx;
-  background: linear-gradient(100deg, #eee6d5 0%, #fffdf5 14%, #f8f2e5 100%);
-  box-shadow: 14rpx 16rpx 28rpx rgba(62, 61, 52, 0.11);
-  transform: rotate(1.4deg);
+  top: 10rpx;
+  right: 20rpx;
+  bottom: 20rpx;
+  left: 56rpx;
+  border: 0;
+  border-radius: 4rpx 14rpx 14rpx 4rpx;
+  background:
+    linear-gradient(90deg, rgba(66, 56, 42, 0.24) 0%, rgba(66, 56, 42, 0.08) 7%, rgba(66, 56, 42, 0) 18%, rgba(205, 192, 166, 0.14) 95%, rgba(164, 148, 120, 0.28) 100%),
+    #f3ecdc;
+  box-shadow: 6rpx 10rpx 22rpx rgba(62, 58, 48, 0.10);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .book-cover-leaf {
@@ -30,16 +34,18 @@
   right: 0;
   bottom: 0;
   left: 0;
-  transform-origin: 17% 50%;
+  transform-origin: 10.5% 50%;
   transform-style: preserve-3d;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
 }
 
 .book-opening .book-cover-leaf {
-  animation: book-cover-open 640ms cubic-bezier(0.24, 0.74, 0.3, 1) both;
+  animation: book-cover-open 440ms cubic-bezier(0.22, 0.68, 0.28, 1) both;
 }
 
 .book-opening .book-pages-under {
-  animation: book-pages-wake 640ms ease-out both;
+  animation: book-pages-wake 440ms ease-out both;
 }
 
 .ancient-book-art {
@@ -334,6 +340,11 @@
   box-shadow: none;
   font-family: FangSong, STFangsong, "Songti SC", serif;
   text-shadow: 0 1rpx 3rpx rgba(255, 248, 222, .85);
+  transition: opacity 150ms ease-out;
+}
+.book-slide-opening .book-actions {
+  opacity: 0;
+  pointer-events: none;
 }
 .book-actions .book-stat-action.book-stat-action {
   flex: 1;
