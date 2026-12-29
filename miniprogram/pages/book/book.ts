@@ -551,6 +551,10 @@ Page({
     } catch (error) { this.setData({ articleStatus:error instanceof Error?error.message:'没有添加图片' }); }
     finally { this.setData({ pickingPhoto:false }); }
   },
+  onArticleChapterAudio(event: { detail?: { kind?: 'music' | 'narration' } }) {
+    const kind = event.detail?.kind;
+    if (kind === 'music' || kind === 'narration') this.openMediaKind(kind);
+  },
   saveCurrentArticle() { return this.data.view === 'chapter' && this.data.article ? this.flushArticle() : this.saveEdits(); },
   sendCurrentArticle() { if (this.data.view === 'chapter' && this.data.article) void this.sendArticle(); else this.toggleSend(); },
   async sendArticle() {
@@ -2167,14 +2171,9 @@ Page({
     this.setData({ moreOpen: false, moreSection: "", sendOpen: false });
     const chapter = this.data.view === "chapter" && !!this.data.article;
     const actions: Array<{label:string;action:string;danger?:boolean}> = [];
-    if (chapter) {
-      actions.push({label:"全文转音乐",action:"music"});
-      actions.push({label:"全文转有声书",action:"narration"});
-      if (!this.data.protectedCopy) {
-        actions.push({label:"加入记忆",action:"memories"});
-        actions.push({label:"进入记忆",action:"enter-memory"});
-      }
-      actions.push({label:"小忆帮我写",action:"xiaoyi"});
+    if (chapter && !this.data.protectedCopy) {
+      actions.push({label:"加入记忆",action:"memories"});
+      actions.push({label:"进入记忆",action:"enter-memory"});
     }
     if (!this.data.protectedCopy) {
       if (this.data.writingMode === "creative") actions.push({label:"AI 帮我写",action:"generate"});
@@ -2196,11 +2195,8 @@ Page({
     const action = String(event.currentTarget.dataset.action || "");
     this.setData({ moreOpen: false, moreSection: "" });
     if (!action || this.unloaded) return;
-    if (action === "music") { this.openMediaKind("music"); return; }
-    if (action === "narration") { this.openMediaKind("narration"); return; }
     if (action === "memories") { void this.openArticleMemories(); return; }
     if (action === "enter-memory") { void this.enterChapterMemory(); return; }
-    if (action === "xiaoyi") { void this.openXiaoyi(); return; }
     void this.selectTool({ currentTarget: { dataset: { action } } });
   },
   deleteCurrentStory() {

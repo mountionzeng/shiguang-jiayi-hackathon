@@ -62,9 +62,16 @@ test("顶栏 ⋯ 用自定义菜单装下整章级动作，不再用系统选项
   assert.ok(start >= 0 && end > start, "showMore 应存在");
   const showMoreBody = bookTs.slice(start, end);
   assert.ok(!showMoreBody.includes("showActionSheet"), "系统选项单最多 6 项，装不下 9 项");
-  for (const label of ["全文转音乐", "全文转有声书", "加入记忆", "进入记忆", "小忆帮我写", "新建章节", "历史版本", "删除本书"]) {
+  for (const label of ["加入记忆", "进入记忆", "新建章节", "历史版本", "删除本书"]) {
     assert.ok(showMoreBody.includes(label), `⋯ 应包含「${label}」`);
   }
+  for (const removed of ["全文转音乐", "全文转有声书", "小忆帮我写"]) {
+    assert.ok(!showMoreBody.includes(removed), `⋯ 不再包含「${removed}」`);
+  }
+  assert.ok(editorWxml.includes('class="article-footer-action" role="button" bindtap="requestMusic">全文转音乐</view>'), "文末并排放「全文转音乐」");
+  assert.ok(editorWxml.includes('class="article-footer-action" role="button" bindtap="requestNarration">全文转有声书</view>'), "文末并排放「全文转有声书」");
+  assert.ok(bookWxml.includes('bindchapteraudio="onArticleChapterAudio"'), "编辑器音频事件接到页面入口");
+  assert.ok(bookTs.includes("onArticleChapterAudio(event:") && bookTs.includes("this.openMediaKind(kind)"), "文末音频操作复用原 openMediaKind 入口");
   assert.ok(showMoreBody.includes("切换为自己写") && showMoreBody.includes("切换为 AI 创作"), "切换创作方式按当前模式显示");
   assert.ok(showMoreBody.includes("moreOpen: true, moreActions: actions"), "打开自定义菜单而不是系统菜单");
   assert.ok(bookWxml.includes('class="more-menu"'), "复用已有自定义菜单样式");
