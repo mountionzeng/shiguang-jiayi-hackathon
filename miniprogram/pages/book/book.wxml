@@ -268,7 +268,7 @@ module.exports = {status: status};
       </block>
     </view>
   </scroll-view>
-  <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y enhanced binddragstart="releaseTypingPosition" scroll-top="{{articleScrollTarget}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart">
+  <scroll-view wx:if="{{article && !panel && view === 'chapter' && !openingChapter}}" class="article-scroll" scroll-y="{{!reorderingModule}}" enhanced binddragstart="releaseTypingPosition" scroll-top="{{articleScrollTarget}}" bindscroll="onArticleScroll" bindtouchstart="onArticleTouchStart">
     <input adjust-position="{{false}}" bindfocus="onArticleTitleFocus" bindkeyboardheightchange="onKeyboardHeight" class="article-title serif" value="{{article.title}}" bindinput="onArticleTitle" bindblur="onArticleTitleBlur" bindconfirm="onArticleTitleBlur" maxlength="40" placeholder="给这一章起个名字" />
     <view wx:if="{{article.audioModules.length}}" class="article-audio-players">
       <button wx:for="{{article.audioModules}}" wx:key="id" data-id="{{item.id}}" bindtap="playArticleAudio" disabled="{{mediaAudioState === 'loading'}}">{{mediaAudioId === item.id && mediaAudioState === 'playing' ? 'Ⅱ' : '▶'}} {{item.kind === 'music' ? '音乐' : '有声书'}} · {{mediaAudioId !== item.id || mediaAudioState === 'idle' ? '播放' : mediaAudioState === 'loading' ? '正在加载…' : mediaAudioState === 'playing' ? '暂停' : '继续播放'}}</button>
@@ -290,7 +290,7 @@ module.exports = {status: status};
         <button class="xiaoyi-action xiaoyi-action-primary" bindtap="composeArticleMemories" disabled="{{articleMemoryLoading || xiaoyiLoading || !articleMemoryRows.length}}">用选中的记忆写一段</button>
       </view>
     </view>
-    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId) || multiSelect}}" sentence-review="{{sentenceReview}}" block-info="{{blockInfo}}" bindreviewposition="onSentenceReviewPosition" bindblockposition="onArticleBlockPosition" bindchange="onArticleChange" bindeditingend="releaseTypingPosition" bindcaret="onArticleCaret" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindversiontap="openBlockHistory" bindaddimage="addArticleImage" bindmultiselect="onMultiSelectChange">
+    <article-editor id="article-editor" audio-at-top="{{true}}" adjust-position="{{false}}" keyboard-height="{{keyboardHeight}}" backdrop="{{backdropUrl}}" chapter="{{article}}" width="{{articleWidth}}" paths="{{articlePaths}}" compact="{{!!(excerptText || excerptSavedId) || multiSelect}}" sentence-review="{{sentenceReview}}" block-info="{{blockInfo}}" bindreviewposition="onSentenceReviewPosition" bindblockposition="onArticleBlockPosition" bindchange="onArticleChange" bindeditingend="releaseTypingPosition" bindcaret="onArticleCaret" bindkeyboardreveal="onArticleKeyboardReveal" bindreorderstate="onArticleReorderState" bindplayaudio="playArticleAudio" bindselectmodule="onArticleModuleSelected" bindversiontap="openBlockHistory" bindaddimage="addArticleImage" bindmultiselect="onMultiSelectChange">
 
     </article-editor>
     <view class="article-dock-clearance" aria-hidden="true"></view>
@@ -303,7 +303,8 @@ module.exports = {status: status};
     <view class="article-dock-tools">
       <block wx:if="{{multiSelect || excerptText || excerptSavedId}}">
         <block wx:if="{{!multiSelect || multiSelectIds.length}}">
-          <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (memorizingExcerpt ? '正在拆…' : (multiSelect && multiSelectIds.length > 1 ? '拆成新记忆（' + multiSelectIds.length + ' 块）' : '拆成新记忆'))}}</button>
+          <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (multiSelect && multiSelectIds.length > 1 ? '合并（' + multiSelectIds.length + ' 块）' : (memorizingExcerpt ? '正在拆…' : '拆成记忆'))}}</button>
+          <view wx:if="{{!excerptSavedId && (!multiSelect || multiSelectIds.length === 1)}}" class="excerpt-action-sub" bindtap="openExcerptImage" role="button" aria-label="转图片">转图片</view>
           <view class="excerpt-action-more" bindtap="openMoreActions" role="button" aria-label="其它操作">⋯</view>
         </block>
         <text wx:elif="{{multiSelect}}" class="article-dock-hint">点选正文里的文字块</text>
@@ -313,9 +314,16 @@ module.exports = {status: status};
     </view>
   </view>
   <view wx:if="{{moreActionsOpen && (multiSelect || excerptText || excerptSavedId) && article && view === 'chapter' && !panel && !xiaoyiOpen && !sentenceReview}}" class="excerpt-more-sheet" catchtap="keepMoreActionsOpen" catchtouchmove="keepMoreActionsOpen">
-    <view class="excerpt-more-head">{{multiSelect && multiSelectIds.length > 1 ? '选中的 ' + multiSelectIds.length + ' 块，会先合成一块' : '对选中的这一块文字'}}</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">转图片</view>
-    <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">＋ 添加图片</view>
+    <block wx:if="{{multiSelect && multiSelectIds.length > 1}}">
+      <view class="excerpt-more-head">选中的 {{multiSelectIds.length}} 块，可一键处理</view>
+      <view class="excerpt-more-item" bindtap="runMoreAction" data-index="2">拆成新记忆</view>
+      <view class="excerpt-more-item" bindtap="runMoreAction" data-index="0">转图片</view>
+      <view class="excerpt-more-item excerpt-more-danger" bindtap="runMoreAction" data-index="3">删除（{{multiSelectIds.length}} 块）</view>
+    </block>
+    <block wx:else>
+      <view class="excerpt-more-head">对选中的这一块文字</view>
+      <view class="excerpt-more-item" bindtap="runMoreAction" data-index="1">＋ 添加图片</view>
+    </block>
   </view>
   <view wx:if="{{sentenceReview && article && !panel && view === 'chapter'}}" class="sentence-review-actions">
     <button bindtap="rejectSentenceEdit" aria-label="{{sentenceLabels.reject}}">×</button>

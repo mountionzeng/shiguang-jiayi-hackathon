@@ -23,7 +23,8 @@ function wxIf(marker: string): string {
 const visible = (expr: string, data: Record<string, unknown>) =>
   Boolean(vm.runInNewContext(expr, { ...data, article: data.article ?? {} }));
 
-const selectedGroup = ["转图片", "＋ 添加图片"];
+const multiGroup = ["拆成新记忆", "转图片"];
+const singleGroup = ["＋ 添加图片"];
 const runMoreBody = (() => {
   const start = bookTs.indexOf("runMoreAction(event:");
   assert.ok(start >= 0, "runMoreAction 应存在");
@@ -32,13 +33,13 @@ const runMoreBody = (() => {
   return bookTs.slice(start, end);
 })();
 
-test("浮条第二态只对选中的这一块：转图片、＋ 添加图片两项", () => {
-  const items = [...bookWxml.matchAll(/<view class="excerpt-more-item" bindtap="runMoreAction" data-index="(\d+)">([^<]+)<\/view>/g)]
+test("浮条第二态按单选/多选分流：多选提供拆成新记忆/转图片/批量删除，单选收起＋添加图片", () => {
+  const items = [...bookWxml.matchAll(/<view class="excerpt-more-item(?: excerpt-more-danger)?" bindtap="runMoreAction" data-index="(\d+)">([^<]+)<\/view>/g)]
     .map(match => ({ index: Number(match[1]), label: match[2] }));
-  assert.deepEqual(items.map(item => item.label), selectedGroup, "第二态只剩转图片和添加图片");
-  assert.deepEqual(items.map(item => item.index), [0, 1], "每项都有独立序号");
+  assert.deepEqual(items.map(item => item.label), [...multiGroup, "删除（{{multiSelectIds.length}} 块）", ...singleGroup]);
+  assert.deepEqual(items.map(item => item.index), [2, 0, 3, 1], "每项都有独立序号");
   assert.ok(bookWxml.includes("对选中的这一块文字"));
-  assert.ok(bookWxml.includes("会先合成一块"), "多选时标题说明会先合成一块");
+  assert.ok(bookWxml.includes("选中的 {{multiSelectIds.length}} 块，可一键处理"));
   assert.ok(!bookWxml.includes("对整章"), "整章级动作不再出现在浮条第二态");
   assert.ok(!bookWxml.includes("再选几块"), "多选改由顶栏按钮进入");
   assert.ok(!bookWxml.includes("小忆帮我写</view>"), "小忆整章动作也搬到顶栏 ⋯");
@@ -47,7 +48,9 @@ test("浮条第二态只对选中的这一块：转图片、＋ 添加图片两�
 test("两项都先合成再直达，不再套系统菜单或多一次确认", () => {
   assert.ok(runMoreBody.includes("if (!this.prepareSelectedBlocks()) return;"), "执行前先合成选中的块");
   assert.ok(runMoreBody.includes("this.openMediaKind('image')"), "转图片走原入口");
+  assert.ok(runMoreBody.includes("this.openMemorySelection()"), "拆成新记忆走原入口");
   assert.ok(runMoreBody.includes("this.addArticleImage("), "添加图片走原入口");
+  assert.ok(runMoreBody.includes("editor?.removeSelected?.()"), "批量删除走编辑器确认删除入口");
   assert.ok(runMoreBody.includes("this.data.mediaSelectedBlock") && runMoreBody.includes("this.data.excerptText"), "带上选中那一段");
   assert.ok(!runMoreBody.includes("showActionSheet"), "第二态里不再套一层系统菜单");
   assert.ok(!runMoreBody.includes("showModal"), "不再多一次确认");
@@ -110,7 +113,10 @@ test("浮条合并成一条：没选中和选中时都是同一条，标题下�
   assert.ok(!bookWxml.includes('class="article-memory-actions"'), "加入记忆/进入记忆已移入顶栏 ⋯");
   assert.ok(!bookWxml.includes('class="excerpt-action-bar"'), "原选中底栏已并入浮条");
   assert.ok(bookWxml.includes('class="article-dock-tools"'));
-  assert.ok(bookWxml.includes("拆成新记忆（' + multiSelectIds.length + ' 块）"), "多选时主按钮带块数");
+  assert.ok(bookWxml.includes("合并（' + multiSelectIds.length + ' 块）"), "多选 ≥ 2 块时主按钮明确为合并");
+  assert.ok(bookWxml.includes("拆成记忆"), "单选主按钮为紧凑短文案「拆成记忆」");
+  assert.ok(bookWxml.includes('class="excerpt-action-sub" bindtap="openExcerptImage" role="button" aria-label="转图片">转图片</view>'), "单选浮条直接提供「转图片」短操作");
+  assert.ok(editorWxss.includes("right:-44rpx"), "多选勾选框移至正文框外侧，避免压住第一行最右字");
 });
 
 test("按钮数净减少，且没有为第二态新增按钮", () => {
