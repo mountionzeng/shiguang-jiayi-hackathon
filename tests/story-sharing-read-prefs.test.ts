@@ -26,6 +26,21 @@ async function setup({read=readResult({push:'ask',receive:true},true),respond=(_
   return {p,calls,launched,modals,restore:()=>{(globalThis as any).wx=prior;(globalThis as any).Page=priorPage;}};
 }
 
+test('回传只提交明确选中的版本，取消确认不发送', async () => {
+  for(const confirm of [false,true]){
+    const versions=[{createdAt:1800000000000,durationSec:20},{createdAt:1700000000000,durationSec:12}];
+    const filmId='chapter-film-1798378191742';
+    const read={...readResult(),chapters:[{...chapter,id:filmId,canKeepFilm:true,hasFilmCopy:true}]};
+    const {p,calls,restore}=await setup({read,confirm,respond:(data:Def)=>data.op==='list'?{versions}:{ok:true}});
+    try{
+      (globalThis as any).wx.showActionSheet=(o:Def)=>o.success({tapIndex:1});
+      await p.returnFilm({currentTarget:{dataset:{id:filmId}}});
+      assert.deepEqual(calls.filter(c=>c.op==='send'),confirm?[{action:'filmReturn',op:'send',familyId:'family_owner',
+        storyId:'story-a',filmId,exportedAt:versions[1].createdAt,confirmed:true}]:[]);
+    }finally{restore();}
+  }
+});
+
 test('阅读页只为已加入的被邀请方显示接收开关与退出入口，选完即保存', async () => {
   const {p,calls,restore}=await setup();
   try {

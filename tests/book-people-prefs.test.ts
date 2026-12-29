@@ -18,6 +18,37 @@ async function setup(respond:(data:Def)=>any=()=>({ok:true,prefs:{push:'auto',re
 }
 const row={currentTarget:{dataset:{key:'person:person-a'}}};
 
+test('人物采用仅提交当前回传记录，不重写章节和时间线',async()=>{
+  const book=model();
+  Object.assign(book.invitations[0],{returnedFilm:'chosen'});
+  const {p,calls}=await setup(input=>input.action==='inviteManage'?book:input.op==='preview'?{url:'https://test.invalid/film'}:{ok:true});
+  const storyId='story-web-1-'+'a'.repeat(32);
+  p.onLoad({storyId});
+  await p.refresh();p.openPerson(row);
+  const act=(key:string)=>p.reviewFilm({currentTarget:{dataset:{key}}});
+  await act('preview');await Promise.all([act('adopt'),act('adopt')]);
+  assert.deepEqual(calls.slice(2),[{action:'filmReturn',op:'adopt',familyId:'family_owner',storyId,invitationId:'i',offerId:'chosen'}]);
+  assert.equal(p.data.offerId,'');
+  assert.match(p.data.notice,/已加入本作品的视频素材/);
+});
+
+test('人物只预览当前收到的成片，未预览不提交，略过后清掉提示',async()=>{
+  const book=model();
+  Object.assign(book.invitations[0],{returnedFilm:'offer'});
+  const {p,calls}=await setup(input=>input.action==='inviteManage'?book:input.op==='preview'?{url:'https://test.invalid/film'}:{ok:true});
+  p.onLoad({storyId:'story-web-1-'+'a'.repeat(32)});
+  await p.refresh();p.openPerson(row);
+  const act=(key:string)=>p.reviewFilm({currentTarget:{dataset:{key}}});
+  await act('adopt');
+  assert.equal(calls.length,1);
+  await act('preview');
+  assert.equal(p.data.previewUrl,'https://test.invalid/film');
+  await act('decline');
+  assert.equal(p.data.offerId,'');
+  assert.equal(p.data.previewUrl,'');
+  assert.deepEqual(calls.slice(1).map(c=>[c.op,c.offerId]),[['preview','offer'],['decline','offer']]);
+});
+
 test('个人详情里两项偏好默认「推送关闭 / 接收开启」，服务端给什么就显示什么',async()=>{
   const {p,calls}=await setup(input=>input.action==='inviteManage'?model():{ok:true,prefs:{push:'auto',receive:true}});
   await p.refresh();p.openPerson(row);

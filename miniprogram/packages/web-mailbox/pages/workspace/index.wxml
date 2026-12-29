@@ -12,11 +12,6 @@
 <view class="workspace">
   <view wx:if="{{section !== 'media'}}" class="eyebrow">拾光家忆</view>
   <view class="heading serif">{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '人物' : '我的故事')}}</view>
-  <view wx:if="{{!editing}}" class="tabs">
-    <button data-section="read" class="{{section === 'read' ? 'active' : ''}}" bindtap="section">正文</button>
-    <button data-section="media" class="{{section === 'media' ? 'active' : ''}}" bindtap="section">视频与素材</button>
-    <button data-section="updates" class="{{section === 'updates' ? 'active' : ''}}" bindtap="section">人物{{unread ? ' · 新' : ''}}</button>
-  </view>
   <view wx:if="{{notice}}" role="alert" class="notice">{{notice}}</view>
   <view wx:if="{{player}}">
     <view wx:if="{{player.kind === 'audio'}}" class="caption">正在试听　{{player.label}}</view>
@@ -45,29 +40,37 @@
       <view class="row"><text class="stamp">版本 {{version}}</text><button class="choice" bindtap="begin">修改正文</button></view>
       <text class="paragraph serif" user-select>{{body || '这章还没有正文。'}}</text>
     </block>
-    <view wx:elif="{{loaded && !notice}}" class="caption">还没有正文，可以查看视频与素材。</view>
+    <view wx:elif="{{loaded && !notice}}" class="caption">还没有正文。</view>
   </block>
   <block wx:elif="{{section === 'media'}}">
     <video wx:if="{{filmUrl && !player}}" id="finished-film" class="screen" src="{{filmUrl}}" controls object-fit="contain"
       initial-time="{{resumeAt}}" bindtimeupdate="filmTime" bindplay="filmStarted"
       bindpause="filmPaused" bindended="filmEnded" binderror="filmFailed"/>
     <view wx:if="{{filmNotice}}" class="caption">{{filmNotice}}</view>
-    <view class="byline"><text class="stamp">{{filmUrl && lines.length ? '分镜与字幕' : '成片'}}</text><button class="choice" bindtap="film">成片与分镜版本　›</button></view>
+    <view class="byline"><text class="stamp">{{filmUrl && lines.length ? '镜头与字幕' : '成片'}}{{filmLength ? ' · ' + filmLength : ''}}</text><button class="choice" bindtap="film">成片与分镜版本　›</button></view>
     <scroll-view wx:if="{{filmUrl && lines.length && !player}}" scroll-y scroll-with-animation scroll-into-view="{{followId}}" class="transcript">
       <view wx:for="{{lines}}" wx:key="key" id="line-{{index}}" class="line {{item.cue === -1 ? 'scene' : 'spoken'}} {{activeCue === index || activeShot === index ? 'current-line' : ''}}">
         <button class="jump" data-index="{{index}}" bindtap="seekLine">
           <text class="line-clock">{{item.time}}</text>
-          <text class="line-text">{{item.cue === -1 ? (item.shot ? '第 ' + item.shot + ' 镜　' : '片段　') : ''}}{{item.text}}</text>
+          <text class="line-text">{{item.cue === -1 ? (item.shot ? '第 ' + item.shot + ' 镜　' : '片段　') : '字幕　'}}{{item.text}}</text>
         </button>
         <button wx:if="{{item.cue >= 0 && !cues[item.cue].readOnly}}" class="revise" data-index="{{item.cue}}" bindtap="begin">修改</button>
       </view>
     </scroll-view>
+    <block wx:if="{{filmPages.length}}">
+      <view class="section">随成片保存的分镜稿</view>
+      <view wx:for="{{filmPages}}" wx:key="index" class="paragraph serif">
+        <view class="stamp" wx:if="{{item.title}}">{{item.title}}</view>
+        <text user-select>{{item.text}}</text>
+      </view>
+    </block>
     <view class="section" wx:if="{{cuts.length}}">原片片段</view>
     <block wx:for="{{cuts}}" wx:key="id"><template is="file" data="{{file:item}}" /></block>
-    <view class="section" wx:if="{{shots.length}}">分镜稿</view>
+    <view class="section" wx:if="{{shots.length}}">当前镜头</view>
     <view wx:for="{{shots}}" wx:key="shotNo" class="paragraph">
       <text class="stamp">第 {{item.shotNo}} 镜　{{item.title}}</text>
-      <view>{{item.scriptText}}</view><view wx:if="{{item.dialogue}}">{{item.dialogue}}</view>
+      <view wx:if="{{item.scriptText}}"><text class="stamp">镜头说明　</text><text user-select>{{item.scriptText}}</text></view>
+      <view wx:if="{{item.dialogue}}"><text class="stamp">台词与旁白　</text><text user-select>{{item.dialogue}}</text></view>
     </view>
     <block wx:if="{{cues.length && (!filmUrl || player || !lines.length || filmEndMs)}}">
       <view class="section">{{filmUrl && !player && lines.length ? '超出成片时长的字幕' : '字幕'}}</view>

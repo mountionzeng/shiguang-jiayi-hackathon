@@ -48,6 +48,15 @@
     <view class="intro" wx:if="{{isOwner}}">你是这本书的主笔，无需邀请自己。</view>
     <block wx:elif="{{!editing || isNew}}">
       <view class="record-options" wx:if="{{!isCopyView && records.length > 1}}"><button class="record-choice {{selectedInvitationId === item.id ? 'selected' : ''}}" wx:for="{{records}}" wx:key="id" data-id="{{item.id}}" bindtap="selectRecord" disabled="{{busy}}">邀请 {{index + 1}} · {{item.label}}</button></view>
+      <block wx:if="{{offerId && receive && active}}">
+        <button wx:if="{{!previewUrl}}" class="secondary" data-key="preview" bindtap="reviewFilm" disabled="{{busy}}">预览回传的成片</button>
+        <block wx:else>
+          <video src="{{previewUrl}}" controls style="width:100%" show-casting-button="{{false}}"/>
+          <view class="caption">采用后加入本作品的视频素材，当前剪辑保持不变。</view>
+          <button class="primary" data-key="adopt" bindtap="reviewFilm" disabled="{{busy}}">采用到视频素材</button>
+        </block>
+        <button class="text-action" data-key="decline" bindtap="reviewFilm" disabled="{{busy}}">不保留</button>
+      </block>
       <block wx:if="{{prefsReady}}">
         <view class="permission"><text>推送我的更新</text><switch checked="{{push}}" bindchange="choosePush" disabled="{{busy}}" color="#4f7f6b"/></view>
         <view class="permission"><text>接收对方更新</text><switch checked="{{receive}}" bindchange="chooseReceive" disabled="{{busy}}" color="#4f7f6b"/></view>

@@ -1,7 +1,7 @@
 // Same signed mailbox protocol as drinkingTimeBridge. The service supplies
 // verified identities and export IDs, never a caller-provided URL or payload.
 const { post, subjectFor } = require("./webBookTransport");
-function webBookClient(env) {
+function webBookClient(env, transport = post) {
   const base = env.DRINKING_TIME_BRIDGE_BASE_URL;
   const secret = env.STORY_WEB_PEOPLE_SECRET;
   if (
@@ -13,7 +13,7 @@ function webBookClient(env) {
     return {};
   async function request({ APPID, OPENID }, payload) {
     try {
-      return await post(
+      return await transport(
         base,
         "/mailbox",
         { subject: subjectFor(APPID, OPENID), ...payload },
@@ -29,9 +29,10 @@ function webBookClient(env) {
     }
   }
   return {
-    keepFilm: (ctx, owner, storyId, exportedAt) =>
+    keepFilm: (ctx, owner, storyId, exportedAt, destinationRef) =>
       request(ctx, {
         action: "keepGrantedFilm",
+        ...(destinationRef ? { destinationRef } : {}),
         owner: subjectFor(owner.APPID, owner.OPENID),
         storyId,
         exportedAt,

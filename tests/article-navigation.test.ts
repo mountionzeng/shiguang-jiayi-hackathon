@@ -943,3 +943,86 @@ test('a late scroll node cannot pull the editor back after touch, explicit navig
     assert.equal(p.typingPosition,null);
   }
 });
+
+test('keyboard open reveals an occluded bottom editing block without jumping visible or tall paragraphs', async () => {
+  const { p } = await setup(); await open(p, 'a');
+  let revealed = 0;
+  p.selectComponent = () => ({ revealFocusedBlock: () => { revealed++; return true; } });
+  const oldSetData = p.setData.bind(p);
+  p.setData = (patch: any, done?: () => void) => { oldSetData(patch); done?.(); };
+  p.fullWindowHeight = 844;
+  p.onKeyboardHeight({ detail: { height: 340 } });
+  assert.equal(revealed, 1, 'keyboard open asks the editor to measure the focused block after viewport shrinks');
+
+  // Occluded empty box at the bottom of a long article scrolls cleanly above the keyboard.
+  p.createSelectorQuery = () => ({
+    select() { return this; }, fields() { return this; },
+    exec(cb: any) { cb([{ top: 96, bottom: 504, scrollTop: 600 }]); },
+  });
+  p.onArticleKeyboardReveal({ detail: { chapterId: 'a', top: 610, bottom: 650, height: 40, lineHeight: 28 } });
+  assert.equal(p.data.articleScrollTop, 770, '650 - (504 - 24) = 170px scroll');
+
+  // Already visible block never scrolls.
+  p.onArticleKeyboardReveal({ detail: { chapterId: 'a', top: 200, bottom: 260, height: 60, lineHeight: 28 } });
+  assert.equal(p.data.articleScrollTop, 770);
+
+  // Tall block whose top is already visible above the keyboard must not jump to its end.
+  p.onArticleKeyboardReveal({ detail: { chapterId: 'a', top: 180, bottom: 720, height: 540, lineHeight: 28 } });
+  assert.equal(p.data.articleScrollTop, 770);
+
+  // Tall block completely hidden below the keyboard reveals only its first line.
+  p.onArticleKeyboardReveal({ detail: { chapterId: 'a', top: 580, bottom: 1120, height: 540, lineHeight: 28 } });
+  assert.equal(p.data.articleScrollTop, 728, '600 + (580 + 28 - (504 - 24)) = 728');
+
+  // Manual scroll cancels a pending keyboard reveal measurement.
+  let pending: (results: unknown[]) => void = () => {};
+  p.createSelectorQuery = () => ({
+    select() { return this; }, fields() { return this; },
+    exec(cb: any) { pending = cb; },
+  });
+  p.onArticleKeyboardReveal({ detail: { chapterId: 'a', top: 610, bottom: 650, height: 40, lineHeight: 28 } });
+  p.onArticleScroll({ detail: { scrollTop: 400 } });
+  pending([{ top: 96, bottom: 504, scrollTop: 600 }]);
+  assert.equal(p.data.articleScrollTop, 400);
+});
+
+test('mergeSelectedBlocks merges multi-selected blocks into a single selected block and hands off actions', async () => {
+  const { p } = await setup(); await open(p, 'a');
+  const first = p.data.article.content[0];
+  p.data.article.content.push({ blockId: 'block-second', text: '第二段' });
+  p.data.article.layout.pages[0].modules.push({
+    id: 'text-second', kind: 'text', bind: { blockId: 'block-second' },
+    rect: { x: 48, y: 200, width: 804, height: 110 }, fontSize: 48, contentWidth: 804, contentHeight: 110, alignment: 'start',
+  });
+  let merged = 0;
+  let removed = 0;
+  p.selectComponent = () => ({
+    mergeSelected() {
+      merged++;
+      p.data.article.content = [{ ...first, text: `${first.text}\n第二段` }];
+      p.data.article.layout.pages[0].modules = [p.data.article.layout.pages[0].modules[0]];
+      return { ok: true, blockId: first.blockId, merged: true };
+    },
+    async removeSelected() { removed++; return true; },
+  });
+  p.data.multiSelect = true;
+  p.data.multiSelectIds = [first.blockId, 'block-second'];
+  p.onExcerptAction();
+  assert.equal(merged, 1);
+  assert.equal(p.data.multiSelect, false);
+  assert.deepEqual(p.data.multiSelectIds, []);
+  assert.equal(p.data.mediaSelectedBlock, first.blockId);
+  assert.equal(p.data.excerptModuleId, p.data.article.layout.pages[0].modules[0].id);
+  assert.equal(p.data.excerptText, `${first.text}\n第二段`);
+  assert.equal(p.articleChatModuleId, p.data.article.layout.pages[0].modules[0].id);
+
+  // Follow-up single-select image action works directly.
+  let imageKind = '';
+  p.openMediaKind = (kind: string) => { imageKind = kind; };
+  p.openExcerptImage();
+  assert.equal(imageKind, 'image');
+
+  // Batch delete in ⋯ delegates to editor.removeSelected.
+  p.runMoreAction({ currentTarget: { dataset: { index: 3 } } });
+  assert.equal(removed, 1);
+});

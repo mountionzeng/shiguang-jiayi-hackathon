@@ -10,6 +10,33 @@ Page({
     receive:true,canLeave:false,editChapterId:'',editTitle:'',editBlocks:[] as EditBlock[],
     collab:null as CollabUpdate|null,deciding:false},
   keepRequestId:'',keepStoryId:'',
+  async returnFilm(event:WechatMiniprogram.TouchEvent){
+    const filmId=event.currentTarget.dataset.id,epoch=this.epoch;
+    const current=()=>!this.hidden && epoch===this.epoch;
+    if(this.data.busy||this.data.loading||!this.data.chapters.some(c=>c.id===filmId && c.canKeepFilm && c.hasFilmCopy))return;
+    this.setData({busy:true,notice:''});
+    try{
+      const {versions}=await storySharing.returnVersions(this.familyId,this.storyId,filmId);
+      if(!current())return;
+      if(!versions.length){this.setData({notice:'请先在自己的剪辑里导出成片。'});return;}
+      const label=(v:typeof versions[number])=>new Date(v.createdAt+8*3600000).toISOString().slice(0,19).replace('T',' ')+' · '+Math.round(v.durationSec)+'秒';
+      let page=0;
+      while(current()){
+        const batch=versions.slice(page,page+5),itemList=batch.map(label);
+        if(page+5<versions.length)itemList.push('更早的版本');
+        const choice=await new Promise<number>(resolve=>wx.showActionSheet({itemList,success:r=>resolve(r.tapIndex),fail:()=>resolve(-1)}));
+        if(!current()||choice<0)return;
+        if(choice===5){page+=5;continue;}
+        const selected=batch[choice];
+        const send=await new Promise<boolean>(resolve=>wx.showModal({title:'回传给原作者？',content:'《'+this.data.title+'》\n'+label(selected)+'\n只发送这版成片，不含工程和原素材。对方可以保留。',confirmText:'回传',success:r=>resolve(r.confirm),fail:()=>resolve(false)}));
+        if(!current()||!send)return;
+        const result=await storySharing.sendFilm(this.familyId,this.storyId,filmId,selected.createdAt);
+        if(current()&&result.ok)this.setData({notice:'已回传，等待原作者查看。'});
+        return;
+      }
+    }catch(error){if(current())this.setData({notice:error instanceof Error?error.message:'暂时无法回传，请稍后重试。'});}
+    finally{if(current())this.setData({busy:false});}
+  },
   familyId:'',storyId:'',chapterId:'',direction:'',sourceFamilyId:'',sourceStoryId:'',targetChapterId:'',
   revisionId:'',version:0,draftScope:'',epoch:0,hidden:false,shareToken:'',editRequestId:'',editBaseRevisionId:'',editBaseVersion:0,
   onLoad(options:ReadOptions={}){

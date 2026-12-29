@@ -1,5 +1,6 @@
 import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
 import { storySharing } from "../../../../services/storySharing";
+import { friendlyWebError } from "../../../../services/webShelf";
 type Chapter = { scope?: string; id: number; title: string; version: number };
 type Clip = {
   shot?: number;
@@ -65,7 +66,7 @@ type Result = {
 };
 type Tap = {
   currentTarget: {
-    dataset: { index: number; section: string; file?: Clip; thread?: string };
+    dataset: { index: number; file?: Clip; thread?: string };
   };
 };
 type Draft = {
@@ -134,8 +135,8 @@ function positionAt(lines: Line[], seconds: number) {
   }
   const active = (i: number) => i >= 0 && (!lines[i].endMs || lines[i].endMs > ms) ? i : -1;
   const activeCue = active(cue);
-  // Several quick cuts can share one sentence. Keep that sentence visible.
-  const anchor = activeCue >= 0 ? Math.min(activeCue, lo - 2) : lo - 2;
+  // A long cue must not pin the scroll position above later cuts.
+  const anchor = activeCue >= 0 ? Math.max(lo - 3, Math.min(activeCue, lo - 2)) : lo - 2;
   return { activeShot: active(shot), activeCue, followId: "line-" + Math.max(0, anchor) };
 }
 const notice: Record<string, string> = {
@@ -157,6 +158,8 @@ Page({
     chapters: [] as Chapter[],
     chapterId: -1,
     scope: "",
+    filmPages: [] as {title: string; text: string}[],
+    filmLength: "",
     shots: [] as Result["shots"],
     body: "",
     version: 0,
@@ -192,11 +195,15 @@ Page({
   timer: undefined as ReturnType<typeof setInterval> | undefined,
   edit: null as Draft | null,
   sound: null as WechatMiniprogram.InnerAudioContext | null,
-  onLoad(q: { ref?: string; section?: string }) {
+  editOnOpen: false,
+  onLoad(q: { ref?: string; section?: string; chapterId?: string }) {
     wx.hideShareMenu();
+    this.editOnOpen = q.section === "read" && /^\d+$/.test(q.chapterId ?? "");
+    wx.setNavigationBarTitle?.({title: q.section === "media" ? "视频" : q.section === "updates" ? "修改与采用" : "章节"});
     if (/^story-web-[1-9]\d*-[a-f0-9]{32}$/.test(q.ref || ""))
       this.ref = q.ref!;
     this.setData({
+      chapterId: /^\d+$/.test(q.chapterId ?? "") ? Number(q.chapterId) : -1,
       section:
         q.section === "media" || q.section === "updates" ? q.section : "read",
     });
@@ -204,7 +211,6 @@ Page({
   onShow() {
     this.visible = true;
     if (!this.data.busy) void this.refresh();
-    void this.checkUnread();
     clearInterval(this.timer);
     this.timer = setInterval(() => {
       if (
@@ -214,20 +220,8 @@ Page({
         !this.data.player && !this.playingFilm
       ) {
         void this.refresh(this.data.loaded);
-        void this.checkUnread();
       }
     }, 10000);
-  },
-  async checkUnread() {
-    if (this.data.section === "updates") return;
-    const seq = this.epoch;
-    try {
-      const r = await this.request("unread");
-      if (this.visible && seq === this.epoch)
-        this.setData({ unread: Boolean(r.unread) });
-    } catch {
-      /* Notification failures must not interrupt editing. */
-    }
   },
   onHide() {
     this.visible = false;
@@ -262,6 +256,8 @@ Page({
       cues: [],
       assets: [],
       cuts: [],
+      filmPages: [],
+      filmLength: "",
       shots: [],
       people: [],
       accessId: "",
@@ -310,7 +306,8 @@ Page({
       this.setData({ notice: "" });
       if (section === "read") {
         const active =
-          r.chapters.find((c) => c.id === chapterId) ?? r.chapters[0];
+          chapterId < 0 ? r.chapters[0] : r.chapters.find(c => c.id === chapterId);
+        if (chapterId >= 0 && !active) throw new Error("章节已变更，请返回目录重新选择。");
         if (!active) {
           this.setData({
             loaded: true,
@@ -342,6 +339,10 @@ Page({
           version: detail.version,
         });
         this.restore("");
+        if (this.editOnOpen) {
+          this.editOnOpen = false;
+          this.begin({currentTarget:{dataset:{index:0}}});
+        }
       } else if (section === "media") {
         const [state, story] = await Promise.all([film, info]);
         if (seq !== this.epoch || this.playingFilm) return;
@@ -363,6 +364,8 @@ Page({
           resumeAt: this.filmPosition,
           filmEndMs: duration && r.cues.some(c => c.startMs >= duration * 1000) ? duration * 1000 : 0,
           filmNotice: !state ? "成片读取失败，请下拉重试。" : current ? "" : "还没有可播放的成片。",
+          filmPages: current?.storyboard ?? [],
+          filmLength: duration ? clock(duration * 1000) : "",
           shots: r.shots ?? [],
           assets: r.assets,
           cuts: r.cuts.map(timed),
@@ -390,7 +393,7 @@ Page({
         this.stop();
         this.clearView();
         this.setData({
-          notice: err instanceof Error ? err.message : "读取失败，请下拉重试。",
+          notice: friendlyWebError(err, "暂未同步，请下拉重试。"),
         });
       }
     }
@@ -414,13 +417,6 @@ Page({
   openPeople() {
     if (this.data.section !== "updates" || !this.data.accessId || this.data.accessId !== this.ref) return;
     wx.navigateTo({ url: "/pages/room/room?storyId=" + encodeURIComponent(this.data.accessId) });
-  },
-  section(e: Tap) {
-    if (this.data.editing || this.data.busy) return;
-    this.stop();
-    this.clearView();
-    this.setData({ section: e.currentTarget.dataset.section });
-    void this.refresh();
   },
   select(e: Tap) {
     const chapter = this.data.chapters[e.currentTarget.dataset.index];
@@ -707,7 +703,7 @@ Page({
   filmEnded() {
     this.playingFilm = false;
     this.filmPosition = 0;
-    this.setData({ activeCue: -1, activeShot: -1 });
+    this.setData({ activeCue: -1, activeShot: -1, followId: "line-0" });
   },
   filmFailed() {
     this.playingFilm = false;

@@ -1,3 +1,5 @@
+import { friendlyWebError, isWebWork, webRefOf } from "../../services/webShelf";
+import { ensureWebWorkSynced, readSharedWebImages } from "../../services/webWorkSync";
 import {imageCropFrame, type ImageCrop} from '../../services/imageCrop';
 import { storyCoverApi } from '../../services/storyCoverService';
 import { chapterPhotoIds, galleryPhotos, type GalleryPhoto } from "../../services/storyImageGallery";
@@ -69,7 +71,7 @@ const imageLimitLabel = (limits: { daily: number | null; book: number | null; un
  */
 Page({
   data: {
-    memoryId: "", storyId: "", memberId: "", bookTitle: "", focusChapterId: "", focusPurpose: "" as "" | "illustration" | "backdrop",
+    sharedWebImages: [] as ImageCard[], sharedWebNotice: "", memoryId: "", storyId: "", memberId: "", bookTitle: "", focusChapterId: "", focusPurpose: "" as "" | "illustration" | "backdrop",
     cropRole:'', cropWidth:220, cropHeight:330, cropStyle:'', cropZoom:100,
     roleChapterIndex:0, libraryImages: [] as ImageCard[], groups: [] as ChapterGroup[], otherImages: [] as ImageCard[],
     usageLabel: "", limitsLabel: "", loading: true, loadError: "", notice: "", noticeChapterId: "",
@@ -128,6 +130,10 @@ Page({
   },
   onHide() {
     this.hidden = true;
+    if (this.data.sharedWebImages.length) {
+      this.refreshId++;
+      this.setData({ sharedWebImages: [] });
+    }
     this.clearPoll();
   },
   onUnload() {
@@ -137,6 +143,19 @@ Page({
   async refresh(imagesOnly = false) {
     if (imagesOnly && (this.data.savingPlacement || this.data.savingBackdrop || this.data.removingId)) return;
     const refreshId = ++this.refreshId;
+    if (isWebWork(this.requestedStoryId) && !this.requestedMemoryId) {
+      this.setData({ loading: true, loadError: "" });
+      try {
+        const { storyId } = await ensureWebWorkSynced(this.requestedStoryId);
+        if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
+        this.requestedStoryId = storyId;
+      } catch (error) {
+        if (!this.unloaded && refreshId === this.refreshId) {
+          this.setData({ loading: false, loadError: friendlyWebError(error, "暂时无法同步这部作品，请重试。") });
+        }
+        return;
+      }
+    }
     const state = imagesOnly && this.roomState ? this.roomState : await loadRoomStateRemoteFirst({ view: "home" });
     if (this.requestedMemoryId) {
       const memory = memoryPool(state.contributions).find(item => item.id === this.requestedMemoryId);
@@ -174,6 +193,23 @@ Page({
     const current = currentManuscript(state, bookId);
     const chapters = current.draft ? chaptersOf(current.draft, current.sourceFingerprint) : [];
     const chapterIds = new Set(chapters.map(chapter => chapter.id));
+    const resolvedBookTitle = current.draft?.title ?? story?.bookTitle ?? story?.title ?? "";
+    if (story && webRefOf(story.id)) {
+      void readSharedWebImages(story.id).then(shared => {
+        if (this.hidden || this.unloaded || refreshId !== this.refreshId) return;
+        this.setData({
+          ...(!this.data.bookTitle && resolvedBookTitle ? { bookTitle: resolvedBookTitle } : {}),
+          sharedWebImages: shared.images.map(asset => ({
+            imageId: asset.id, url: asset.url, purposeLabel: "视频共用", sourceLabel: asset.label,
+            sourceText: "", uploaderLabel: "", sizeLabel: "", moderationLabel: "", qualityLabel: "", qualityFlawed: false,
+            isBackdrop: false, referenceReady: false, inUse: false, inText: false,
+          })),
+          sharedWebNotice: shared.failed ? "视频共用图像暂时未加载，不影响本书配图管理。" : "",
+        });
+      });
+    } else if (this.data.sharedWebImages.length || this.data.sharedWebNotice) {
+      this.setData({ sharedWebImages: [], sharedWebNotice: "" });
+    }
     const [list, photos, library] = await Promise.all([
       storyImageApi.listStoryImages(bookId),
       galleryPhotos(chapters.flatMap(chapterPhotoIds), !!story?.sourcePolicyRequired),
@@ -194,7 +230,7 @@ Page({
       coverImages:list.images.filter(image=>image.purpose === 'cover').map(image=>({...card(image),inUse:image.imageId === story?.coverImageId})),
       coverJobs:list.pending.filter(job=>job.purpose === 'cover').map(jobRow),
       storyId: story?.id || "", memberId: member?.id || this.requestedMemberId,
-      bookTitle: current.draft?.title ?? story?.bookTitle ?? story?.title ?? "",
+      bookTitle: resolvedBookTitle,
       groups: chapters.map((chapter, index) => {
         const backdropImageId = chapter.backdropImageId ?? "";
         const textImageReferences = new Set(chapter.content.flatMap(item => item.photoId && isStoryImageReference(item.photoId) ? [item.photoId] : []));
@@ -428,6 +464,11 @@ Page({
   previewImage(event: { currentTarget: { dataset: { url: string } } }) {
     const url = event.currentTarget.dataset.url;
     if (!url || this.data.savingPlacement || this.data.savingBackdrop || this.data.removingId || this.data.submitting) return;
+    if (this.data.sharedWebImages.some(image => image.url === url)) {
+      const urls = this.data.sharedWebImages.map(image => image.url);
+      wx.previewImage({ current: url, urls });
+      return;
+    }
     const cover = this.data.coverImages.find(image=>image.url === url);
     if(cover){this.setData({preview:{...cover,chapterId:'cover'},roleChapterIndex:0,previewNotice:''});return;}
     const group = this.data.groups.find(item => item.images.some(image => image.url === url));

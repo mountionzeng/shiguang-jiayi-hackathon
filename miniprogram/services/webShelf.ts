@@ -3,7 +3,57 @@ import { loadCurrentAccount } from "./accountService";
 export interface WebShelfBook { ref: string; title: string; updatedAt: string }
 
 const REF = /^story-web-[1-9]\d*-[a-f0-9]{32}$/;
+const SYNCED_REF = /^story-websync-([1-9]\d*-[a-f0-9]{32})$/;
 const MAX_PAGES = 20;
+
+export const isWebWork = (ref: string) => REF.test(ref);
+export const webSyncStoryId = (ref: string) => isWebWork(ref) ? "story-websync-" + ref.slice("story-web-".length) : "";
+export const webRefOf = (storyId: string) => isWebWork(storyId) ? storyId : (SYNCED_REF.exec(storyId)?.[1] ? "story-web-" + SYNCED_REF.exec(storyId)![1] : "");
+
+export function friendlyWebError(error: unknown, fallback = "暂时无法读取这部作品，请稍后重试"): string {
+  const raw = error instanceof Error ? error.message : String(error || "");
+  if (!raw || /errCode|cloud\.callFunction|FUNCTIONS_INVOCATION_FAILED|-501000|bridge_unavailable|docs\.cloudbase\.net|invalid_workspace/i.test(raw)) {
+    return fallback;
+  }
+  return raw;
+}
+
+export function workPath(ref: string, target: "read" | "updates" | "images" | "media" = "read") {
+  const id = encodeURIComponent(target === "media" ? (webRefOf(ref) || ref) : ref);
+  if (target === "media") return "/packages/web-mailbox/pages/workspace/index?ref=" + id + "&section=media";
+  const path = target === "images" ? "story-images" : target === "updates" ? "room" : "book";
+  return "/pages/" + path + "/" + path + "?storyId=" + id;
+}
+
+type WebWorkData = {
+  status: string; unread?: boolean; title: string; text: string; version: number; scope?: string;
+  chapters: Array<{id: number; title: string; version: number}>;
+  assets: Array<{id: string; kind: string; url?: string; label?: string}>;
+};
+export async function readWebWork(ref: string, op: "read" | "media" | "chapter" | "unread", chapterId?: number) {
+  if (!isWebWork(ref)) throw new Error("作品地址无效");
+  const command = { ref, op, ...(op === "chapter" ? {chapterId} : {}) };
+  let result: unknown;
+  try {
+    result = (await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace", command}})).result;
+  } catch (error) {
+    throw new Error(friendlyWebError(error));
+  }
+  const work = result as WebWorkData;
+  if (work?.status !== "ok") throw new Error("暂时无法读取这部作品，请重试");
+  return work;
+}
+
+export async function writeWebWorkChapter(ref: string, input: { chapterId: number; version: number; scope?: string; text: string }) {
+  if (!isWebWork(ref)) return { status: "invalid" };
+  try {
+    const command = { op: "write", ref, chapterId: input.chapterId, version: input.version, ...(input.scope ? { scope: input.scope } : {}), text: input.text };
+    const result = (await wx.cloud.callFunction({ name: "drinkingTimeBridge", data: { action: "mailboxWorkspace", command } })).result as { status?: string } | undefined;
+    return { status: typeof result?.status === "string" ? result.status : "error" };
+  } catch {
+    return { status: "error" };
+  }
+}
 
 export function parseWebShelfPage(page: unknown): { unlinked: boolean; books: WebShelfBook[]; next: number | null } {
   const value = page as { status?: string; books?: unknown; nextOffset?: number | null } | undefined;

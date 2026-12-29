@@ -659,11 +659,13 @@ test("同名故事互不覆盖，返回后仅同一账号能复用书架，换�
   assert.ok(current>=0);
   await callPage(home,"onBookSlideChange",{detail:{current,source:"touch"}});
   await callPage(home,"openStoryChapters");
-  assert.equal(last(storage.navigations),"/packages/web-mailbox/pages/workspace/index?ref="+ref+"&section=read");
+  assert.equal(last(storage.navigations),"/pages/book/book?storyId="+ref);
   await callPage(home,"openCoverVideo",{currentTarget:{dataset:{story:ref}}});
   assert.match(last(storage.navigations)!,/section=media$/);
+  await callPage(home,"openStoryImages");
+  assert.equal(last(storage.navigations),"/pages/story-images/story-images?storyId="+ref);
   await callPage(home,"openPeople");
-  assert.match(last(storage.navigations)!,/section=updates$/);
+  assert.equal(last(storage.navigations),"/pages/room/room?storyId="+ref);
   await callPage(home,"onHide");
   assert.deepEqual(home.data.bookSlides,before);
   status="offline";

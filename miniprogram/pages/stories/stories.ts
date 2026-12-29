@@ -1,4 +1,4 @@
-import { readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
+import { webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { contributionStoryTitle, memoryAiLabel, MemoryContribution, memoryPool } from "../../domain/biography";
 import {
   deleteStoryRemoteFirst,
@@ -123,7 +123,8 @@ Page({
         manuscriptMemberId: story.manuscriptMemberId ?? "",
         web: false, updatedAt: story.latestAt || "",
       }));
-    const webRows = web.map(book => ({
+    const nativeIds = new Set(nativeRows.map(row => row.storyId).filter(Boolean));
+    const webRows = web.filter(book => !nativeIds.has(webSyncStoryId(book.ref))).map(book => ({
         storyId: "", coverImageId: "", spineArtUrl: "", key: book.ref, title: book.title, label: "", excerpt: "",
         memoryCount: 0, bookTitle: book.title, writingMode: "objective" as const, chapterCount: 0,
         manuscriptMemberId: "", web: true, updatedAt: book.updatedAt,
@@ -171,7 +172,7 @@ Page({
   async openStory(event: { currentTarget: { dataset: { key: string } } }) {
     const row = this.data.stories.find(story => story.key === event.currentTarget.dataset.key);
     if (!row) return;
-    if (row.web) { wx.navigateTo({ url: "/packages/web-mailbox/pages/workspace/index?ref=" + encodeURIComponent(row.key) + "&section=read" }); return; }
+    if (row.web) { wx.navigateTo({ url: workPath(row.key) }); return; }
     if (row.storyId) { this.openManuscript(row.storyId); return; }
     if (row.manuscriptMemberId) { this.openLegacyManuscript(row.manuscriptMemberId); return; }
     this.setData({ selectedKey: row.key });

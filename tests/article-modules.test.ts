@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareArticleForSave,articleChapter,appendArticleText,changeArticleText,moveArticleModule,removeArticleModule,addArticlePhoto,insertArticlePhotoAfter,mergeArticleTextModules,insertArticleTextAfter} from '../miniprogram/services/articleModules';
+import {prepareArticleForSave,articleChapter,appendArticleText,changeArticleText,moveArticleModule,removeArticleModule,removeArticleBlocks,reorderArticleModule,addArticlePhoto,insertArticlePhotoAfter,mergeArticleTextModules,insertArticleTextAfter} from '../miniprogram/services/articleModules';
 import { articleEditorPages } from '../miniprogram/services/articleEditorLayout';
 import {groupAccountActivity} from '../miniprogram/services/accountActivity';
 const base=()=>articleChapter({id:'chapter-test',title:'纸船',memoryIds:[],content:[{text:'第一句'}]});
@@ -199,4 +199,37 @@ test('a chapter is not capped at nine pages: appending and inserting keep going 
  assert.ok(inserted.layout.pages.length>=chapter.layout.pages.length,'inserting into a full chapter pushes content to later pages');
  assert.equal(inserted.content[1].text,'新插入的一段');
  assert.equal(inserted.content[0].text,'第一句','original text is untouched');
+});
+
+test('reorderArticleModule moves text and image blocks while preserving blockId, provenance and audio anchors',()=>{
+ const baseChapter=articleChapter({id:'chapter-reorder',title:'顺序',memoryIds:['m1'],content:[
+  {text:'第一段',sourceIds:['s1']},{photoId:'photo-mid'},{text:'第三段',sourceIds:['s2']}]});
+ const [first,img,third]=baseChapter.content;
+ baseChapter.audioModules=[{id:'audio-1',afterBlockId:first.blockId,operationId:'op-1',kind:'music'}];
+ const snapshot=structuredClone(baseChapter);
+ const modules=baseChapter.layout.pages.flatMap(p=>p.modules);
+ const afterText=reorderArticleModule(baseChapter,modules[2].id,0);
+ assert.deepEqual(afterText.content.map(b=>b.blockId),[third.blockId,first.blockId,img.blockId]);
+ assert.deepEqual(afterText.content[0].sourceIds,['s2']);
+ assert.deepEqual(afterText.content[1].sourceIds,['s1']);
+ assert.deepEqual(afterText.audioModules,baseChapter.audioModules,'audio stays anchored to its original blockId');
+ assert.deepEqual(afterText.layout.pages.flatMap(p=>p.modules).map(m=>m.id),[modules[2].id,modules[0].id,modules[1].id]);
+ const afterImg=reorderArticleModule(afterText,modules[1].id,0);
+ assert.deepEqual(afterImg.content.map(b=>b.photoId||b.text),['photo-mid','第三段','第一段']);
+ assert.equal(reorderArticleModule(baseChapter,modules[0].id,0),baseChapter);
+ assert.equal(reorderArticleModule(baseChapter,'missing',1),baseChapter);
+ assert.deepEqual(baseChapter,snapshot);
+});
+
+test('removeArticleBlocks removes multiple text blocks and keeps an editable blank if none remain',()=>{
+ const chapter=addArticlePhoto(articleChapter({id:'chapter-batch-del',title:'',memoryIds:[],content:[{text:'甲'},{text:'乙'}]}),'photo-keep');
+ const [a,b]=chapter.content.map(block=>block.blockId);
+ const snapshot=structuredClone(chapter);
+ const removedAllText=removeArticleBlocks(chapter,[a,b]);
+ assert.ok(removedAllText.content.some(block=>block.photoId==='photo-keep'));
+ assert.ok(removedAllText.content.some(block=>block.text===''));
+ assert.equal(removedAllText.content.filter(block=>typeof block.text==='string').length,1);
+ const removedOne=removeArticleBlocks(chapter,[a]);
+ assert.deepEqual(removedOne.content.map(block=>block.text||block.photoId),['乙','photo-keep']);
+ assert.deepEqual(chapter,snapshot);
 });

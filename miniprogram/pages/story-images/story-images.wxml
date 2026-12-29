@@ -111,6 +111,19 @@
       </view>
     </view>
   </view>
+  <view wx:if="{{sharedWebImages.length || sharedWebNotice}}" class="chapter-group">
+    <view class="group-head"><text class="group-name serif">视频共用图像</text></view>
+    <view class="images-note" wx:if="{{sharedWebNotice}}">{{sharedWebNotice}}</view>
+    <view class="image-grid" wx:if="{{sharedWebImages.length}}">
+      <view class="image-card" wx:for="{{sharedWebImages}}" wx:key="imageId" wx:for-item="image">
+        <image class="image-thumb" src="{{image.url}}" mode="aspectFill" data-url="{{image.url}}" bindtap="previewImage" aria-label="查看大图" />
+        <view class="image-meta">
+          <text class="purpose-badge">{{image.purposeLabel}}</text>
+          <text wx:if="{{image.sourceLabel}}">{{image.sourceLabel}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
   <view wx:if="{{libraryImages.length}}" class="chapter-group">
     <view class="group-head"><text class="group-name serif">收藏的图</text></view>
     <view class="images-note">本账号之前生成并保留的图片，点开就能用在这本书里。</view>
