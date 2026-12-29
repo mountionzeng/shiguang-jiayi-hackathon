@@ -228,3 +228,18 @@ test("架构五：布局状态与滚动下发彻底解耦，无关 setData 不�
   assert.ok(bookWxml.includes('<view class="article-dock-clearance" aria-hidden="true"></view>'), "浮层占位节点常驻，不随面板显隐销毁重建");
   assert.ok(bookWxss.includes(".companion-open .article-dock-clearance { height:0; }"), "小忆面板态只改高度，与键盘态同一套规则");
 });
+
+test("切章与返回目录统一走 resetChapterSelection，避免多选/选段残留藏掉文末三按钮", () => {
+  assert.ok(bookTs.includes("resetChapterSelection() {"), "应有统一的切章选区重置入口");
+  const start = bookTs.indexOf("resetChapterSelection() {");
+  const end = bookTs.indexOf("  },", start);
+  const body = bookTs.slice(start, end);
+  assert.ok(body.includes("this.setSelection('chapter',"), "重置必须走唯一的 setSelection('chapter') 入口");
+  for (const field of ["multiSelect: false", "excerptText: \"\"", "reorderingPicked: false", "reorderingModule: false"]) {
+    assert.ok(body.includes(field), `切章重置应清空 ${field}`);
+  }
+  const calls = bookTs.match(/this\.resetChapterSelection\(\);/g) || [];
+  assert.equal(calls.length, 3, "refresh 切章/切书、backToContents、openChapter 三处均应调用 resetChapterSelection");
+  assert.ok(!editorWxml.includes('<slot name="companion" />'), "移除 .article-footer 中未使用的死槽位");
+  assert.ok(editorWxss.includes("min-height:58rpx;"), "文末按钮显式声明 min-height 防止 Android v2 默认高度失真");
+});
