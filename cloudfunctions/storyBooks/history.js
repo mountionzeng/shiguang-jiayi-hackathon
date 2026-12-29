@@ -161,49 +161,99 @@ async function readFieldHistory(repo,ctx,story,chapterId,optionalRows,input){
     }
   }
   const out=[...fields.values()].map(({logical,...field})=>field);
-  if((blocksOnly||blockId)&&Array.isArray(chapter?.content)&&chapter.content.length){
-    const fallbackAt=String(current?.revision?.savedAt||story.updatedAt||story.createdAt||'');
-    if(fallbackAt){
-      const isRetainedCopy=story.sourcePolicyRequired===true&&Array.isArray(story.receivedSources)&&story.receivedSources.length>0;
-      const sourceOwnerBySourceId=new Map();
-      let defaultSourceOwner='';
-      let sourceOwnerNames=new Map();
-      if(isRetainedCopy){
-        for(const src of story.receivedSources){
-          if(src?.sourceId&&src?.sourceOwnerPrincipalId)sourceOwnerBySourceId.set(src.sourceId,src.sourceOwnerPrincipalId);
-          if(!defaultSourceOwner&&src?.sourceOwnerPrincipalId)defaultSourceOwner=src.sourceOwnerPrincipalId;
+  const missingBlocks=(blocksOnly||blockId)&&Array.isArray(chapter?.content)
+    ? chapter.content.filter(block=>block?.blockId&&!fields.has(block.blockId)&&(!blockId||block.blockId===blockId)&&
+        ((typeof block.photoId==='string'&&Boolean(block.photoId))||typeof block.text==='string'))
+    : [];
+  if(missingBlocks.length){
+    const validAt=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:'';
+    const earliestOf=values=>values.map(validAt).filter(Boolean).sort((a,b)=>Date.parse(a)-Date.parse(b))[0]||'';
+    const isRetainedCopy=story.sourcePolicyRequired===true&&Array.isArray(story.receivedSources)&&story.receivedSources.length>0;
+    const sourceOwnerBySourceId=new Map();
+    const copyIdBySourceId=new Map();
+    let defaultSourceOwner='';
+    let chapterCopyId='';
+    let sourceOwnerNames=new Map();
+    const policyCache=new Map();
+    const copyCache=new Map();
+    const readPolicyAt=async sourceId=>{
+      if(!sourceId)return '';
+      if(!policyCache.has(sourceId)){
+        let at='';
+        try{at=validAt((await repo.get('story_source_policies',sourceId))?.createdAt);}catch{at='';}
+        policyCache.set(sourceId,at);
+      }
+      return policyCache.get(sourceId);
+    };
+    const readCopyAt=async copyId=>{
+      if(!copyId)return '';
+      if(!copyCache.has(copyId)){
+        let at='';
+        try{at=validAt((await repo.get('story_copies',copyId))?.createdAt);}catch{at='';}
+        copyCache.set(copyId,at);
+      }
+      return copyCache.get(copyId);
+    };
+    if(isRetainedCopy){
+      for(const src of story.receivedSources){
+        if(src?.sourceId&&src?.sourceOwnerPrincipalId)sourceOwnerBySourceId.set(src.sourceId,src.sourceOwnerPrincipalId);
+        if(src?.sourceId&&src?.copyId)copyIdBySourceId.set(src.sourceId,src.copyId);
+        if(!chapterCopyId&&src?.destinationChapterId===chapterId&&src?.copyId)chapterCopyId=src.copyId;
+        if(!defaultSourceOwner&&src?.sourceOwnerPrincipalId)defaultSourceOwner=src.sourceOwnerPrincipalId;
+      }
+      const ownerIds=[...new Set([...sourceOwnerBySourceId.values(),defaultSourceOwner].filter(Boolean))];
+      if(ownerIds.length)sourceOwnerNames=await ownNamesByPrincipal(repo,ownerIds);
+    }
+    // 只有无逐块回执且查不到不可变来源凭据时，才查最早一条修订时间；
+    // 绝不把全书最新保存时间（current.revision.savedAt / story.updatedAt）盖到旧段落上。
+    let earliestRevisionAt=null;
+    const getEarliestRevisionAt=async()=>{
+      if(earliestRevisionAt!==null)return earliestRevisionAt;
+      let at='';
+      try{
+        const revRows=await optionalRows('biography_drafts',{familyId:true,storyId:true,'revision.id':true,'revision.savedAt':true},{storyId:story.id});
+        at=earliestOf(revRows.filter(row=>row?.familyId===ctx.familyId&&row.storyId===story.id).map(row=>row.revision?.savedAt));
+      }catch{at='';}
+      earliestRevisionAt=at||validAt(story.createdAt)||validAt(current?.revision?.savedAt)||validAt(story.updatedAt)||'';
+      return earliestRevisionAt;
+    };
+    for(const block of missingBlocks){
+      const isImage=typeof block.photoId==='string'&&Boolean(block.photoId);
+      const isText=typeof block.text==='string';
+      const kind=isImage?'image':'text';
+      const inherited=isRetainedCopy&&Array.isArray(block.sourceIds)&&block.sourceIds.length>0;
+      let at='';
+      if(inherited){
+        const policyTimes=await Promise.all(block.sourceIds.map(sid=>readPolicyAt(sid)));
+        at=earliestOf(policyTimes);
+        if(!at){
+          const copyIds=[...new Set([...block.sourceIds.map(sid=>copyIdBySourceId.get(sid)).filter(Boolean),...(chapterCopyId?[chapterCopyId]:[])])];
+          const copyTimes=await Promise.all(copyIds.map(cid=>readCopyAt(cid)));
+          at=earliestOf(copyTimes);
         }
-        const ownerIds=[...new Set([...sourceOwnerBySourceId.values(),defaultSourceOwner].filter(Boolean))];
-        if(ownerIds.length)sourceOwnerNames=await ownNamesByPrincipal(repo,ownerIds);
       }
-      for(const block of chapter.content){
-        if(!block?.blockId||fields.has(block.blockId)||(blockId&&block.blockId!==blockId))continue;
-        const isImage=typeof block.photoId==='string'&&Boolean(block.photoId);
-        const isText=typeof block.text==='string';
-        if(!isText&&!isImage)continue;
-        const kind=isImage?'image':'text';
-        const inherited=isRetainedCopy&&Array.isArray(block.sourceIds)&&block.sourceIds.length>0;
-        const ownerPrincipalId=inherited
-          ?(block.sourceIds.map(sid=>sourceOwnerBySourceId.get(sid)).find(Boolean)||defaultSourceOwner)
-          :(ctx.principalId||'');
-        const by=inherited
-          ?(sourceOwnerNames.get(ownerPrincipalId)||String(story.bookTitle||story.title||'原作者'))
-          :(names.get(ctx.principalId)||'你');
-        const bySelf=!inherited;
-        const entry={
-          at:fallbackAt,by,bySelf,principalId:ownerPrincipalId,
-          action:'added',version:0,revisionId:story.currentRevisionId||'',
-          ...(blocksOnly?{}:focusText('',isText?block.text:block.photoId)),
-        };
-        out.push({
-          key:block.blockId,kind,label:labelFor(block.blockId,kind),
-          earliestAt:fallbackAt,earliestBy:by,earliestBySelf:bySelf,
-          established:false,establishedAt:'',establishedBy:'',establishedBySelf:false,
-          version:0,versionKnown:false,
-          latest:entry,
-          changes:blocksOnly?[]:[entry],
-        });
-      }
+      if(!at)at=await getEarliestRevisionAt();
+      if(!at)continue;
+      const ownerPrincipalId=inherited
+        ?(block.sourceIds.map(sid=>sourceOwnerBySourceId.get(sid)).find(Boolean)||defaultSourceOwner)
+        :(ctx.principalId||'');
+      const by=inherited
+        ?(sourceOwnerNames.get(ownerPrincipalId)||String(story.bookTitle||story.title||'原作者'))
+        :(names.get(ctx.principalId)||'你');
+      const bySelf=!inherited;
+      const entry={
+        at,by,bySelf,principalId:ownerPrincipalId,
+        action:'added',version:0,revisionId:story.currentRevisionId||'',
+        ...(blocksOnly?{}:focusText('',isText?block.text:block.photoId)),
+      };
+      out.push({
+        key:block.blockId,kind,label:labelFor(block.blockId,kind),
+        earliestAt:at,earliestBy:by,earliestBySelf:bySelf,
+        established:false,establishedAt:'',establishedBy:'',establishedBySelf:false,
+        version:0,versionKnown:false,
+        latest:entry,
+        changes:blocksOnly?[]:[entry],
+      });
     }
   }
   return {fields:blocksOnly?out:out.filter(field=>field.changes.length),hasMore,nextBefore};

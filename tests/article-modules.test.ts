@@ -233,3 +233,33 @@ test('removeArticleBlocks removes multiple text blocks and keeps an editable bla
  assert.deepEqual(removedOne.content.map(block=>block.text||block.photoId),['乙','photo-keep']);
  assert.deepEqual(chapter,snapshot);
 });
+
+test('removing or merging a parent block reparents child blocks so server never rejects with 新增段落的来源不存在',()=>{
+ const baseCh=articleChapter({id:'chapter-reparent',title:'',memoryIds:[],content:[{text:'原段甲'},{text:'原段乙'}]});
+ const rootId=baseCh.content[0].blockId;
+ // Split from unsaved appended block N1 -> N2 (parentBlockId: N1), then delete N1.
+ const withN1=appendArticleText(baseCh,'临时父段');
+ const n1Id=withN1.content[2].blockId;
+ const splitN=changeArticleText(withN1,n1Id,'临时父段\n',5).chapter;
+ const n2Id=splitN.content[3].blockId;
+ assert.equal(splitN.content[3].parentBlockId,n1Id);
+
+ const afterRemoveSingle=removeArticleModule(splitN,splitN.layout.pages.flatMap(p=>p.modules).find(m=>m.kind==='text'&&'blockId' in m.bind&&m.bind.blockId===n1Id)!.id);
+ assert.equal(afterRemoveSingle.content.find(b=>b.blockId===n2Id)?.parentBlockId,undefined);
+
+ const afterRemoveBatch=removeArticleBlocks(splitN,[n1Id]);
+ assert.equal(afterRemoveBatch.content.find(b=>b.blockId===n2Id)?.parentBlockId,undefined);
+
+ // Merge N1 into rootId -> N2 reparents to surviving rootId.
+ const afterMerge=mergeArticleTextModules(splitN,[rootId,n1Id]);
+ assert.equal(afterMerge.content.find(b=>b.blockId===n2Id)?.parentBlockId,rootId);
+
+ // Split from saved rootId -> C1 (parent: rootId) -> delete C1 keeps child anchored to rootId.
+ const split1=changeArticleText(baseCh,rootId,'原段甲\n子段一',4).chapter;
+ const c1Id=split1.content[1].blockId;
+ const c1Child={...split1,content:split1.content.map((b,i)=>i===1?{...b,blockId:'block-'+'9'.repeat(64),parentBlockId:c1Id}:b)};
+ const childId=c1Child.content[1].blockId;
+ c1Child.content.splice(1,0,{blockId:c1Id,parentBlockId:rootId,text:'中间层'});
+ const removedMiddle=removeArticleBlocks(c1Child,[c1Id]);
+ assert.equal(removedMiddle.content.find(b=>b.blockId===childId)?.parentBlockId,rootId);
+});

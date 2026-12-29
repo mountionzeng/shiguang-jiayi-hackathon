@@ -95,6 +95,27 @@ export function replaceArticleBlockText(chapter: ArticleChapter, blockId: string
   fitArticleText(next, blockId);
   return next;
 }
+/** Reparent any surviving blocks whose parentBlockId pointed at removed/merged blocks. */
+function reparentBlocks(content: ArticleBlock[], redirect: Map<string, string | undefined>) {
+  if (!redirect.size) return content;
+  const resolve = (parentId: string | undefined): string | undefined => {
+    let cursor = parentId;
+    const seen = new Set<string>();
+    while (cursor && redirect.has(cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      cursor = redirect.get(cursor);
+    }
+    return cursor && !seen.has(cursor) ? cursor : undefined;
+  };
+  return content.map(block => {
+    if (!block.parentBlockId || !redirect.has(block.parentBlockId)) return block;
+    const nextParent = resolve(block.parentBlockId);
+    if (nextParent) return { ...block, parentBlockId: nextParent };
+    const { parentBlockId: _dropped, ...rest } = block;
+    return rest;
+  });
+}
+
 /** Combine text at its first reading position; retain media and server-resolved ancestry. */
 export function mergeArticleTextModules(input: ArticleChapter, blockIds: string[]): ArticleChapter {
   const unique = [...new Set(blockIds)];
@@ -118,6 +139,7 @@ export function mergeArticleTextModules(input: ArticleChapter, blockIds: string[
     ...b, text, mergeSourceBlockIds: origins,
     ...(sourceIds.length ? {sourceIds} : {}),
   } : b);
+  next.content = reparentBlocks(next.content, new Map([...dropIds].map(id => [id, first.blockId])));
   for (const page of next.layout.pages) page.modules = page.modules.filter(m => !dropModuleIds.has(m.id));
   if (next.audioModules) next.audioModules = next.audioModules.map(m => dropIds.has(m.afterBlockId) ? {...m,afterBlockId:first.blockId} : m);
   next.layout.pages = next.layout.pages.filter(p => p.modules.length);
@@ -148,7 +170,10 @@ export function removeArticleModule(input: ArticleChapter, id: string): ArticleC
   if (module.kind === 'text' && 'blockId' in module.bind) {
     const blockId = module.bind.blockId;
     const stillUsed = next.layout.pages.some(page => page.modules.some(m => m.kind === 'text' && 'blockId' in m.bind && m.bind.blockId === blockId));
-    if (!stillUsed) next.content = next.content.filter(block => block.blockId !== blockId);
+    if (!stillUsed) {
+      const removed = next.content.find(block => block.blockId === blockId);
+      next.content = reparentBlocks(next.content.filter(block => block.blockId !== blockId), new Map([[blockId, removed?.parentBlockId]]));
+    }
   } else if (module.kind === 'image') {
     if (!next.layout.pages.some(page => page.modules.some(m => m.kind === 'image' && m.assetId === module.assetId))) {
       const photoId = next.packageAssets?.[module.assetId]?.photoId;
@@ -197,7 +222,9 @@ export function removeArticleBlocks(input: ArticleChapter, blockIds: string[]): 
   next.layout.pages.forEach(page => {
     page.modules = page.modules.filter(item => !(item.kind === 'text' && 'blockId' in item.bind && drop.has(item.bind.blockId)));
   });
-  next.content = next.content.filter(block => !drop.has(block.blockId));
+  const redirect = new Map<string, string | undefined>();
+  for (const block of next.content) if (drop.has(block.blockId)) redirect.set(block.blockId, block.parentBlockId);
+  next.content = reparentBlocks(next.content.filter(block => !drop.has(block.blockId)), redirect);
   next.layout.pages = next.layout.pages.filter(page => page.modules.length);
   if (!next.layout.pages.length) next.layout.pages = [{ label: '1', modules: [] }];
   return articleChapter(next);

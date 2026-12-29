@@ -71,6 +71,14 @@ import {
   askXiaoyiQuestion, initialXiaoyiPanelData, onXiaoyiAnswerInput, onXiaoyiDraftInput, onXiaoyiWritingInstruction, organizeXiaoyiAnswer, pickArticleLength,
   resetXiaoyiPanel, useXiaoyiDraft, useXiaoyiOriginal, XiaoyiConfig, XiaoyiLandKind, XiaoyiMessage, xiaoyiMessagesAppend,
 } from "../../services/xiaoyiCompanion";
+import { cancelCaptureAudio, recordCaptureAudio, stopCaptureAudio } from "../../services/captureAudio";
+import { classifyImportFiles, readImportTextFile, type ImportFileLike } from "../../services/memoryImport";
+import { readCaptureMaterials, sendMemoryCapture, stageCaptureFiles, type MemoryCaptureReceipt } from "../../services/memoryCapture";
+import {
+  boundedBasisText, buildExternalMaterialTranscript, EXTERNAL_MATERIAL_INSTRUCTION,
+  makeExternalAudioMaterial, makeExternalTextMaterial, MAX_EXTERNAL_MATERIALS,
+  type XiaoyiExternalMaterial,
+} from "../../services/xiaoyiExternalMaterial";
 
 const FALLBACK_REASONS: Record<BiographyFallbackReason, string> = {
   "cloud-disabled": "这个版本关闭了在线 AI",
@@ -119,6 +127,9 @@ Page({
     retainedDrafts: [] as ChapterDraft[],
     articleSessionId: "",
     articleChatPhotos: [] as Array<{id:string;path:string}>,
+    xiaoyiLengthPrompt: false,
+    xiaoyiRecording: false,
+    xiaoyiExternalMaterials: [] as XiaoyiExternalMaterial[],
     articleChatInputLimit: ARTICLE_CHAT_INPUT_LIMIT,
     sentenceReview: null as SentenceReview | null,
     sentenceLabels: sentenceEditLabels(),
@@ -1143,6 +1154,7 @@ Page({
   onHide() {
     this.webSyncedStoryIds.clear();
     this.releaseTypingPosition();
+    if (this.data.xiaoyiRecording) cancelCaptureAudio();
     this.clearFilmPoll();
     if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
     if (this.data.mailboxBookMode) {
@@ -1168,6 +1180,7 @@ Page({
   },
   onUnload() {
     this.releaseTypingPosition();
+    if (this.data.xiaoyiRecording) cancelCaptureAudio();
     this.clearFilmPoll();
     ++this.bookFilmEpoch;
     ++this.mailboxBookEpoch;
@@ -2800,7 +2813,9 @@ Page({
     if(!this.articleChatLoadedKey) return;
     try { wx.setStorageSync(this.articleChatLoadedKey, {messages:this.data.xiaoyiMessages,answer:this.data.xiaoyiAnswer,
       draft:this.data.xiaoyiDraftText,instruction:this.data.xiaoyiWritingInstruction,conversation:this.xiaoyiConversation,
-      dimensions:this.xiaoyiAskedDimensions,photos:this.data.articleChatPhotos,memory:this.articleChatMemory,
+      dimensions:this.xiaoyiAskedDimensions,photos:this.data.articleChatPhotos,
+      externalMaterials:this.data.xiaoyiExternalMaterials.filter(item => item.kind === 'text'),
+      memory:this.articleChatMemory,
       sourceMemoryIds:this.articleChatSourceIds,draftSourceMemoryIds:this.articleDraftSourceIds,draftBasis:this.articleDraftBasis}); return true; }
     catch { this.setData({xiaoyiStatus:'本机空间不足，对话还在当前页面，请先复制保存。'}); return false; }
   },
@@ -2819,7 +2834,7 @@ Page({
     this.xiaoyiDailyLastBlockId = '';
     this.xiaoyiDailyFeelings = [];
     this.setData({xiaoyiSelectionLabel: '已定位到当前文章', sentenceReview: null});
-    this.setData({articleChatPhotos: [], articleMemoryOpen:false, articleMemoryLoading:false, articleMemoryRows:[]});
+    this.setData({articleChatPhotos: [], xiaoyiExternalMaterials: [], xiaoyiLengthPrompt: false, xiaoyiRecording: false, articleMemoryOpen:false, articleMemoryLoading:false, articleMemoryRows:[]});
   },
   restoreArticleChat() {
     const key=this.articleChatKey();if(key===this.articleChatLoadedKey)return;
@@ -2841,7 +2856,9 @@ Page({
     this.articleChatSourceIds=Array.isArray(saved?.sourceMemoryIds) ? saved.sourceMemoryIds.filter((id: unknown) => typeof id === 'string') : [];
     this.articleDraftSourceIds=Array.isArray(saved?.draftSourceMemoryIds) ? saved.draftSourceMemoryIds.filter((id: unknown) => typeof id === 'string') : [];
     this.setData({xiaoyiMessages:saved?.messages || [],xiaoyiAnswer:saved?.answer || '',xiaoyiDraftText:saved?.draft || '',
-      xiaoyiWritingInstruction:saved?.instruction || '',articleChatPhotos:saved?.photos || []});
+      xiaoyiWritingInstruction:saved?.instruction || '',articleChatPhotos:saved?.photos || [],
+      xiaoyiExternalMaterials:Array.isArray(saved?.externalMaterials) ? saved.externalMaterials.filter((item: XiaoyiExternalMaterial) => item?.kind === 'text') : [],
+      xiaoyiLengthPrompt:false,xiaoyiRecording:false});
     this.xiaoyiConversation=saved?.conversation || [];this.xiaoyiAskedDimensions=saved?.dimensions || [];
     this.ensureArticleConversation();
   },
@@ -2922,30 +2939,235 @@ Page({
   },
   async addXiaoyiPhoto() {
     if(this.data.xiaoyiLoading)return;
+    const remain = MAX_EXTERNAL_MATERIALS - this.data.articleChatPhotos.length;
+    if (remain <= 0) { this.setData({ xiaoyiStatus: `最多添加 ${MAX_EXTERNAL_MATERIALS} 张图片，先整理或移除几张。` }); return; }
     const key=this.articleChatLoadedKey;
     try {
-      const result=await new Promise<WechatMiniprogram.ChooseMediaSuccessCallbackResult>((resolve,reject)=>wx.chooseMedia({count:1,mediaType:['image'],sizeType:['compressed'],success:resolve,fail:reject}));
-      if(!result.tempFiles[0] || this.unloaded || key!==this.articleChatLoadedKey)return;
-      const photo=await saveLocalPhoto(result.tempFiles[0].tempFilePath);
+      const result=await new Promise<WechatMiniprogram.ChooseMediaSuccessCallbackResult>((resolve,reject)=>wx.chooseMedia({count:Math.min(3, remain),mediaType:['image'],sizeType:['compressed'],success:resolve,fail:reject}));
+      if(!result.tempFiles.length || this.unloaded || key!==this.articleChatLoadedKey)return;
+      const saved: Array<{id:string;path:string}> = [];
+      for (const file of result.tempFiles) {
+        if (this.unloaded || key !== this.articleChatLoadedKey) return;
+        saved.push(await saveLocalPhoto(file.tempFilePath));
+      }
       if (this.unloaded || key !== this.articleChatLoadedKey) return;
-      this.setData({articleChatPhotos:[...this.data.articleChatPhotos,photo]});
-      xiaoyiMessagesAppend.call(this,{kind:'status',text:'添加了一张图片，原图已保留。'});this.saveArticleChat();
-    } catch(error) { if (!this.unloaded && key === this.articleChatLoadedKey) this.setData({xiaoyiStatus:error instanceof Error?error.message:'这次没有添加图片'}); }
+      this.setData({articleChatPhotos:[...this.data.articleChatPhotos,...saved].slice(-MAX_EXTERNAL_MATERIALS),
+        xiaoyiLengthPrompt:false,xiaoyiStatus:'已添加图片，点「结合全文整理成一句」即可提炼。'});
+      this.saveArticleChat();
+    } catch(error) {
+      const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || '');
+      if (/cancel/i.test(msg)) return;
+      if (!this.unloaded && key === this.articleChatLoadedKey) this.setData({xiaoyiStatus:error instanceof Error?error.message:'这次没有添加图片'});
+    }
   },
-  async describeXiaoyiPhotos() {
-    if(this.data.xiaoyiLoading || !this.data.articleChatPhotos.length)return;
-    const key=this.articleChatLoadedKey;this.setData({xiaoyiLoading:true});
+  removeXiaoyiPhoto(event: { currentTarget?: { dataset?: { id?: string } } }) {
+    const id = event?.currentTarget?.dataset?.id;
+    if (!id || this.data.xiaoyiLoading) return;
+    this.setData({ articleChatPhotos: this.data.articleChatPhotos.filter(photo => photo.id !== id) });
+    this.saveArticleChat();
+  },
+  removeXiaoyiExternalMaterial(event: { currentTarget?: { dataset?: { id?: string } } }) {
+    const id = event?.currentTarget?.dataset?.id;
+    if (!id || this.data.xiaoyiLoading) return;
+    this.setData({ xiaoyiExternalMaterials: this.data.xiaoyiExternalMaterials.filter(item => item.id !== id) });
+    this.saveArticleChat();
+  },
+  async pasteXiaoyiMaterial() {
+    if (this.data.xiaoyiLoading) return;
+    const key = this.articleChatLoadedKey;
     try {
-      const ids=this.data.articleChatPhotos.slice(-3).map(photo=>photo.id);
-      await ensurePhotoUploads(ids);
-      const result=await storyImageApi.captionPhotos({photoIds:ids});
-      if(this.unloaded || key!==this.articleChatLoadedKey)return;
-      if(!result.aiGenerated || !result.caption)throw new Error(result.message || '这次没有整理出文字，图片仍保留。');
-      this.xiaoyiConversation = [...this.xiaoyiConversation, {role:'assistant',text:'图片整理（AI生成）：' + result.caption}];
-      this.setData({xiaoyiDraftText:result.caption,xiaoyiStatus:'这是图片整理稿，确认后再放进文章。'});
-      xiaoyiMessagesAppend.call(this,{kind:'draft',text:result.caption,label:'看图整理 · AI生成'});
-    } catch(error){if (!this.unloaded && key === this.articleChatLoadedKey) this.setData({xiaoyiStatus:error instanceof Error?error.message:'看图整理暂时失败'});}
-    finally {if (!this.unloaded && key === this.articleChatLoadedKey) {this.setData({xiaoyiLoading:false});this.saveArticleChat();}}
+      const result = await new Promise<{ data: string }>((resolve, reject) =>
+        wx.getClipboardData({ success: resolve, fail: reject }));
+      if (this.unloaded || key !== this.articleChatLoadedKey) return;
+      const item = makeExternalTextMaterial(String(result?.data || ''));
+      this.setData({
+        xiaoyiExternalMaterials: [...this.data.xiaoyiExternalMaterials, item].slice(-MAX_EXTERNAL_MATERIALS),
+        xiaoyiLengthPrompt: false,
+        xiaoyiStatus: '已添加外部文字，点「结合全文整理成一句」即可提炼。',
+      });
+      this.saveArticleChat();
+    } catch (error) {
+      const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || '');
+      if (/cancel/i.test(msg)) return;
+      if (!this.unloaded && key === this.articleChatLoadedKey) {
+        this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '剪贴板暂时无法读取，也可以直接粘贴到输入框。' });
+      }
+    }
+  },
+  async persistXiaoyiAudioFile(file: ImportFileLike): Promise<ImportFileLike> {
+    try {
+      const fs = wx.getFileSystemManager?.();
+      if (fs && typeof fs.saveFile === 'function') {
+        const saved = await new Promise<{ savedFilePath: string }>((resolve, reject) =>
+          fs.saveFile({ tempFilePath: file.path, success: resolve, fail: reject }));
+        if (saved?.savedFilePath) return { ...file, path: saved.savedFilePath };
+      }
+    } catch { /* fall back to original path when saving is unavailable */ }
+    return file;
+  },
+  async toggleXiaoyiAudio() {
+    if (this.data.xiaoyiRecording) { stopCaptureAudio(); return; }
+    if (this.data.xiaoyiLoading) return;
+    const key = this.articleChatLoadedKey;
+    const startedAt = Date.now();
+    this.setData({ xiaoyiRecording: true, xiaoyiLengthPrompt: false, xiaoyiStatus: '正在录音，说完点「停止录音」…' });
+    try {
+      const recorded = await recordCaptureAudio();
+      if (this.unloaded || key !== this.articleChatLoadedKey) return;
+      const stored = await this.persistXiaoyiAudioFile(recorded);
+      if (this.unloaded || key !== this.articleChatLoadedKey) return;
+      const item = makeExternalAudioMaterial(stored, (Date.now() - startedAt) / 1000);
+      this.setData({
+        xiaoyiExternalMaterials: [...this.data.xiaoyiExternalMaterials, item].slice(-MAX_EXTERNAL_MATERIALS),
+        xiaoyiStatus: '已录好语音，点「结合全文整理成一句」转写整理。',
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '录音没有完成';
+      if (!this.unloaded && key === this.articleChatLoadedKey && !/已取消/.test(msg)) {
+        this.setData({ xiaoyiStatus: msg });
+      }
+    } finally {
+      if (!this.unloaded) this.setData({ xiaoyiRecording: false });
+    }
+  },
+  async pickXiaoyiMessageFile() {
+    if (this.data.xiaoyiLoading) return;
+    const key = this.articleChatLoadedKey;
+    try {
+      const response = await new Promise<WechatMiniprogram.ChooseMessageFileSuccessCallbackResult>((resolve, reject) =>
+        wx.chooseMessageFile({ count: 3, type: 'all', success: resolve, fail: reject }));
+      if (this.unloaded || key !== this.articleChatLoadedKey) return;
+      const files = (response.tempFiles || []).map(file => ({
+        name: file.name, path: file.path, size: file.size, type: file.type,
+      }));
+      if (!files.length) return;
+      const classified = classifyImportFiles(files);
+      const nextMaterials = [...this.data.xiaoyiExternalMaterials];
+      const nextPhotos = [...this.data.articleChatPhotos];
+      if (classified.text) {
+        const imported = await readImportTextFile(classified.text);
+        if (this.unloaded || key !== this.articleChatLoadedKey) return;
+        nextMaterials.push(makeExternalTextMaterial(imported.segments.join('\n'), imported.title));
+      }
+      for (const image of classified.images) {
+        if (this.unloaded || key !== this.articleChatLoadedKey) return;
+        nextPhotos.push(await saveLocalPhoto(image.path));
+      }
+      for (const audio of classified.audio) {
+        if (this.unloaded || key !== this.articleChatLoadedKey) return;
+        const stored = await this.persistXiaoyiAudioFile(audio);
+        nextMaterials.push(makeExternalAudioMaterial(stored));
+      }
+      if (this.unloaded || key !== this.articleChatLoadedKey) return;
+      const unsupportedNote = classified.unsupportedNames.length
+        ? `暂支持文字(TXT/MD)、图片和音频(MP3/M4A/WAV/OGG)；其他文档可复制文字后点「粘贴文字」。`
+        : '';
+      this.setData({
+        xiaoyiExternalMaterials: nextMaterials.slice(-MAX_EXTERNAL_MATERIALS),
+        articleChatPhotos: nextPhotos.slice(-MAX_EXTERNAL_MATERIALS),
+        xiaoyiLengthPrompt: false,
+        xiaoyiStatus: unsupportedNote || '已添加外部文件，点「结合全文整理成一句」即可提炼。',
+      });
+      this.saveArticleChat();
+    } catch (error) {
+      const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || '');
+      if (/cancel/i.test(msg)) return;
+      if (!this.unloaded && key === this.articleChatLoadedKey) {
+        this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '这次没有添加文件' });
+      }
+    }
+  },
+  async organizeXiaoyiMaterials() {
+    if (this.data.xiaoyiLoading || this.data.xiaoyiRecording) return;
+    const external = this.data.xiaoyiExternalMaterials;
+    const photos = this.data.articleChatPhotos;
+    const note = this.data.xiaoyiAnswer.trim();
+    if (!external.length && !photos.length && !note) {
+      this.setData({ xiaoyiStatus: '先粘贴文字、录语音、选图片或文件，再让小忆整理。' });
+      return;
+    }
+    const key = this.articleChatKey();
+    const basis = this.articleConversationBasis();
+    const active = () => !this.unloaded && key === this.articleChatKey();
+    this.setData({ xiaoyiLoading: true, xiaoyiLengthPrompt: false, xiaoyiStatus: '正在读取外部素材并结合全文整理…' });
+    try {
+      const textItems = external
+        .filter(item => item.kind === 'text' && item.text)
+        .map(item => ({ label: item.label, text: item.text! }));
+      const audioItems = external.filter(item => item.kind === 'audio' && item.audioFile);
+      const voiceTranscripts: Array<{ label?: string; text: string }> = [];
+      const photoCaptions: string[] = [];
+      if (audioItems.length) {
+        this.setData({ xiaoyiStatus: '正在上传并转写语音素材…' });
+        const draft = await stageCaptureFiles(audioItems.map(item => item.audioFile!));
+        let receipt: MemoryCaptureReceipt | undefined;
+        await sendMemoryCapture(draft, '', updated => { receipt = updated; });
+        if (!active()) return;
+        if (!receipt) throw new Error('语音暂未上传成功，素材仍保留。');
+        const currentReceipt = receipt;
+        await readCaptureMaterials([currentReceipt], updated => { receipt = updated; }, active);
+        if (!active()) return;
+        const resolved = receipt as MemoryCaptureReceipt;
+        for (const evidence of resolved.evidence || []) {
+          if (evidence.kind === 'transcript' && evidence.text.trim()) {
+            voiceTranscripts.push({ text: evidence.text.trim() });
+          }
+        }
+        if (!voiceTranscripts.length) {
+          throw new Error('语音暂未完成转写，素材仍保留；也可以直接用输入法语音输入或粘贴文字。');
+        }
+      }
+      if (photos.length) {
+        this.setData({ xiaoyiStatus: '正在读取图片内容…' });
+        const ids = photos.slice(-3).map(photo => photo.id);
+        await ensurePhotoUploads(ids);
+        const result = await storyImageApi.captionPhotos({ photoIds: ids });
+        if (!active()) return;
+        if (!result.aiGenerated || !result.caption) {
+          throw new Error(result.message || '这次没有读出图片内容，图片仍保留。');
+        }
+        photoCaptions.push(result.caption);
+      }
+      const transcript = buildExternalMaterialTranscript({ texts: textItems, transcripts: voiceTranscripts, photoCaptions, note });
+      if (!transcript.length) throw new Error('没有可整理的外部素材，原素材仍保留。');
+      this.setData({ xiaoyiStatus: '正在结合全文整理成一行文字…' });
+      const draft = await organizeInlineAnswer({
+        answer: '',
+        transcript,
+        memoryType: 'note',
+        writingMode: 'compose',
+        articleContext: true,
+        basisText: boundedBasisText(this.xiaoyiContextText(), 500),
+        writingInstruction: EXTERNAL_MATERIAL_INSTRUCTION,
+      });
+      if (!active()) return;
+      if (!draft) {
+        if (photoCaptions.length && !textItems.length && !voiceTranscripts.length) {
+          this.articleDraftBasis = basis;
+          this.xiaoyiConversation = [...this.xiaoyiConversation, { role: 'assistant', text: '图片整理（AI生成）：' + photoCaptions[0] }];
+          xiaoyiMessagesAppend.call(this, { kind: 'draft', text: photoCaptions[0], label: '看图整理 · AI生成' });
+          this.setData({ xiaoyiDraftText: photoCaptions[0], xiaoyiStatus: '这是图片读取结果，可直接修改后点「把这段放进文章」。' });
+          return;
+        }
+        throw new Error('这次没有整理成功，外部素材仍保留，可以重试。');
+      }
+      this.articleDraftBasis = basis;
+      this.xiaoyiConversation = [...this.xiaoyiConversation, { role: 'assistant', text: '外部素材整理（AI生成）：' + draft.body }];
+      xiaoyiMessagesAppend.call(this, { kind: 'draft', text: draft.body, label: '外部素材整理 · AI生成' });
+      this.setData({
+        xiaoyiExternalMaterials: [],
+        articleChatPhotos: [],
+        xiaoyiAnswer: '',
+        xiaoyiDraftText: draft.body,
+        xiaoyiStatus: '已结合全文整理好一行文字，可直接修改后点「把这段放进文章」。',
+      });
+    } catch (error) {
+      if (active()) {
+        this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '外部素材整理失败，原素材仍保留。' });
+      }
+    } finally {
+      if (active()) { this.setData({ xiaoyiLoading: false }); this.saveArticleChat(); }
+    }
   },
   async illustrateXiaoyiText() {
     if (this.data.xiaoyiLoading) return;
@@ -3062,9 +3284,9 @@ Page({
     const queue = this.ensureArticleConversation();
     if (queue.items.length) return this.resolveArticleConversation();
     const actions: Array<[string, () => unknown]> = [
-      ['整理成文', () => this.organizeXiaoyiAnswer()],
+      ['整理成文', () => this.requestOrganizeXiaoyi()],
       ['添加照片', () => this.addXiaoyiPhoto()],
-      ...(this.data.articleChatPhotos.length ? [['看图整理文字', () => this.describeXiaoyiPhotos()] as [string, () => unknown]] : []),
+      ...(this.data.articleChatPhotos.length ? [['看图整理文字', () => this.organizeXiaoyiMaterials()] as [string, () => unknown]] : []),
       ['生成配图', () => this.illustrateXiaoyiText()],
       // 同一个入口的第二态：存成功后不再多一个按钮，直接给出算准的放回位置。
       ...(this.xiaoyiSavedMemoryId
@@ -3082,13 +3304,14 @@ Page({
     // 多选态点小忆：先把选中的几块合成一块，聊天就落在合成后的那块上，与单选同一套功能。
     if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;
     if (this.data.article) this.restoreArticleChat();
-    this.setData({ xiaoyiOpen: true, sentenceReview:null, birdHintActive:false, xiaoyiAnswer: this.data.xiaoyiAnswer, xiaoyiDraftText: this.data.xiaoyiDraftText, xiaoyiWritingInstruction: this.data.xiaoyiWritingInstruction, moreOpen: false, xiaoyiStatus: this.articleChatQueue?.paused ? "有尚未完成的对话，点小忆菜单核对后继续。" : "", xiaoyiContextPreview: "正在读取当前正文…" });
+    this.setData({ xiaoyiOpen: true, xiaoyiLengthPrompt: false, sentenceReview:null, birdHintActive:false, xiaoyiAnswer: this.data.xiaoyiAnswer, xiaoyiDraftText: this.data.xiaoyiDraftText, xiaoyiWritingInstruction: this.data.xiaoyiWritingInstruction, moreOpen: false, xiaoyiStatus: this.articleChatQueue?.paused ? "有尚未完成的对话，点小忆菜单核对后继续。" : "", xiaoyiContextPreview: "正在读取当前正文…" });
     this.updateViewport();
     this.xiaoyiCapturePending = this.captureXiaoyiContext();
     return this.xiaoyiCapturePending;
   },
   closeXiaoyi() {
-    if (this.data.article) { this.saveArticleChat(); this.setData({xiaoyiOpen:false}); this.updateViewport(); return; }
+    if (this.data.xiaoyiRecording) cancelCaptureAudio();
+    if (this.data.article) { this.saveArticleChat(); this.setData({xiaoyiOpen:false,xiaoyiLengthPrompt:false,xiaoyiRecording:false}); this.updateViewport(); return; }
     this.xiaoyiCaptureId++;
     this.xiaoyiContextCapturedText = "";
     this.xiaoyiLineContext = "";
@@ -3546,7 +3769,34 @@ Page({
   onXiaoyiAnswerInput(event: {detail:{value:string}}) { onXiaoyiAnswerInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiDraftInput(event: {detail:{value:string}}) { onXiaoyiDraftInput.call(this,event); this.saveArticleChat(); },
   onXiaoyiWritingInstruction(event: {detail:{value:string}}) { onXiaoyiWritingInstruction.call(this,event); this.saveArticleChat(); },
-  pickArticleLength(event?: { detail?: { length?: unknown } }) { pickArticleLength.call(this, event); },
+  requestOrganizeXiaoyi() {
+    if (this.data.xiaoyiLoading) return;
+    if (this.articleChatQueue?.items.length) {
+      this.setData({ xiaoyiStatus: '先在小忆菜单核对未完成的对话，再整理成文。' });
+      return;
+    }
+    try {
+      if (!this.articleChatMaterial().length) {
+        this.setData({ xiaoyiStatus: '先和小忆说点什么，再整理成文。' });
+        return;
+      }
+    } catch (error) {
+      this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '先和小忆说点什么，再整理成文。' });
+      return;
+    }
+    this.setData({ xiaoyiLengthPrompt: true, xiaoyiStatus: '选一下这次想生成的字数，点选后马上开始整理。' });
+  },
+  cancelXiaoyiLengthPrompt() {
+    this.setData({ xiaoyiLengthPrompt: false, xiaoyiStatus: '' });
+  },
+  pickArticleLength(event?: { detail?: { length?: unknown } }) {
+    pickArticleLength.call(this, event);
+    const length = event?.detail?.length;
+    if ((length === 'short' || length === 'medium' || length === 'long') && this.data.article && this.data.xiaoyiLengthPrompt) {
+      this.setData({ xiaoyiLengthPrompt: false });
+      void this.organizeXiaoyiAnswer();
+    }
+  },
   async useXiaoyiOriginal() { await useXiaoyiOriginal.call(this); this.saveArticleChat(); },
   async organizeXiaoyiAnswer(event?: Parameters<typeof organizeXiaoyiAnswer>[0]) {
     if (this.data.article) {
@@ -3563,7 +3813,7 @@ Page({
         this.saveArticleChat();
         const draft = await organizeInlineAnswer({answer:'', transcript, memoryType:'note', writingMode:'compose',
           articleLength: this.data.articleLength,
-          articleContext:true,basisText:this.xiaoyiContextText(),
+          articleContext:true,basisText:boundedBasisText(this.xiaoyiContextText(), 500),
           conversation:(this.data.xiaoyiDraftText.match(/[\s\S]{1,500}/g) || []).map(content => ({role:'assistant' as const,content})),
           writingInstruction:'根据所选记忆和对话生成一段文字，结合已有正文自然衔接。已有草稿时按用户最新要求修改草稿。修改要求是指令，不写进故事。不重复或改写正文，保留虚构标记，不补造事实。'});
         if (this.unloaded || key !== this.articleChatKey()) return;
