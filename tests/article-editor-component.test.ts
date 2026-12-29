@@ -257,6 +257,9 @@ test('a focused paragraph unbinds catchlongpress and keeps a single mounted text
   assert.match(template, /class="reorder-drag-layer"[^>]*catchtouchstart="startPickedDrag" catchtouchmove="moveReorder"/, 'picked block gets a pure-view drag layer bypassing textarea');
   assert.match(template, /class="reorder-target-layer"[^>]*catchtap="placePickedAt"/, 'other blocks accept tap-to-place while native scroll stays free');
   assert.ok(!template.includes('reorder-handle'), 'long-press alone moves blocks without an extra grip handle');
+  assert.ok(template.includes('reorder-moving-badge') && template.includes('移动中'), 'moving block shows a badge');
+  assert.ok(template.includes('reorder-slot-guide') && template.includes('移到最前') && template.includes('移到这里') && template.includes('移到最后'), 'available drop slots display visual guides');
+  assert.ok(template.includes('reorder-drop-indicator') && template.includes('松手移到这里'), 'active drop slot shows highlighted indicator');
   assert.match(template, /class="move-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="resize-handle"[^>]*catchtouchstart="start" catchtouchmove="move" catchtouchend="end" catchtouchcancel="end"/);
   assert.match(template, /class="delete-handle"[^>]*catchtap="remove"/);
@@ -499,14 +502,17 @@ test('touchcancel keeps long-pressed block picked up for scroll-and-tap placemen
     });
     // Simulate Android textarea cancelling initial long-press before moving.
     context.beginMerge({ currentTarget: { dataset: { id: m3.id, block: m3.blockId } }, touches: [{ clientY: 300 }] });
+    assert.equal(context.data.reorderFromIndex, 3);
     context.pauseReorderDrag();
     assert.equal(context.data.pickedId, m3.id);
+    assert.equal(context.data.reorderFromIndex, 3);
     assert.equal(events[events.length - 1].detail.picked, true);
     assert.equal(events[events.length - 1].detail.lockScroll, false);
 
     // User scrolls freely to top and taps paragraph 0 -> moves m3 to index 0!
     context.placePickedAt({ currentTarget: { dataset: { id: m0.id } } });
     assert.equal(context.data.pickedId, '');
+    assert.equal(context.data.reorderFromIndex, -1);
     assert.deepEqual(context.data.current.content.map((b: any) => b.text), ['丁', '甲', '乙', '丙']);
     assert.equal(context.data.current.content[0].blockId, m3.blockId);
 
@@ -526,7 +532,18 @@ test('touchcancel keeps long-pressed block picked up for scroll-and-tap placemen
     assert.equal(context.data.reorderDropId, m1.id === context.data.pages[0].modules[3].id ? '' : context.data.pages[0].modules[3].id);
     context.endReorder();
     assert.equal(context.data.pickedId, '');
+    assert.equal(context.data.reorderFromIndex, -1);
     assert.equal(context.data.current.content[context.data.current.content.length - 1].blockId, m1.blockId);
+
+    // Cancel and clear also reset reorderFromIndex back to -1.
+    const m0Index = context.data.pages[0].modules.findIndex((item: any) => item.id === m0.id);
+    context.enterPickup(m0.id);
+    assert.equal(context.data.reorderFromIndex, m0Index);
+    context.cancelReorder();
+    assert.equal(context.data.reorderFromIndex, -1);
+    context.enterPickup(m0.id);
+    context.clear();
+    assert.equal(context.data.reorderFromIndex, -1);
   } finally { (globalThis as any).wx = previous; }
 });
 

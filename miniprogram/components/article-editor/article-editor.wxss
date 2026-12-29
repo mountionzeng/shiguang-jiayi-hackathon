@@ -35,9 +35,20 @@
 
 .article-module.merge-picked { border-color:#527c6c;z-index:2; }
 .article-module.reordering { z-index:10;background:#fffefa;opacity:.92;box-shadow:0 12rpx 32rpx rgba(42,46,43,.18);border-color:#416757; }
-.article-module.reorder-before::before,.article-module.reorder-after::after { content:"";position:absolute;left:0;right:0;height:6rpx;border-radius:999rpx;background:#416757;z-index:8;pointer-events:none; }
-.article-module.reorder-before::before { top:-12rpx; }
-.article-module.reorder-after::after { bottom:-12rpx; }
+.reorder-moving-badge { position:absolute;top:-22rpx;left:0;z-index:11;padding:2rpx 12rpx;border-radius:999rpx;background:#416757;color:#fff;font-size:20rpx;line-height:1.4;pointer-events:none;white-space:nowrap; }
+.reorder-slot-guide { position:absolute;left:0;right:0;z-index:7;display:flex;align-items:center;pointer-events:none; }
+.reorder-slot-before { top:-10rpx;transform:translateY(-50%); }
+.reorder-slot-after { bottom:-8rpx;transform:translateY(50%); }
+.reorder-slot-passive { opacity:.72; }
+.reorder-slot-dot { flex:none;width:10rpx;height:10rpx;border-radius:50%;background:#7fa18f; }
+.reorder-slot-line { flex:1;height:0;border-top:2rpx dashed #7fa18f; }
+.reorder-slot-label { flex:none;margin-left:8rpx;padding:2rpx 12rpx;border-radius:999rpx;background:#eef3ee;border:1px solid #c5d6c8;color:#416757;font-size:20rpx;line-height:1.35;white-space:nowrap; }
+.reorder-drop-indicator { position:absolute;left:0;right:0;z-index:12;display:flex;align-items:center;pointer-events:none; }
+.reorder-drop-before { top:-10rpx;transform:translateY(-50%); }
+.reorder-drop-after { bottom:-8rpx;transform:translateY(50%); }
+.reorder-drop-dot { flex:none;width:16rpx;height:16rpx;border-radius:50%;background:#416757; }
+.reorder-drop-line { flex:1;height:6rpx;border-radius:999rpx;background:#416757; }
+.reorder-drop-label { flex:none;margin-left:8rpx;padding:4rpx 14rpx;border-radius:999rpx;background:#416757;color:#fff;font-size:22rpx;line-height:1.35;white-space:nowrap;box-shadow:0 4rpx 12rpx rgba(65,103,87,.24); }
 .reorder-drag-layer,.reorder-target-layer { position:absolute;inset:0;z-index:6; }
 .reorder-target-layer { border-radius:8rpx; }
 /* 选中块边框下方靠右的一行浅色小字：绝对定位，不占正文排版、不推文字、不动光标。 */

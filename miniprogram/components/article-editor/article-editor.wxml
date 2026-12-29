@@ -1,15 +1,32 @@
 <view class="article-note" wx:if="{{note}}">{{note}}</view>
 <view wx:for="{{pages}}" wx:for-item="page" wx:key="id" class="article-page {{page.flow ? 'article-flow' : ''}}" style="{{page.flow ? '' : 'height:' + page.height + 'px;'}}" bindtap="clear">
   <image wx:if="{{backdrop}}" class="article-backdrop" src="{{backdrop}}" mode="aspectFill" />
-  <view wx:for="{{page.modules}}" wx:for-item="module" wx:key="id" id="article-module-{{module.id}}" class="article-module {{flash === module.id ? 'flash' : ''}} {{reorderId === module.id || pickedId === module.id ? 'reordering' : ''}} {{reorderDropId === module.id ? 'reorder-' + reorderDropEdge : ''}} {{multiSelect ? (module.multiSelected ? 'merge-picked' : '') : (selected === module.id ? 'selected' : '')}}" style="{{module.style}}{{reorderId === module.id ? 'transform:translateY(' + reorderOffsetY + 'px);' : ''}}" data-id="{{module.id}}" data-block="{{module.blockId}}" catchtap="select" catchlongpress="{{module.blockId && focused === module.blockId ? '' : 'beginMerge'}}" bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="pauseReorderDrag">
+  <view wx:for="{{page.modules}}" wx:for-item="module" wx:for-index="moduleIndex" wx:key="id" id="article-module-{{module.id}}" class="article-module {{flash === module.id ? 'flash' : ''}} {{reorderId === module.id || pickedId === module.id ? 'reordering' : ''}} {{reorderDropId === module.id ? 'reorder-' + reorderDropEdge : ''}} {{multiSelect ? (module.multiSelected ? 'merge-picked' : '') : (selected === module.id ? 'selected' : '')}}" style="{{module.style}}{{reorderId === module.id ? 'transform:translateY(' + reorderOffsetY + 'px);' : ''}}" data-id="{{module.id}}" data-block="{{module.blockId}}" catchtap="select" catchlongpress="{{module.blockId && focused === module.blockId ? '' : 'beginMerge'}}" bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="pauseReorderDrag">
     <view wx:if="{{sentenceReview && module.blockId === sentenceReview.blockId}}" class="article-text" style="{{module.fontStyle}}"><text>{{sentenceReview.prefix}}</text><text id="article-sentence-review" class="article-sentence-before">{{sentenceReview.before}}</text><text class="article-sentence-after">{{sentenceReview.after}}</text><text>{{sentenceReview.suffix}}</text></view>
     <textarea wx:elif="{{module.kind === 'text' && module.blockId}}" id="article-input-{{module.id}}" class="article-text" style="{{module.fontStyle}}" value="{{module.text}}" data-block="{{module.blockId}}" data-id="{{module.id}}" data-measure="{{page.flow ? '' : module.measurementKey}}" focus="{{focusRequest === module.blockId}}" selection-start="{{focusRequest === module.blockId ? selectionCursor : -1}}" selection-end="{{focusRequest === module.blockId ? selectionCursor : -1}}" disabled="{{multiSelect || !!sentenceReview}}" catchlongpress="{{module.blockId && focused === module.blockId ? '' : 'beginMerge'}}" bindtouchstart="onModuleTouchStart" bindtouchmove="moveReorder" bindtouchend="endReorder" bindtouchcancel="pauseReorderDrag" auto-height bindconfirm="confirmEditing" bindfocus="beginEditing" bindlinechange="textLineChange" bindinput="change" bindblur="finishEditing" maxlength="20000" placeholder="" adjust-position="{{adjustPosition}}" cursor-spacing="24" />
     <text wx:elif="{{module.kind === 'text'}}" style="{{module.fontStyle}}">{{module.text}}</text>
     <button wx:elif="{{module.kind === 'audio'}}" class="article-audio" data-id="{{module.id}}" catchtap="playAudio" disabled="{{playingAudioState === 'loading'}}">{{playingAudioId === module.id && playingAudioState === 'playing' ? 'Ⅱ' : '▶'}} {{module.audioKind === 'music' ? '纯音乐' : '有声书'}} · {{playingAudioId !== module.id || playingAudioState === 'idle' ? '播放' : playingAudioState === 'loading' ? '正在加载…' : playingAudioState === 'playing' ? '暂停' : '继续播放'}}</button>
     <image wx:elif="{{module.path}}" class="article-image" src="{{module.path}}" mode="aspectFill" />
     <view wx:else class="article-missing">图片正在加载</view>
+    <view wx:if="{{reorderId === module.id || pickedId === module.id}}" class="reorder-moving-badge">移动中</view>
     <view wx:if="{{pickedId && pickedId === module.id}}" class="reorder-drag-layer" data-id="{{module.id}}" catchtouchstart="startPickedDrag" catchtouchmove="moveReorder" catchtouchend="endReorder" catchtouchcancel="pauseReorderDrag" catchtap="cancelReorder"></view>
-    <view wx:elif="{{pickedId && pickedId !== module.id}}" class="reorder-target-layer" data-id="{{module.id}}" catchtap="placePickedAt"></view>
+    <view wx:elif="{{pickedId && pickedId !== module.id}}" class="reorder-target-layer" data-id="{{module.id}}" catchtap="placePickedAt">
+      <view wx:if="{{reorderDropId !== module.id && reorderFromIndex >= 0}}" class="reorder-slot-guide reorder-slot-{{moduleIndex < reorderFromIndex ? 'before' : 'after'}}">
+        <view class="reorder-slot-dot"></view>
+        <view class="reorder-slot-line"></view>
+        <view class="reorder-slot-label">{{moduleIndex < reorderFromIndex ? (moduleIndex === 0 ? '移到最前' : '移到这里') : (moduleIndex === page.modules.length - 1 ? '移到最后' : '移到这里')}}</view>
+      </view>
+    </view>
+    <view wx:elif="{{reorderId && reorderId !== module.id && reorderDropId !== module.id && reorderFromIndex >= 0}}" class="reorder-slot-guide reorder-slot-passive reorder-slot-{{moduleIndex < reorderFromIndex ? 'before' : 'after'}}">
+      <view class="reorder-slot-dot"></view>
+      <view class="reorder-slot-line"></view>
+      <view wx:if="{{(moduleIndex < reorderFromIndex && moduleIndex === 0) || (moduleIndex > reorderFromIndex && moduleIndex === page.modules.length - 1)}}" class="reorder-slot-label">{{moduleIndex === 0 ? '移到最前' : '移到最后'}}</view>
+    </view>
+    <view wx:if="{{reorderDropId === module.id}}" class="reorder-drop-indicator reorder-drop-{{reorderDropEdge}}">
+      <view class="reorder-drop-dot"></view>
+      <view class="reorder-drop-line"></view>
+      <view class="reorder-drop-label">{{reorderDropEdge === 'before' && moduleIndex === 0 ? '松手移到最前' : (reorderDropEdge === 'after' && moduleIndex === page.modules.length - 1 ? '松手移到最后' : '松手移到这里')}}</view>
+    </view>
     <view wx:if="{{multiSelect && module.blockId}}" class="merge-select-layer" data-id="{{module.id}}" data-block="{{module.blockId}}" catchtap="select" aria-label="{{module.multiSelected ? '取消选择这一块' : '选择这一块'}}">
       <view class="merge-check {{module.multiSelected ? 'merge-check-on' : ''}}">{{module.multiSelected ? '✓' : ''}}</view>
     </view>
