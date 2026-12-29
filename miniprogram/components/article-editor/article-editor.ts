@@ -453,5 +453,7 @@ Component({
       if (range && range.end > range.start) text = text.slice(range.start, range.end);
       this.triggerEvent('addimage', { blockId, text });
     },
+    requestMusic() { this.triggerEvent('chapteraudio', { kind: 'music' }); },
+    requestNarration() { this.triggerEvent('chapteraudio', { kind: 'narration' }); },
   },
 });
