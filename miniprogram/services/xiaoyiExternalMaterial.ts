@@ -13,7 +13,7 @@ export const MAX_EXTERNAL_MATERIALS = 6;
 export const MAX_EXTERNAL_TEXT_CHARS = 4000;
 
 export const EXTERNAL_MATERIAL_INSTRUCTION =
-  "将用户添加的外部文字、语音或图片素材结合已有正文语境，提炼整理成一行简洁自然、可直接放进文章的文字（一两句话即可，不必展开成长段）。只依据素材里真实提到的信息，不重复或改写原文，不补造事实。";
+  "将用户添加的外部文字、语音或图片素材结合已有正文语境，提炼整理成一行简洁自然、可直接放进文章的文字（一两句话即可，不超过 200 字，不必展开成长段）。只依据素材里真实提到的信息，不重复或改写原文，不补造事实。";
 
 export const CAPTURE_ORGANIZE_INSTRUCTION =
   "根据用户核对确认后的图片文字或语音转写原文，结合用户的说明（如有），提炼整理成一段清晰自然、可直接保存的随手记文字。只依据原文真实信息，保留关键观点与细节，不编造事实。";
@@ -153,4 +153,33 @@ export function buildExternalMaterialTranscript(input: {
   const combined = sections.join("\n").trim().slice(0, MAX_EXTERNAL_TEXT_CHARS);
   if (!combined) return [];
   return combined.match(/[\s\S]{1,500}/g) || [];
+}
+
+/** Read clipboard when permitted, otherwise fall back to an editable modal so real phones without clipboard privacy scope can still paste. */
+export async function readOrPromptExternalText(): Promise<string | null> {
+  if (typeof wx !== "undefined" && typeof wx.getClipboardData === "function") {
+    try {
+      const clip = await new Promise<{ data: string }>((resolve, reject) =>
+        wx.getClipboardData({ success: resolve, fail: reject }));
+      const text = String(clip?.data || "").trim();
+      if (text) return text;
+    } catch {
+      // Real phones without clipboard privacy scope reject getClipboardData; fall through to manual paste box.
+    }
+  }
+  if (typeof wx === "undefined" || typeof wx.showModal !== "function") return "";
+  return new Promise<string | null>((resolve) => {
+    wx.showModal({
+      title: "粘贴或输入外部文字",
+      editable: true,
+      placeholderText: "长按这里直接粘贴手机里复制的文字，或输入补充内容…",
+      confirmText: "添加",
+      cancelText: "取消",
+      success: (res: { confirm?: boolean; content?: string }) => {
+        if (!res?.confirm) { resolve(null); return; }
+        resolve(String(res.content || "").trim());
+      },
+      fail: () => resolve(null),
+    } as WechatMiniprogram.ShowModalOption);
+  });
 }

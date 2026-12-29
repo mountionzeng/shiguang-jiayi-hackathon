@@ -14,7 +14,9 @@ import {
   extractReadableEvidence,
   makeExternalAudioMaterial,
   makeExternalTextMaterial,
+  readOrPromptExternalText,
 } from "../miniprogram/services/xiaoyiExternalMaterial";
+import { clearPhotoAiConsent, requestPhotoAiConsent } from "../miniprogram/services/photoAiConsent";
 
 const filename = resolve("miniprogram/pages/book/book.ts");
 const nativeRequire = createRequire(filename);
@@ -30,6 +32,8 @@ function setupBook(overrides: {
   organizeCalls?: any[];
   captureError?: Error;
   captureEvidence?: Array<{ sourceId: string; kind: string; text: string }>;
+  readReturn?: boolean;
+  captionFail?: Error;
 } = {}) {
   const storage = new Map<string, any>();
   const organizeCalls = overrides.organizeCalls || [];
@@ -39,6 +43,12 @@ function setupBook(overrides: {
     Page: (value: any) => { definition = value; },
     require: (name: string) => {
       const value = nativeRequire(name);
+      if (name.endsWith("/services/xiaoyiExternalMaterial")) {
+        return {
+          ...value,
+          readOrPromptExternalText: async () => overrides.clipboard === undefined ? null : overrides.clipboard.trim(),
+        };
+      }
       if (name.endsWith("/services/memoryCapture")) {
         return {
           ...value,
@@ -66,6 +76,7 @@ function setupBook(overrides: {
             });
           },
           readCaptureMaterials: async (items: any[], onReceipt: (r: any) => void) => {
+            if (overrides.readReturn === false) return false;
             const next = {
               ...items[0],
               evidence: overrides.captureEvidence ?? [
@@ -102,9 +113,12 @@ function setupBook(overrides: {
           ...value,
           storyImageApi: {
             ...value.storyImageApi,
-            captionPhotos: async () => overrides.captionResult ?? {
-              aiGenerated: true,
-              caption: "一张泛黄的车票照片，上面写着1998年。",
+            captionPhotos: async () => {
+              if (overrides.captionFail) throw overrides.captionFail;
+              return overrides.captionResult ?? {
+                aiGenerated: true,
+                caption: "一张泛黄的车票照片，上面写着1998年。",
+              };
             },
           },
         };
@@ -207,6 +221,9 @@ test("共享 material-intake-bar 组件零 button，book 与 interview 双端统
   assert.ok(wxml.includes('bind:photo="addXiaoyiPhoto"'));
   assert.ok(wxml.includes('bind:file="pickXiaoyiMessageFile"'));
   assert.ok(wxml.includes('bindtap="organizeXiaoyiMaterials"'));
+  assert.ok(wxml.includes('id="xiaoyi-review-box"'));
+  assert.ok(wxml.includes('id="xiaoyi-draft-box"'));
+  assert.ok(wxml.includes("读图并帮我写"));
   const bookButtons = (wxml.match(/<button/g) || []).length;
   assert.ok(bookButtons <= 93, `book.wxml button 数量应 <= 93，实际为 ${bookButtons}`);
 
@@ -252,6 +269,9 @@ test("随手记支持粘贴文字素材、移除文字素材、切换录音", as
     Page: (value: any) => { definition = value; },
     require: (name: string) => {
       const value = interviewRequire(name);
+      if (name.endsWith("/services/xiaoyiExternalMaterial")) {
+        return { ...value, readOrPromptExternalText: async () => clipboardText.trim() };
+      }
       if (name.endsWith("/services/memoryCapture")) {
         return { ...value, storeCaptureDraft: async (draft: any) => { storedDraft = draft; } };
       }
@@ -276,7 +296,7 @@ test("随手记支持粘贴文字素材、移除文字素材、切换录音", as
 
   clipboardText = "   ";
   await page.pasteCaptureText();
-  assert.match(page.data.captureError, /剪贴板里还没有文字/);
+  assert.match(page.data.captureError, /还没有输入或粘贴文字/);
 
   clipboardText = "地铁上看到一句很有感触的话";
   await page.pasteCaptureText();
@@ -402,25 +422,90 @@ test("小忆帮写读图/语音后先停在可编辑核对框，确认后才让 
   assert.equal(page.data.xiaoyiExternalMaterials.length, 0);
 });
 
-test("读图服务未开放时降级为 captionPhotos 并仍停在核对框；网络失败保留原素材", async () => {
-  const notReadyErr = Object.assign(new Error("CAPTURE_NOT_READY"), { code: "CAPTURE_NOT_READY" });
-  const { page: fallbackPage, organizeCalls } = setupBook({ captureError: notReadyErr });
+test("readOrPromptExternalText 剪贴板失败或为空时回退到原生可粘贴弹窗，取消返回 null", async context => {
+  const prevWx = (globalThis as any).wx;
+  context.after(() => { (globalThis as any).wx = prevWx; });
+
+  // 1) 剪贴板有文字：直接返回，不弹框
+  let modalOpened = 0;
+  (globalThis as any).wx = {
+    getClipboardData: ({ success }: any) => success?.({ data: "  复制来的段落  " }),
+    showModal: () => { modalOpened += 1; },
+  };
+  assert.equal(await readOrPromptExternalText(), "复制来的段落");
+  assert.equal(modalOpened, 0);
+
+  // 2) 真机剪贴板隐私拒绝：弹出 editable modal 承接长按粘贴
+  (globalThis as any).wx = {
+    getClipboardData: ({ fail }: any) => fail?.({ errMsg: "getClipboardData:fail api scope is not declared in the privacy agreement" }),
+    showModal: (opts: any) => {
+      modalOpened += 1;
+      assert.equal(opts.editable, true);
+      opts.success?.({ confirm: true, content: "手动粘贴进来的文字" });
+    },
+  };
+  assert.equal(await readOrPromptExternalText(), "手动粘贴进来的文字");
+  assert.equal(modalOpened, 1);
+
+  // 3) 用户取消弹窗：返回 null
+  (globalThis as any).wx = {
+    getClipboardData: ({ success }: any) => success?.({ data: "" }),
+    showModal: (opts: any) => opts.success?.({ confirm: false }),
+  };
+  assert.equal(await readOrPromptExternalText(), null);
+});
+
+test("requestPhotoAiConsent 拒绝一次后不永久锁定，再次点击仍会重新询问", async context => {
+  const prevWx = (globalThis as any).wx;
+  clearPhotoAiConsent();
+  context.after(() => { (globalThis as any).wx = prevWx; clearPhotoAiConsent(); });
+
+  let prompts = 0;
+  (globalThis as any).wx = {
+    showModal: (opts: any) => {
+      prompts += 1;
+      opts.success?.({ confirm: prompts === 2 });
+    },
+  };
+  assert.equal(await requestPhotoAiConsent(1, "material-reading"), false);
+  assert.equal(await requestPhotoAiConsent(1, "material-reading"), true);
+  assert.equal(await requestPhotoAiConsent(1, "material-reading"), true, "同意后本轮复用，不重复弹窗");
+  assert.equal(prompts, 2);
+});
+
+test("读图非授权失败自动降级为 captionPhotos 并停在核对框；未授权不绕过；全失败保留原素材", async () => {
+  const readMissingErr = Object.assign(new Error("READ_TEXT_MISSING"), { code: "READ_TEXT_MISSING" });
+  const { page: fallbackPage, organizeCalls } = setupBook({ captureError: readMissingErr });
   fallbackPage.data.articleChatPhotos = [{ id: "photo-fb", path: "/saved/fb.jpg" }];
   await fallbackPage.organizeXiaoyiMaterials();
   assert.equal(organizeCalls.length, 0, "降级后仍先给用户核对");
-  assert.match(fallbackPage.data.xiaoyiReviewSource, /图片简述/);
+  assert.equal(fallbackPage.data.xiaoyiReviewSource, "图片内容识别");
   assert.ok(fallbackPage.data.xiaoyiReviewText.includes("一张泛黄的车票照片"));
+
+  // 用户拒绝读取授权时，绝不绕过授权去调 captionPhotos。
+  let captionCalled = false;
+  const { page: deniedPage } = setupBook({
+    readReturn: false,
+    captionFail: new Error("SHOULD_NOT_CALL_CAPTION"),
+  });
+  deniedPage.data.articleChatPhotos = [{ id: "photo-deny", path: "/saved/deny.jpg" }];
+  await deniedPage.organizeXiaoyiMaterials();
+  captionCalled = /SHOULD_NOT_CALL_CAPTION/.test(deniedPage.data.xiaoyiStatus);
+  assert.equal(captionCalled, false, "未授权时不得绕过授权调用 captionPhotos");
+  assert.match(deniedPage.data.xiaoyiStatus, /尚未授权读取图片或语音/);
+  assert.equal(deniedPage.data.articleChatPhotos.length, 1);
 
   const { page } = setupBook({
     clipboard: "备忘录里记下的旧事",
     captureError: new Error("网络暂不可用"),
+    captionFail: new Error("视觉服务暂不可用"),
   });
   await page.pasteXiaoyiMaterial();
   page.data.articleChatPhotos = [{ id: "photo-fail", path: "/saved/fail.jpg" }];
   await page.organizeXiaoyiMaterials();
   assert.equal(page.data.xiaoyiExternalMaterials.length, 1, "失败后保留文字素材");
   assert.equal(page.data.articleChatPhotos.length, 1, "失败后保留图片素材");
-  assert.match(page.data.xiaoyiStatus, /网络暂不可用/);
+  assert.match(page.data.xiaoyiStatus, /视觉服务暂不可用/);
 });
 
 test("随手记发完含图消息：已授权自动读图并出核对卡，未授权主动出读取按钮", async () => {

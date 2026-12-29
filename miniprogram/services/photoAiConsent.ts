@@ -13,7 +13,7 @@ export function clearPhotoAiConsent() {
  * 用户定：每次打开小程序问一次，同一次打开里不重复问；每次只发这次选中的照片。
  */
 export async function requestPhotoAiConsent(photoCount: number, purpose: PhotoAiConsentPurpose = "caption"): Promise<boolean> {
-  if (decisions[purpose] !== undefined) return decisions[purpose] === true;
+  if (decisions[purpose] === true) return true;
   const existing = pending.get(purpose);
   if (existing) return existing;
   const usage = purpose === "illustration-reference"
@@ -25,7 +25,10 @@ export async function requestPhotoAiConsent(photoCount: number, purpose: PhotoAi
     content: `会把这 ${photoCount} 张照片的压缩图发给腾讯云 TokenHub 上的 AI 服务，${usage}，不识别照片里的人是谁。服务商的日志留存政策仍适用。不同意就不会发送照片。`,
     confirmText: "允许",
     cancelText,
-    success: result => { decisions[purpose] = result.confirm; resolve(result.confirm); },
+    success: result => {
+      if (result.confirm) decisions[purpose] = true;
+      resolve(result.confirm);
+    },
     fail: () => resolve(false),
   }));
   pending.set(purpose, request);

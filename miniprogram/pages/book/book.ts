@@ -77,7 +77,7 @@ import { readCaptureMaterials, sendMemoryCapture, stageCaptureFiles, type Memory
 import {
   boundedBasisText, buildExternalMaterialTranscript, EXTERNAL_MATERIAL_INSTRUCTION,
   extractReadableEvidence, makeExternalAudioMaterial, makeExternalTextMaterial, MAX_EXTERNAL_MATERIALS,
-  type XiaoyiExternalMaterial,
+  readOrPromptExternalText, type XiaoyiExternalMaterial,
 } from "../../services/xiaoyiExternalMaterial";
 
 const FALLBACK_REASONS: Record<BiographyFallbackReason, string> = {
@@ -2948,6 +2948,7 @@ Page({
     const remain = MAX_EXTERNAL_MATERIALS - this.data.articleChatPhotos.length;
     if (remain <= 0) { this.setData({ xiaoyiStatus: `最多添加 ${MAX_EXTERNAL_MATERIALS} 张图片，先整理或移除几张。` }); return; }
     const key=this.articleChatLoadedKey;
+    this.setData({ pickingPhoto: true });
     try {
       const result=await new Promise<WechatMiniprogram.ChooseMediaSuccessCallbackResult>((resolve,reject)=>wx.chooseMedia({count:Math.min(3, remain),mediaType:['image'],sizeType:['compressed'],success:resolve,fail:reject}));
       if(!result.tempFiles.length || this.unloaded || key!==this.articleChatLoadedKey)return;
@@ -2958,12 +2959,14 @@ Page({
       }
       if (this.unloaded || key !== this.articleChatLoadedKey) return;
       this.setData({articleChatPhotos:[...this.data.articleChatPhotos,...saved].slice(-MAX_EXTERNAL_MATERIALS),
-        xiaoyiLengthPrompt:false,xiaoyiStatus:'已添加图片，点「结合全文整理成一句」即可提炼。'});
+        xiaoyiLengthPrompt:false,xiaoyiStatus:'已添加图片，点「读图并帮我写」或 ↑ 即可读取图片内容。'});
       this.saveArticleChat();
     } catch(error) {
       const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || '');
       if (/cancel/i.test(msg)) return;
       if (!this.unloaded && key === this.articleChatLoadedKey) this.setData({xiaoyiStatus:error instanceof Error?error.message:'这次没有添加图片'});
+    } finally {
+      if (!this.unloaded) this.setData({ pickingPhoto: false });
     }
   },
   removeXiaoyiPhoto(event: { currentTarget?: { dataset?: { id?: string } } }) {
@@ -2982,10 +2985,13 @@ Page({
     if (this.data.xiaoyiLoading) return;
     const key = this.articleChatLoadedKey;
     try {
-      const result = await new Promise<{ data: string }>((resolve, reject) =>
-        wx.getClipboardData({ success: resolve, fail: reject }));
-      if (this.unloaded || key !== this.articleChatLoadedKey) return;
-      const item = makeExternalTextMaterial(String(result?.data || ''));
+      const raw = await readOrPromptExternalText();
+      if (raw === null || this.unloaded || key !== this.articleChatLoadedKey) return;
+      if (!raw) {
+        this.setData({ xiaoyiStatus: '还没有输入或粘贴文字。' });
+        return;
+      }
+      const item = makeExternalTextMaterial(raw);
       this.setData({
         xiaoyiExternalMaterials: [...this.data.xiaoyiExternalMaterials, item].slice(-MAX_EXTERNAL_MATERIALS),
         xiaoyiLengthPrompt: false,
@@ -2993,10 +2999,8 @@ Page({
       });
       this.saveArticleChat();
     } catch (error) {
-      const msg = String((error as { errMsg?: string; message?: string })?.errMsg || (error as Error)?.message || '');
-      if (/cancel/i.test(msg)) return;
       if (!this.unloaded && key === this.articleChatLoadedKey) {
-        this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '剪贴板暂时无法读取，也可以直接粘贴到输入框。' });
+        this.setData({ xiaoyiStatus: error instanceof Error ? error.message : '暂时无法添加这段文字，也可以直接粘贴到输入框。' });
       }
     }
   },
@@ -3129,8 +3133,14 @@ Page({
           if (!active()) return;
           if (!receipt) throw new Error('素材暂未上传成功，原素材仍保留。');
           const savedReceipt = receipt;
-          await readCaptureMaterials([savedReceipt], updated => { receipt = updated; }, active);
+          const readOk = await readCaptureMaterials([savedReceipt], updated => { receipt = updated; }, active);
           if (!active()) return;
+          if (!readOk) {
+            throw Object.assign(
+              new Error('尚未授权读取图片或语音，请在弹窗中点「允许」，或到「我的 → 在线 AI 授权」开启后重试。'),
+              { code: 'CONSENT_DECLINED' },
+            );
+          }
           const extracted = extractReadableEvidence(receipt as MemoryCaptureReceipt);
           if (!extracted.text) {
             throw new Error(audioItems.length
@@ -3141,7 +3151,9 @@ Page({
           extractedText = extracted.text;
         } catch (mediaError) {
           const code = String((mediaError as { code?: string })?.code || '');
-          if (code === 'CAPTURE_NOT_READY' && chosenPhotos.length && !audioItems.length) {
+          // Fall back to vision captioning for any non-consent OCR/capture failure on photos
+          // (e.g., CAPTURE_NOT_READY, READ_TEXT_MISSING on scene photos, or uncertain status).
+          if (code !== 'CONSENT_DECLINED' && chosenPhotos.length && !audioItems.length) {
             const ids = chosenPhotos.map(photo => photo.id);
             await ensurePhotoUploads(ids);
             const fallback = await storyImageApi.captionPhotos({ photoIds: ids });
@@ -3149,7 +3161,7 @@ Page({
             if (!fallback.aiGenerated || !fallback.caption) {
               throw new Error(fallback.message || '这次没有读出图片内容，图片仍保留。');
             }
-            sourceLabel = '图片简述（读图识字暂未开放，请核对修改）';
+            sourceLabel = '图片内容识别';
             extractedText = fallback.caption;
           } else {
             throw mediaError;
@@ -3187,6 +3199,7 @@ Page({
         memoryType: 'note',
         writingMode: 'compose',
         articleContext: true,
+        articleLength: 'medium',
         basisText: boundedBasisText(this.xiaoyiContextText(), 500),
         writingInstruction: EXTERNAL_MATERIAL_INSTRUCTION,
       });
@@ -3233,6 +3246,7 @@ Page({
         memoryType: 'note',
         writingMode: 'compose',
         articleContext: true,
+        articleLength: 'medium',
         basisText: boundedBasisText(this.xiaoyiContextText(), 500),
         writingInstruction: EXTERNAL_MATERIAL_INSTRUCTION,
       });

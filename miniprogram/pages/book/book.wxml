@@ -429,7 +429,7 @@ module.exports = {status: status};
         <button class="xiaoyi-close" bindtap="closeXiaoyi">收起</button>
       </view>
       <view wx:if="{{article && !xiaoyiMessages.length && !xiaoyiDraftText}}" class="xiaoyi-welcome">{{xiaoyiWelcome}}</view>
-      <scroll-view class="xiaoyi-thread" scroll-y scroll-into-view="{{xiaoyiMessages[xiaoyiMessages.length - 1].id}}" wx:if="{{xiaoyiMessages.length || xiaoyiDraftText || xiaoyiReviewText}}">
+      <scroll-view class="xiaoyi-thread" scroll-y scroll-into-view="{{xiaoyiDraftText ? 'xiaoyi-draft-box' : xiaoyiReviewText ? 'xiaoyi-review-box' : xiaoyiMessages[xiaoyiMessages.length - 1].id}}" wx:if="{{xiaoyiMessages.length || xiaoyiDraftText || xiaoyiReviewText}}">
         <view id="{{item.id}}" class="xiaoyi-message xiaoyi-message-{{item.kind}}" wx:for="{{xiaoyiMessages}}" wx:key="id" selectable>
           <view class="xiaoyi-message-label" wx:if="{{item.label}}">{{item.label}}</view>
           <button wx:if="{{item.writingDocument}}" class="sentence-passage-choice" data-id="{{item.id}}" bindtap="openArticleDocument">{{item.writingDocument.title}} ›</button>
@@ -447,7 +447,7 @@ module.exports = {status: status};
             </block>
           </block>
         </view>
-      <view wx:if="{{xiaoyiReviewText}}" class="xiaoyi-review-box">
+      <view id="xiaoyi-review-box" wx:if="{{xiaoyiReviewText}}" class="xiaoyi-review-box">
         <view class="xiaoyi-message-label">{{xiaoyiReviewSource || '提取原文'}} · 请核对修改</view>
         <textarea class="xiaoyi-draft" hold-keyboard="{{true}}" disabled="{{xiaoyiLoading}}" value="{{xiaoyiReviewText}}" maxlength="4000" auto-height fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" bindinput="onXiaoyiReviewInput" bindkeyboardheightchange="onKeyboardHeight"></textarea>
         <view class="xiaoyi-review-actions">
@@ -456,7 +456,7 @@ module.exports = {status: status};
           <view class="xiaoyi-length-cancel" role="button" bindtap="discardXiaoyiReview">放弃</view>
         </view>
       </view>
-      <view wx:if="{{xiaoyiDraftText}}" class="xiaoyi-draft-box">
+      <view id="xiaoyi-draft-box" wx:if="{{xiaoyiDraftText}}" class="xiaoyi-draft-box">
         <view class="xiaoyi-message-label">小忆草稿，可以改</view>
         <textarea class="xiaoyi-draft" hold-keyboard="{{true}}" disabled="{{xiaoyiLoading}}" value="{{xiaoyiDraftText}}" maxlength="800" auto-height fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" bindinput="onXiaoyiDraftInput" bindkeyboardheightchange="onKeyboardHeight"></textarea>
 
@@ -474,7 +474,7 @@ module.exports = {status: status};
           <text class="xiaoyi-material-chip-label">{{item.label}}</text>
           <view class="xiaoyi-material-chip-del" role="button" aria-label="移除素材" data-id="{{item.id}}" bindtap="removeXiaoyiExternalMaterial">×</view>
         </view>
-        <view wx:if="{{article}}" class="xiaoyi-material-run" role="button" bindtap="organizeXiaoyiMaterials">结合全文整理成一句</view>
+        <view wx:if="{{article}}" class="xiaoyi-material-run" role="button" bindtap="organizeXiaoyiMaterials">{{articleChatPhotos.length ? '读图并帮我写' : '结合全文整理成一句'}}</view>
       </view>
       <view class="xiaoyi-composer">
         <textarea class="xiaoyi-answer" hold-keyboard="{{true}}" disabled="{{xiaoyiLoading && !article}}" value="{{xiaoyiAnswer}}" maxlength="{{article ? articleChatInputLimit : 500}}" auto-height fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" placeholder="想到什么就写什么，也可以用键盘语音输入…" bindinput="onXiaoyiAnswerInput" bindkeyboardheightchange="onKeyboardHeight"></textarea>
