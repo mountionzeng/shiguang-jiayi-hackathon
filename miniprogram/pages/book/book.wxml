@@ -456,15 +456,37 @@ module.exports = {status: status};
         <button class="xiaoyi-action xiaoyi-action-primary" bindtap="useXiaoyiDraft" disabled="{{xiaoyiLoading}}">把这段放进文章</button>
       </view>
       </scroll-view>
-      <view wx:if="{{articleChatPhotos.length}}" class="xiaoyi-materials">
-        <image wx:for="{{articleChatPhotos}}" wx:key="id" src="{{item.path}}" mode="aspectFill" />
-
+      <view wx:if="{{articleChatPhotos.length || xiaoyiExternalMaterials.length}}" class="xiaoyi-materials">
+        <view wx:for="{{articleChatPhotos}}" wx:key="id" class="xiaoyi-material-thumb">
+          <image src="{{item.path}}" mode="aspectFill" />
+          <view class="xiaoyi-material-remove" role="button" aria-label="移除图片" data-id="{{item.id}}" bindtap="removeXiaoyiPhoto">×</view>
+        </view>
+        <view wx:for="{{xiaoyiExternalMaterials}}" wx:key="id" class="xiaoyi-material-chip">
+          <text class="xiaoyi-material-chip-label">{{item.label}}</text>
+          <view class="xiaoyi-material-chip-del" role="button" aria-label="移除素材" data-id="{{item.id}}" bindtap="removeXiaoyiExternalMaterial">×</view>
+        </view>
+        <view wx:if="{{article}}" class="xiaoyi-material-run" role="button" bindtap="organizeXiaoyiMaterials">结合全文整理成一句</view>
       </view>
       <view class="xiaoyi-composer">
         <textarea class="xiaoyi-answer" hold-keyboard="{{true}}" disabled="{{xiaoyiLoading && !article}}" value="{{xiaoyiAnswer}}" maxlength="{{article ? articleChatInputLimit : 500}}" auto-height fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" placeholder="想到什么就写什么，也可以用键盘语音输入…" bindinput="onXiaoyiAnswerInput" bindkeyboardheightchange="onKeyboardHeight"></textarea>
         <button wx:if="{{article}}" class="xiaoyi-send" bindtap="askXiaoyiQuestion" aria-label="发送">↑</button>
       </view>
-      <article-length-picker value="{{articleLength}}" bind:pick="pickArticleLength" />
+      <view wx:if="{{article && !xiaoyiLengthPrompt}}" class="xiaoyi-intake" aria-label="添加外部素材">
+        <text class="xiaoyi-intake-label">外部素材</text>
+        <view class="xiaoyi-intake-actions">
+          <view class="xiaoyi-intake-pill" role="button" bindtap="pasteXiaoyiMaterial">粘贴文字</view>
+          <view class="xiaoyi-intake-pill {{xiaoyiRecording ? 'is-recording' : ''}}" role="button" bindtap="toggleXiaoyiAudio">{{xiaoyiRecording ? '停止录音' : '语音'}}</view>
+          <view class="xiaoyi-intake-pill" role="button" bindtap="addXiaoyiPhoto">图片</view>
+          <view class="xiaoyi-intake-pill" role="button" bindtap="pickXiaoyiMessageFile">文件</view>
+        </view>
+      </view>
+      <view wx:if="{{!article || xiaoyiLengthPrompt}}" class="xiaoyi-length-prompt">
+        <view wx:if="{{article && xiaoyiLengthPrompt}}" class="xiaoyi-length-head">
+          <text class="xiaoyi-length-tip">这次想生成多少字？点选后开始整理</text>
+          <view class="xiaoyi-length-cancel" role="button" bindtap="cancelXiaoyiLengthPrompt">取消</view>
+        </view>
+        <article-length-picker value="{{articleLength}}" bind:pick="pickArticleLength" />
+      </view>
       <view wx:if="{{!article}}" class="xiaoyi-message-label">这次怎么写（可不填）</view>
       <textarea wx:if="{{!article}}" class="xiaoyi-answer" hold-keyboard="{{true}}" disabled="{{xiaoyiLoading}}" value="{{xiaoyiWritingInstruction}}" maxlength="300" auto-height fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" placeholder="例如：像我平时说话，结尾停在那件小事上" bindinput="onXiaoyiWritingInstruction" bindkeyboardheightchange="onKeyboardHeight"></textarea>
       <generation-status wx:if="{{xiaoyiLoading}}" text="{{xiaoyiStatus || '小忆正在整理文字…'}}" />
