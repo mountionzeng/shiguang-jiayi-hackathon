@@ -4,7 +4,8 @@
   "usingComponents": {
     "generation-status": "/components/generation-status/generation-status",
     "article-length-picker": "/components/article-length-picker/article-length-picker",
-    "article-editor": "/components/article-editor/article-editor"
+    "article-editor": "/components/article-editor/article-editor",
+    "material-intake-bar": "/components/material-intake-bar/material-intake-bar"
   },
   "navigationStyle": "custom"
 }

@@ -236,11 +236,7 @@ page { height: 100%; overflow: hidden; }
 .xiaoyi-material-chip-label { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .xiaoyi-material-chip-del { flex:none;padding:0 4rpx;color:#68776c;font-size:24rpx;line-height:1; }
 .xiaoyi-material-run { flex:none;padding:8rpx 18rpx;font-size:23rpx;line-height:1.4;color:#fff;background:#416757;border-radius:999rpx;white-space:nowrap; }
-.xiaoyi-intake { flex:none;display:flex;align-items:center;gap:10rpx;margin-top:10rpx; }
-.xiaoyi-intake-label { flex:none;font-size:22rpx;color:#68776c;white-space:nowrap; }
-.xiaoyi-intake-actions { flex:1;min-width:0;display:flex;align-items:center;gap:8rpx;flex-wrap:wrap; }
-.xiaoyi-intake-pill { flex:none;padding:6rpx 16rpx;font-size:23rpx;line-height:1.4;color:#416757;background:#f2f4ee;border:1rpx solid #d4ddd3;border-radius:999rpx;white-space:nowrap; }
-.xiaoyi-intake-pill.is-recording { color:#fff;background:#b64f44;border-color:#b64f44; }
+material-intake-bar { flex:none; }
 .xiaoyi-length-prompt { flex:none;margin-top:8rpx; }
 .xiaoyi-length-head { display:flex;align-items:center;justify-content:space-between;margin-bottom:4rpx; }
 .xiaoyi-length-tip { font-size:22rpx;color:#527c6c; }

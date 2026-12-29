@@ -471,15 +471,15 @@ module.exports = {status: status};
         <textarea class="xiaoyi-answer" hold-keyboard="{{true}}" disabled="{{xiaoyiLoading && !article}}" value="{{xiaoyiAnswer}}" maxlength="{{article ? articleChatInputLimit : 500}}" auto-height fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" placeholder="想到什么就写什么，也可以用键盘语音输入…" bindinput="onXiaoyiAnswerInput" bindkeyboardheightchange="onKeyboardHeight"></textarea>
         <button wx:if="{{article}}" class="xiaoyi-send" bindtap="askXiaoyiQuestion" aria-label="发送">↑</button>
       </view>
-      <view wx:if="{{article && !xiaoyiLengthPrompt}}" class="xiaoyi-intake" aria-label="添加外部素材">
-        <text class="xiaoyi-intake-label">外部素材</text>
-        <view class="xiaoyi-intake-actions">
-          <view class="xiaoyi-intake-pill" role="button" bindtap="pasteXiaoyiMaterial">粘贴文字</view>
-          <view class="xiaoyi-intake-pill {{xiaoyiRecording ? 'is-recording' : ''}}" role="button" bindtap="toggleXiaoyiAudio">{{xiaoyiRecording ? '停止录音' : '语音'}}</view>
-          <view class="xiaoyi-intake-pill" role="button" bindtap="addXiaoyiPhoto">图片</view>
-          <view class="xiaoyi-intake-pill" role="button" bindtap="pickXiaoyiMessageFile">文件</view>
-        </view>
-      </view>
+      <material-intake-bar
+        wx:if="{{article && !xiaoyiLengthPrompt}}"
+        recording="{{xiaoyiRecording}}"
+        disabled="{{xiaoyiLoading}}"
+        bind:paste="pasteXiaoyiMaterial"
+        bind:audio="toggleXiaoyiAudio"
+        bind:photo="addXiaoyiPhoto"
+        bind:file="pickXiaoyiMessageFile"
+      />
       <view wx:if="{{!article || xiaoyiLengthPrompt}}" class="xiaoyi-length-prompt">
         <view wx:if="{{article && xiaoyiLengthPrompt}}" class="xiaoyi-length-head">
           <text class="xiaoyi-length-tip">这次想生成多少字？点选后开始整理</text>

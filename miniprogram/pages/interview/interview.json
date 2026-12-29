@@ -2,6 +2,7 @@
   "navigationBarTitleText": "回忆采访",
   "usingComponents": {
     "generation-status": "/components/generation-status/generation-status",
-    "article-length-picker": "/components/article-length-picker/article-length-picker"
+    "article-length-picker": "/components/article-length-picker/article-length-picker",
+    "material-intake-bar": "/components/material-intake-bar/material-intake-bar"
   }
 }

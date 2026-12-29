@@ -1,0 +1,6 @@
+.intake-bar { display:flex; align-items:center; gap:10rpx; margin-top:10rpx; }
+.intake-label { flex:none; font-size:22rpx; color:#68776c; white-space:nowrap; }
+.intake-actions { flex:1; min-width:0; display:flex; align-items:center; gap:8rpx; flex-wrap:wrap; }
+.intake-pill { flex:none; padding:6rpx 16rpx; font-size:23rpx; line-height:1.4; color:#416757; background:#f2f4ee; border:1rpx solid #d4ddd3; border-radius:999rpx; white-space:nowrap; }
+.intake-pill.is-recording { color:#fff; background:#b64f44; border-color:#b64f44; }
+.intake-pill.is-off { opacity:.55; }
