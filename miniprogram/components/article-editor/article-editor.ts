@@ -6,7 +6,7 @@ Component({
   options: { multipleSlots: true },
   properties: { audioAtTop: {type:Boolean,value:false}, playingAudioId: {type:String,value:''}, playingAudioState: {type:String,value:'idle'}, compact: {type:Boolean,value:false}, keyboardHeight: {type:Number,value:0}, adjustPosition: {type:Boolean,value:true}, backdrop: {type:String,value:''}, chapter: { type: Object, value: {} }, paths: { type: Object, value: {} as Record<string,string> }, width: { type: Number, value: 320 }, sentenceReview: { type: Object, value: undefined as SentenceReview | undefined },
     /** 按 blockId 的一行版本小字「今天 · 第 5 版 ›」；只在选中块下方显示。 */ blockInfo: { type: Object, value: {} as Record<string,string> } },
-  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, lastTouchY: null as number | null, reorder: null as { id: string; kind: 'text' | 'image' | 'audio'; startY: number; lastY: number; offsetY: number; startScrollTop: number | null; currentScrollTop: number; fromIndex: number; targetIndex: number; displayItems: Array<{ id: string; kind: 'text' | 'image' | 'audio' }>; rects: Array<{ id: string; top: number; bottom: number; mid: number; height: number }>; chapter: ArticleChapter } | null, reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', reorderEndedAt: 0, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
+  data: { mergeIds: [] as string[], mergeMenu: '', multiSelect: false, focusRequest: '', selectionCursor: -1, editingBlock: '', caretCursor: null as number | null, caretRequest: 0, textHeights: {} as Record<string, { key: string; height: number }>, imageSelection: undefined as Promise<{ start: number; end: number } | null> | undefined, current: null as ArticleChapter | null, gesture: null as {id:string;resize:boolean;x:number;y:number;chapter:ArticleChapter} | null, lastTouchY: null as number | null, pickedId: '', reorder: null as { id: string; kind: 'text' | 'image' | 'audio'; startY: number; lastY: number; offsetY: number; startScrollTop: number | null; currentScrollTop: number; moved: boolean; viaCover: boolean; fromIndex: number; targetIndex: number; displayItems: Array<{ id: string; kind: 'text' | 'image' | 'audio' }>; rects: Array<{ index: number; id: string; top: number; bottom: number; mid: number; height: number }>; chapter: ArticleChapter } | null, reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', reorderEndedAt: 0, pages: [] as any[], selected: '', flash: '', focused: '', scale: 1, note: '' },
   lifetimes: { detached() { this.data.editingBlock = ''; this.data.caretRequest++; if (this.data.reorder) this.cancelReorder(); } },
   observers: {
     sentenceReview(review: SentenceReview | null) {
@@ -42,9 +42,9 @@ Component({
         }
         if (current?.id !== chapter.id) {
           this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
-          if (this.data.reorder) { this.data.reorder = null; this.triggerEvent('reorderstate', { active: false }); }
+          if (this.data.reorder || this.data.pickedId) { this.data.reorder = null; this.triggerEvent('reorderstate', { active: false, picked: false, lockScroll: false }); }
           // Do not emit back into the parent while its chapter update is running.
-          this.setData({mergeIds:[],mergeMenu:'',multiSelect:false,selected:'',focused:'',focusRequest:'',selectionCursor:-1,reorderId:'',reorderOffsetY:0,reorderDropId:'',reorderDropEdge:''});
+          this.setData({mergeIds:[],mergeMenu:'',multiSelect:false,selected:'',focused:'',focusRequest:'',selectionCursor:-1,pickedId:'',reorderId:'',reorderOffsetY:0,reorderDropId:'',reorderDropEdge:''});
         }
         this.data.textHeights = {};
         this.data.current = articleChapter(chapter);
@@ -201,10 +201,12 @@ Component({
     },
     clear(options?: {preserveMerge?: boolean}) {
       if (options?.preserveMerge && this.data.multiSelect) {this.dismissKeyboard();return;}
+      this.data.reorder = null;
+      this.triggerEvent('reorderstate', { active: false, picked: false, lockScroll: false });
       this.triggerEvent('selectmodule',{id:''});
       this.triggerEvent('multiselect',{blockIds:[],active:false});
       this.data.editingBlock = ''; this.data.caretCursor = null; this.data.caretRequest++;
-      this.setData({ mergeIds: [], mergeMenu: '', multiSelect: false, selected: '', focused: '', focusRequest: '', selectionCursor: -1 });
+      this.setData({ mergeIds: [], mergeMenu: '', multiSelect: false, selected: '', focused: '', focusRequest: '', selectionCursor: -1, pickedId: '', reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '' });
     },
     /** 把某个文字块指给用户看：选中它、短暂高亮，并告诉页面它在哪，让正文滚过去。 */
     showBlock(blockId: string) {
@@ -243,7 +245,10 @@ Component({
       const also = selected?.kind === 'text' && selected.blockId ? selected.blockId as string : '';
       this.startMultiSelect(block, also === block ? '' : also);
     },
-    startReorder(event: WechatMiniprogram.TouchEvent, forcedY?: number) {
+    startPickedDrag(event: WechatMiniprogram.TouchEvent) {
+      this.startReorder(event, undefined, true);
+    },
+    startReorder(event: WechatMiniprogram.TouchEvent, forcedY?: number, viaCover = false) {
       const clientY = typeof forcedY === 'number' && Number.isFinite(forcedY)
         ? forcedY
         : this.touchClientY(event as WechatMiniprogram.TouchEvent & { detail?: { y?: number } });
@@ -254,12 +259,12 @@ Component({
       const fromIndex = modules.findIndex((item: any) => item.id === id);
       if (modules.length < 2 || fromIndex < 0) return;
       const displayItems = modules.map((item: any) => ({ id: item.id as string, kind: item.kind as 'text' | 'image' | 'audio' }));
-      const drag = { id, kind: displayItems[fromIndex].kind, startY: clientY, lastY: clientY, offsetY: 0, startScrollTop: null as number | null, currentScrollTop: 0, fromIndex, targetIndex: fromIndex, displayItems, rects: [] as Array<{ id: string; top: number; bottom: number; mid: number; height: number }>, chapter };
+      const drag = { id, kind: displayItems[fromIndex].kind, startY: clientY, lastY: clientY, offsetY: 0, startScrollTop: null as number | null, currentScrollTop: 0, moved: false, viaCover, fromIndex, targetIndex: fromIndex, displayItems, rects: [] as Array<{ index: number; id: string; top: number; bottom: number; mid: number; height: number }>, chapter };
       this.data.reorder = drag;
-      this.setData({ selected: id, reorderId: id, reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', focused: '' });
-      this.triggerEvent('reorderstate', { active: true, clientY });
+      this.setData({ selected: id, pickedId: viaCover ? id : '', reorderId: id, reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', focused: '' });
+      this.triggerEvent('reorderstate', { active: true, picked: false, lockScroll: !viaCover, clientY });
       try { wx.hideKeyboard?.(); } catch { /* Optional cleanup. */ }
-      try { wx.vibrateShort?.({ type: 'light' }); } catch { /* Optional tactile cue. */ }
+      if (!viaCover) { try { wx.vibrateShort?.({ type: 'light' }); } catch { /* Optional tactile cue. */ } }
       const query = this.createSelectorQuery();
       modules.forEach((item: any) => query.select(`#article-module-${item.id}`).boundingClientRect());
       query.exec(results => {
@@ -267,10 +272,10 @@ Component({
         const rects = modules.map((item: any, index: number) => {
           const rect = results[index] as { top: number; height: number } | null;
           if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.height)) return null;
-          return { id: item.id, top: rect.top, bottom: rect.top + rect.height, mid: rect.top + rect.height / 2, height: rect.height };
-        });
-        if (rects.some(item => !item)) return;
-        drag.rects = rects as typeof drag.rects;
+          return { index, id: item.id, top: rect.top, bottom: rect.top + rect.height, mid: rect.top + rect.height / 2, height: rect.height };
+        }).filter((item): item is { index: number; id: string; top: number; bottom: number; mid: number; height: number } => !!item);
+        if (!rects.length) return;
+        drag.rects = rects;
         this.applyReorderPosition();
       });
     },
@@ -297,22 +302,24 @@ Component({
     updateReorderTarget(clientY: number) {
       const drag = this.data.reorder;
       if (!drag || !drag.rects.length) return { reorderDropId: '', reorderDropEdge: '' };
-      let targetIndex = drag.fromIndex;
-      if (clientY > drag.rects[drag.fromIndex].mid) {
-        for (let i = drag.fromIndex + 1; i < drag.rects.length; i++) {
-          if (clientY > drag.rects[i].mid) targetIndex = i;
+      const originPos = drag.rects.findIndex(item => item.index === drag.fromIndex);
+      if (originPos < 0) return { reorderDropId: '', reorderDropEdge: '' };
+      let target = drag.rects[originPos];
+      if (clientY > drag.rects[originPos].mid) {
+        for (let i = originPos + 1; i < drag.rects.length; i++) {
+          if (clientY > drag.rects[i].mid) target = drag.rects[i];
           else break;
         }
-      } else if (clientY < drag.rects[drag.fromIndex].mid) {
-        for (let i = drag.fromIndex - 1; i >= 0; i--) {
-          if (clientY < drag.rects[i].mid) targetIndex = i;
+      } else if (clientY < drag.rects[originPos].mid) {
+        for (let i = originPos - 1; i >= 0; i--) {
+          if (clientY < drag.rects[i].mid) target = drag.rects[i];
           else break;
         }
       }
-      drag.targetIndex = targetIndex;
+      drag.targetIndex = target.index;
       return {
-        reorderDropId: targetIndex !== drag.fromIndex ? drag.rects[targetIndex].id : '',
-        reorderDropEdge: targetIndex > drag.fromIndex ? 'after' : targetIndex < drag.fromIndex ? 'before' : '',
+        reorderDropId: target.index !== drag.fromIndex ? target.id : '',
+        reorderDropEdge: target.index > drag.fromIndex ? 'after' : target.index < drag.fromIndex ? 'before' : '',
       };
     },
     moveReorder(event: WechatMiniprogram.TouchEvent) {
@@ -321,40 +328,76 @@ Component({
       const clientY = event?.touches?.[0]?.clientY ?? event?.changedTouches?.[0]?.clientY;
       if (typeof clientY !== 'number' || !Number.isFinite(clientY)) return;
       drag.lastY = clientY;
+      if (Math.abs(clientY - drag.startY) >= 10 || Math.abs(drag.offsetY) >= 10) drag.moved = true;
       this.applyReorderPosition();
-      this.triggerEvent('reorderstate', { active: true, clientY });
+      this.triggerEvent('reorderstate', { active: true, picked: false, lockScroll: !drag.viaCover, clientY });
+    },
+    enterPickup(id: string) {
+      this.data.reorder = null;
+      this.data.lastTouchY = null;
+      this.setData({ pickedId: id, selected: id, reorderId: id, reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '' });
+      this.triggerEvent('reorderstate', { active: false, picked: true, lockScroll: false });
+    },
+    pauseReorderDrag() {
+      const drag = this.data.reorder;
+      if (!drag) return;
+      if (drag.targetIndex !== drag.fromIndex) { this.endReorder(); return; }
+      this.enterPickup(drag.id);
+    },
+    commitReorderMove(chapter: ArticleChapter, id: string, kind: 'text' | 'image' | 'audio', displayItems: Array<{ id: string; kind: 'text' | 'image' | 'audio' }>, fromIndex: number, toIndex: number) {
+      let targetIndex = toIndex;
+      if (kind !== 'audio') {
+        const reordered = displayItems.slice();
+        const [moved] = reordered.splice(fromIndex, 1);
+        reordered.splice(toIndex, 0, moved);
+        const contentOnly = reordered.filter(item => item.kind !== 'audio');
+        targetIndex = contentOnly.findIndex(item => item.id === id);
+      }
+      this.data.current = reorderArticleModule(chapter, id, targetIndex);
+      this.data.textHeights = {};
+      this.setData({ pickedId: '', reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '', selected: id, flash: id }, () => this.render());
+      setTimeout(() => { if (this.data.flash === id) this.setData({ flash: '' }); }, 1400);
+      this.publish();
+    },
+    placePickedAt(event: WechatMiniprogram.TouchEvent) {
+      const targetId = String(event.currentTarget.dataset.id || '');
+      const pickedId = this.data.pickedId;
+      const chapter = this.data.current;
+      if (!pickedId || !targetId || pickedId === targetId || !chapter) { this.cancelReorder(); return; }
+      const modules = (this.data.pages as any[]).flatMap(page => page.modules).filter((item: any) => item.kind === 'text' || item.kind === 'image' || item.kind === 'audio');
+      const displayItems = modules.map((item: any) => ({ id: item.id as string, kind: item.kind as 'text' | 'image' | 'audio' }));
+      const fromIndex = displayItems.findIndex(item => item.id === pickedId);
+      const toIndex = displayItems.findIndex(item => item.id === targetId);
+      if (fromIndex < 0 || toIndex < 0) { this.cancelReorder(); return; }
+      this.data.reorder = null;
+      this.data.reorderEndedAt = Date.now();
+      this.data.lastTouchY = null;
+      this.triggerEvent('reorderstate', { active: false, picked: false, lockScroll: false });
+      this.commitReorderMove(chapter, pickedId, displayItems[fromIndex].kind, displayItems, fromIndex, toIndex);
     },
     endReorder() {
       const drag = this.data.reorder;
       if (!drag) return;
-      this.data.reorder = null;
-      this.data.reorderEndedAt = Date.now();
-      this.data.lastTouchY = null;
-      this.triggerEvent('reorderstate', { active: false });
-      const reset = { reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '' };
       if (drag.targetIndex !== drag.fromIndex) {
-        let targetIndex = drag.targetIndex;
-        if (drag.kind !== 'audio') {
-          const reordered = drag.displayItems.slice();
-          const [moved] = reordered.splice(drag.fromIndex, 1);
-          reordered.splice(drag.targetIndex, 0, moved);
-          const contentOnly = reordered.filter(item => item.kind !== 'audio');
-          targetIndex = contentOnly.findIndex(item => item.id === drag.id);
-        }
-        this.data.current = reorderArticleModule(drag.chapter, drag.id, targetIndex);
-        this.data.textHeights = {};
-        this.setData({ ...reset, selected: drag.id }, () => this.render());
-        this.publish();
-      } else {
-        this.setData(reset);
+        this.data.reorder = null;
+        this.data.reorderEndedAt = Date.now();
+        this.data.lastTouchY = null;
+        this.triggerEvent('reorderstate', { active: false, picked: false, lockScroll: false });
+        this.commitReorderMove(drag.chapter, drag.id, drag.kind, drag.displayItems, drag.fromIndex, drag.targetIndex);
+        return;
       }
+      if (!drag.moved && !drag.viaCover) {
+        this.enterPickup(drag.id);
+        return;
+      }
+      this.cancelReorder();
     },
     cancelReorder() {
-      if (!this.data.reorder) return;
+      if (!this.data.reorder && !this.data.pickedId && !this.data.reorderId) return;
       this.data.reorder = null;
       this.data.lastTouchY = null;
-      this.setData({ reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '' });
-      this.triggerEvent('reorderstate', { active: false });
+      this.setData({ pickedId: '', reorderId: '', reorderOffsetY: 0, reorderDropId: '', reorderDropEdge: '' });
+      this.triggerEvent('reorderstate', { active: false, picked: false, lockScroll: false });
     },
     /** Enter multi-select from the top bar; the current single block joins first so 单选→多选 is one tap. */
     startMultiSelect(block?: string, alsoBlock?: string) {

@@ -296,8 +296,9 @@ module.exports = {status: status};
       <text wx:if="{{birdHintActive}}" class="article-bird-label" aria-hidden="true">AI 帮写</text>
     </button>
     <view class="article-dock-tools">
-      <block wx:if="{{multiSelect || excerptText || excerptSavedId}}">
-        <block wx:if="{{!multiSelect || multiSelectIds.length}}">
+      <block wx:if="{{reorderingPicked || multiSelect || excerptText || excerptSavedId}}">
+        <text wx:if="{{reorderingPicked}}" class="article-dock-hint">拖动这块，或滑动后点目标位置</text>
+        <block wx:elif="{{!multiSelect || multiSelectIds.length}}">
           <button class="excerpt-action-main" catchtouchstart="onExcerptAction" disabled="{{saving || memorizingExcerpt}}">{{excerptSavedId ? '放进别的书的一章' : (multiSelect && multiSelectIds.length > 1 ? '合并（' + multiSelectIds.length + ' 块）' : (memorizingExcerpt ? '正在拆…' : '拆成记忆'))}}</button>
           <view wx:if="{{!excerptSavedId && (!multiSelect || multiSelectIds.length === 1)}}" class="excerpt-action-sub" bindtap="openExcerptImage" role="button" aria-label="转图片">转图片</view>
           <view class="excerpt-action-more" bindtap="openMoreActions" role="button" aria-label="其它操作">⋯</view>
