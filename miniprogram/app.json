@@ -1,26 +1,62 @@
 {
   "pages": [
     "pages/index/index",
-    "pages/me/me",
-    "pages/personal-memory/personal-memory",
-    "pages/account-link/account-link",
-    "pages/profiles/profiles",
     "pages/archive/archive",
     "pages/stories/stories",
-    "pages/story-migration/story-migration",
     "pages/recall/recall",
-    "pages/interview/interview",
-    "pages/invite/invite",
     "pages/room/room",
-    "pages/review/review",
-    "pages/book/book",
-    "pages/story-cover/story-cover"
+    "pages/book/book"
   ],
   "subPackages": [
     {
       "root": "pages/story-images",
       "name": "story-images",
       "pages": ["story-images"]
+    },
+    {
+      "root": "pages/interview",
+      "name": "interview",
+      "pages": ["interview"]
+    },
+    {
+      "root": "pages/invite",
+      "name": "invite",
+      "pages": ["invite"]
+    },
+    {
+      "root": "pages/me",
+      "name": "me",
+      "pages": ["me"]
+    },
+    {
+      "root": "pages/story-cover",
+      "name": "story-cover",
+      "pages": ["story-cover"]
+    },
+    {
+      "root": "pages/profiles",
+      "name": "profiles",
+      "pages": ["profiles"]
+    },
+    {
+      "root": "pages/story-migration",
+      "name": "story-migration",
+      "pages": ["story-migration"]
+    },
+    {
+      "root": "pages/review",
+      "name": "review",
+      "pages": ["review"]
+    },
+    {
+      "root": "pages/personal-memory",
+      "name": "personal-memory",
+      "pages": ["personal-memory"]
+    },
+    {
+      "root": "pages/account-link",
+      "name": "account-link",
+      "pages": ["account-link"]
     },
     {
       "root": "packages/story-sharing",

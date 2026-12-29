@@ -59,3 +59,27 @@ test("路线 A：网页作品复用原 book/story-images/room，视频页独立�
   assert.equal(page.data.notice, "暂未同步，请下拉重试。");
   assert.doesNotMatch(page.data.notice, /-501000|cloudbase|FUNCTIONS_INVOCATION_FAILED/);
 });
+
+test("room.ts normalizes story-websync to story-web for unified film permissions and readWebWork retries transient -501000", async () => {
+  const roomTs = readFileSync("miniprogram/pages/room/room.ts", "utf8");
+  assert.ok(roomTs.includes("webRefOf(rawStoryId) || rawStoryId"), "room.ts must pass webRef to <book-people> so film grants stay enabled");
+  assert.ok(!roomTs.includes("pendingWebRef"), "room.ts must drop dead pendingWebRef sync branch");
+  const bookTs = readFileSync("miniprogram/pages/book/book.ts", "utf8");
+  assert.ok(bookTs.includes("const peopleId = webRefOf(this.data.storyId) || this.data.storyId"), "book.ts must route people entry using webRefOf");
+
+  const { readWebWork } = await import("../miniprogram/services/webShelf");
+  const ref = "story-web-2-" + "b".repeat(32);
+  let attempts = 0;
+  (globalThis as any).wx = {
+    cloud: {
+      callFunction: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error("errCode: -501000 FUNCTIONS_INVOCATION_FAILED");
+        return { result: { status: "ok", title: "满城", chapters: [] } };
+      },
+    },
+  };
+  const result = await readWebWork(ref, "read");
+  assert.equal(attempts, 2);
+  assert.equal(result.title, "满城");
+});

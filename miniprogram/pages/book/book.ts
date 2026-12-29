@@ -1,5 +1,5 @@
 import { friendlyWebError, isWebWork, webRefOf, workPath } from "../../services/webShelf";
-import { ensureWebWorkSynced, pushChapterToWeb } from "../../services/webWorkSync";
+import { ensureWebWorkSynced, pullWebWorkUpdates, pushChapterToWeb } from "../../services/webWorkSync";
 import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
@@ -559,6 +559,7 @@ Page({
   },
 
   pendingWebRef: "",
+  webSyncedStoryIds: new Set<string>(),
   mailboxBookId: "", mailboxBookToken: "", bookFilmEpoch: 0, mailboxBookEpoch: 0, mailboxBookHidden: false, mailboxReceiveAttempted: false,
   filmPollTimer: 0 as unknown as ReturnType<typeof setTimeout>,
   filmTouch: null as { x: number; y: number } | null,
@@ -944,6 +945,7 @@ Page({
       void this.openBookFilm();
       return;
     }
+    this.webSyncedStoryIds = new Set<string>();
     if (isWebWork(options.storyId || "")) {
       this.pendingWebRef = options.storyId!;
     }
@@ -1013,7 +1015,10 @@ Page({
       success:result=>{if(result.confirm && !this.unloaded) {
         if(retryLoad) this.retryLoad();
         else if(retrySave) void this.saveCurrentArticle();
-        else if(openPrefs) wx.navigateTo({ url: `/pages/room/room?storyId=${encodeURIComponent(this.data.storyId)}` });
+        else if(openPrefs) {
+          const peopleId = webRefOf(this.data.storyId) || this.data.storyId;
+          wx.navigateTo({ url: `/pages/room/room?storyId=${encodeURIComponent(peopleId)}` });
+        }
       }}});
   },
   updateViewport(height?: number) {
@@ -1136,6 +1141,7 @@ Page({
     this.setData({ reorderingModule: !!event.detail?.active });
   },
   onHide() {
+    this.webSyncedStoryIds.clear();
     this.releaseTypingPosition();
     this.clearFilmPoll();
     if (this.data.bookFilmOpen && this.data.bookFilm) wx.createVideoContext("book-film-player").pause();
@@ -1235,12 +1241,20 @@ Page({
         throw new Error(friendlyWebError(error, "暂时无法同步这部网页作品，请重试。"));
       }
       this.pendingWebRef = "";
+      this.webSyncedStoryIds.add(syncedId);
       this.requestedStoryKey = syncedId;
       this.requestedStoryExplicit = true;
       nextState = undefined;
       saveCurrentStoryId(syncedId);
     }
     const candidateStoryId = this.requestedStoryKey || loadCurrentStoryId();
+    let webPullConflict = false;
+    if (candidateStoryId && webRefOf(candidateStoryId) && !this.articlePending && !this.webSyncedStoryIds.has(candidateStoryId)) {
+      this.webSyncedStoryIds.add(candidateStoryId);
+      const pulled = await pullWebWorkUpdates(candidateStoryId);
+      if (pulled.status === "updated") nextState = undefined;
+      else if (pulled.status === "conflict") webPullConflict = true;
+    }
     // The preceding shelf read already authenticated this exact one-time
     // navigation. Reuse its account scope for the local-draft key; direct
     // links still revalidate before they access any locally stored draft.
@@ -1392,6 +1406,7 @@ Page({
       modeNote: story?.sourcePolicyRequired ? "你收到的故事，修改会保存在这份副本中。" : story ? (story.writingMode === "creative" ? "直接写，没思路时点小鸟。" : "点击正文就能写。") : "可以直接编辑。",
       stale: !!current.draft && current.sourceFingerprint !== (story ? storySourceFingerprint(state, story.id) : personalBookSourceFingerprint(state, member.id)),
       history: projection ? [] : manuscriptHistory(state, bookId), historyLoading: false, storageLabel: roomDataModeLabel(), loadError: "",
+      ...(webPullConflict ? { articleStatus: "网页端有更新，已保留你的本地正文，可对照后再保存" } : {}),
       ...this.chapterData(),
     });
     this.bookImagesReady = images.then(result => {
@@ -2298,7 +2313,10 @@ Page({
       case "received-materials": this.openReceivedMaterials(); break;
       case "audio": this.openAudioStory(); break;
       case "invite": if(this.data.storyId)wx.navigateTo({url:'/packages/story-sharing/pages/invite/index?storyId='+encodeURIComponent(this.data.storyId)}); break;
-      case "people": if(this.data.storyId)wx.navigateTo({url:'/pages/room/room?storyId='+encodeURIComponent(this.data.storyId)}); break;
+      case "people": if(this.data.storyId) {
+        const peopleId = webRefOf(this.data.storyId) || this.data.storyId;
+        wx.navigateTo({url:'/pages/room/room?storyId='+encodeURIComponent(peopleId)});
+      } break;
       case "share-card":
         if (!await this.allArticlesSynced()) return;
         if(this.data.storyId)wx.navigateTo({url:'/packages/story-sharing/pages/card/index?storyId='+encodeURIComponent(this.data.storyId)}); break;

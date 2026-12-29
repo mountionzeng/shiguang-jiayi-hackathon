@@ -27,17 +27,28 @@ export function workPath(ref: string, target: "read" | "updates" | "images" | "m
 
 type WebWorkData = {
   status: string; unread?: boolean; title: string; text: string; version: number; scope?: string;
-  chapters: Array<{id: number; title: string; version: number}>;
+  chapters: Array<{id: number; title: string; version: number; scope?: string}>;
   assets: Array<{id: string; kind: string; url?: string; label?: string}>;
 };
+const TRANSIENT_WEB_ERROR = /-501000|FUNCTIONS_INVOCATION_FAILED|bridge_timeout|bridge_unavailable|bridge_response_aborted|ECONNRESET|ETIMEDOUT|socket hang up/i;
+const waitMs = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
 export async function readWebWork(ref: string, op: "read" | "media" | "chapter" | "unread", chapterId?: number) {
   if (!isWebWork(ref)) throw new Error("作品地址无效");
   const command = { ref, op, ...(op === "chapter" ? {chapterId} : {}) };
   let result: unknown;
-  try {
-    result = (await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace", command}})).result;
-  } catch (error) {
-    throw new Error(friendlyWebError(error));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      result = (await wx.cloud.callFunction({name:"drinkingTimeBridge",data:{action:"mailboxWorkspace", command}})).result;
+      break;
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error || "");
+      if (attempt === 0 && TRANSIENT_WEB_ERROR.test(raw)) {
+        await waitMs(250);
+        continue;
+      }
+      throw new Error(friendlyWebError(error));
+    }
   }
   const work = result as WebWorkData;
   if (work?.status !== "ok") throw new Error("暂时无法读取这部作品，请重试");

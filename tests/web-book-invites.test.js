@@ -271,3 +271,40 @@ test("only an author can retain a selected export and a downgrade stops new copi
     ],
   ]);
 });
+
+test("webBook allows zero-chapter video-only works in inviteManage", async () => {
+  const { call } = setup({
+    webRead: async () => ({ status: "ok", title: "纯视频", chapters: [] }),
+  });
+  const managed = await call("owner", "inviteManage", { storyId, includePeople: true });
+  assert.equal(managed.story.title, "纯视频");
+  assert.deepEqual(managed.chapters.map((c) => c.id), [video]);
+});
+
+test("webBookClient retries idempotent read once on transient error and never retries write", async () => {
+  const { webBookClient } = require("../cloudfunctions/storyBooks/webBookClient");
+  const env = {
+    STORY_WEB_PEOPLE_ENABLED: "true",
+    DRINKING_TIME_BRIDGE_BASE_URL: "https://example.invalid",
+    STORY_WEB_PEOPLE_SECRET: "s".repeat(32),
+  };
+  let readAttempts = 0;
+  const clientRead = webBookClient(env, async () => {
+    readAttempts++;
+    if (readAttempts === 1) throw new Error("bridge_timeout");
+    return { status: "ok" };
+  }, 0);
+  assert.deepEqual(await clientRead.webRead({ APPID: "wx", OPENID: "u" }, { op: "read" }), { status: "ok" });
+  assert.equal(readAttempts, 2);
+
+  let writeAttempts = 0;
+  const clientWrite = webBookClient(env, async () => {
+    writeAttempts++;
+    throw new Error("bridge_timeout");
+  }, 0);
+  await assert.rejects(
+    clientWrite.webRead({ APPID: "wx", OPENID: "u" }, { op: "write" }),
+    { code: "STORY_ACCESS_NOT_READY" },
+  );
+  assert.equal(writeAttempts, 1);
+});
