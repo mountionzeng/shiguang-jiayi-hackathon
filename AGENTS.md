@@ -9,6 +9,15 @@
 - 先固定部署代码提交，再记录函数名、环境、提交与验证结果。仅显示 Active 不代表源码与本地一致；需要时下载比对业务源码。未经授权不得开启发布/权限开关。
 - 局部测试使用 `npm run test:files -- tests/具体文件.test.js`；完整检查使用 `npm run check`。`npm test -- 文件名` 不会排除脚本内的全量测试。
 
+## 段落时间记录与诚实上界规范（2026-12-29）
+
+所有段落（`blockId`）时间的写入与展示必须遵守 [段落时间记录与诚实上界规范](docs/architecture/block-timestamp-policy.md)：
+
+- **单一权威来源**：段落时间仅来自不可变的 `story_chapter_edits` 回执；严禁用 `story.updatedAt` 或 `current.revision.savedAt` 覆盖未改动旧段落。
+- **全写入路径必记账**：凡是向 `biography_drafts` 写入新修订的入口（`article.js`、`flow.js`、`copies.js`、`chapterPackage.js`、`collaboration.js`、`returns.js`、`collabSync.js`），进入事务前必须调用 `await repo.ensureCollection?.('story_chapter_edits')`，并通过 `cloudfunctions/storyBooks/blockTimestamps.js` 记录逐块回执。
+- **诚实上界（`timeBefore: true`）**：无法确证原始创建/修改时间的旧段落或跨端导入段落，不得冒充精确时间或虚构版号（`version: 0, versionKnown: false`），必须标记 `timeBefore: true`，界面展示为 `某某时间之前` / `建立于 <时间> 之前` / `已有内容`。
+- **不变性**：调整顺序、排版改动、无变化保存不得刷新未改动段落时间；`timeBefore: true` 记录不与精确编辑合并。
+
 ## 正文编辑回归保护（2026-12-24）
 
 用户确认开发版 `0.1.1224b` 解决了输入后文字上跳。本机标签 `editor-stable-0.1.1224b` 指向原始提交 `0ef3f74ee601ffc803ef3369dd6f722c6be725bf`。后续功能从包含这次修复的最新 main 开始，已有工作树先核对差异，避免旧版整包覆盖。

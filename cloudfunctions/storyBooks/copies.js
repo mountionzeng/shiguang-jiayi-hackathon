@@ -4,6 +4,8 @@ const {getOwnerMemberId}=require('./memoryExports');
 const {approveOutgoingText}=require('./outgoingText');
 const {revisionAttribution}=require('./revisionAttribution');
 const {relationshipPrefs}=require('./updatePrefs');
+const {moduleChanges}=require('./article');
+const {initialChapterChanges,readSourceChapterBlockTimes,filterTrackedChanges}=require('./blockTimestamps');
 const crypto=require('node:crypto');
 const core=require('./core');
 const {FAMILY_ID,assertSpaceOwner,identityError}=require('./identity');
@@ -81,13 +83,21 @@ async function loadCopySource(tx,ctx,input){
 async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTicket,approveText}={}){
   const input=normalize(raw),stamp=now();
   await assertSpaceOwner(repo,ctx);
+  await repo.ensureCollection?.('story_chapter_edits');
   const completed=await repo.get('story_copies',copyKeys(ctx,input).copyId);
   let approvedSnapshot;
   let ownerMemberId='owner';
+  let sourceBlockTimes=new Map();
   if(!completed){
     const source=await loadCopySource(repo,ctx,input);
     const materials=await storyMaterials(repo,source,'copy');
     if(materials.memories.length)ownerMemberId=await getOwnerMemberId(repo,ctx.familyId) || 'owner';
+    sourceBlockTimes=await readSourceChapterBlockTimes(repo,{
+      sourceFamilyId:input.sourceFamilyId,
+      sourceStoryId:source.source.id,
+      selectedChapters:source.selected,
+      fallbackAt:source.sourceRevision.savedAt||stamp,
+    });
     const sourceIntro=typeof source.sourceRevision.draft?.introduction==='string'?source.sourceRevision.draft.introduction:'';
     await approveOutgoingText(approveText,ctx,source.source.bookTitle||source.source.title,[...source.selected,...(sourceIntro?[{title:'内容简介',content:[{text:sourceIntro}]}]:[]),...materials.memories.map(m=>({title:m.title,content:[{text:m.text}]}))]);
     approvedSnapshot=digest([source.source.bookTitle||source.source.title,sourceIntro,source.selected,materials.digest]);
@@ -138,7 +148,7 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
     }
     const nameId=docId(ctx.familyId,core.hash(story.title)),name=await tx.get('story_names',nameId);
     if(name && name.storyId!==story.id)throw error('DUPLICATE_TITLE','已有同名故事，请换一个名称');
-    const receipts=[],receivedSources=[];
+    const receipts=[],receivedSources=[],copyReceipts=[];
     const authorNames=await ownNamesByPrincipal(tx,[space.principalId]);
     const ownerSenderName=authorNames.get(space.principalId) || (typeof sourceFamily.protagonistName==='string' && sourceFamily.protagonistName.trim() ? sourceFamily.protagonistName.trim().slice(0,30) : FALLBACK_SENDER);
     const copiedPhoto=key=>media?.assets.find(asset=>asset.sourcePhotoId===key)?.photoId;
@@ -160,20 +170,33 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
         sourceRevisionId:sourceRevision.id,sourceChapterId:chapter.id,sourceOwnerPrincipalId:space.principalId,
         senderName:senderName(sourceContext.invitation,ctx.principalId),
         senderMemberId:senderMemberId(grant.invitationId)});
+      const atByDestBlockId=new Map();
+      const srcTimes=sourceBlockTimes?.get(chapter.id);
+      const fallbackMeta={at:sourceRevision.savedAt||stamp,timeBefore:true};
       const content=chapter.content.flatMap((block,index)=>{
-        if(typeof block.text==='string')return [{text:block.text,blockId:'block-'+digest([copyId,chapter.id,index]),sourceIds:[sourceId]}];
+        const destId='block-'+digest([copyId,chapter.id,index]);
+        const meta=srcTimes?.get(block.blockId)||fallbackMeta;
+        if(typeof block.text==='string'){atByDestBlockId.set(destId,meta);return [{text:block.text,blockId:destId,sourceIds:[sourceId]}];}
         const photoId=copiedPhoto(block.photoId);
-        return photoId?[{photoId,blockId:'block-'+digest([copyId,chapter.id,index]),sourceIds:[sourceId]}]:[];
+        if(photoId){atByDestBlockId.set(destId,meta);return [{photoId,blockId:destId,sourceIds:[sourceId]}];}
+        return [];
       });
       const backdropPhotoId=chapter.backdropImageId?copiedPhoto('backdrop:'+chapter.id):undefined;
-      if(backdropPhotoId)content.unshift({photoId:backdropPhotoId,blockId:'block-'+digest([copyId,chapter.id,'backdrop']),sourceIds:[sourceId]});
+      if(backdropPhotoId){
+        const backdropBlockId='block-'+digest([copyId,chapter.id,'backdrop']);
+        atByDestBlockId.set(backdropBlockId,fallbackMeta);
+        content.unshift({photoId:backdropPhotoId,blockId:backdropBlockId,sourceIds:[sourceId]});
+      }
       const inheritedCover=chapter.packageCoverAssetId?chapter.packageAssets?.[chapter.packageCoverAssetId]?.photoId:'';
       const cover=materials.coverKey || inheritedCover;
       const coverPhotoId=cover?copiedPhoto(cover):undefined;
       const blockMap=new Map(chapter.content.map((b,i)=>[b.blockId,'block-'+digest([copyId,chapter.id,i])]));
       const audioModules=(chapter.audioModules || []).map(m=>({...m,afterBlockId:blockMap.get(m.afterBlockId)||m.afterBlockId}));
-      base.chapters.push({id:destinationChapterId,title:chapter.title,...(audioModules.length?{audioModules}:{}),memoryIds:(chapter.memoryIds || []).map(id=>memoryMap.get(id)).filter(Boolean),
-        ...(coverPhotoId?{packageCoverAssetId:'cover',packageAssets:{cover:{photoId:coverPhotoId,aiGenerated:!!materials.coverKey}}}:{}),content});
+      const destChapter={id:destinationChapterId,title:chapter.title,...(audioModules.length?{audioModules}:{}),memoryIds:(chapter.memoryIds || []).map(id=>memoryMap.get(id)).filter(Boolean),
+        ...(coverPhotoId?{packageCoverAssetId:'cover',packageAssets:{cover:{photoId:coverPhotoId,aiGenerated:!!materials.coverKey}}}:{}),content};
+      base.chapters.push(destChapter);
+      const initChanges=initialChapterChanges(destChapter,{atByBlockId:atByDestBlockId,defaultAt:sourceRevision.savedAt||stamp,defaultTimeBefore:true});
+      if(initChanges.length)copyReceipts.push([destinationChapterId,initChanges]);
     }
     const pendingPolicies=new Map(receipts),policyReader={get:(table,id)=>table==='story_source_policies' && pendingPolicies.has(id)?pendingPolicies.get(id):tx.get(table,id)};
     // Validate the resulting graph, not just its parents: adding a receipt must
@@ -206,6 +229,13 @@ async function commitCopy(repo,ctx,raw,{now=()=>new Date().toISOString(),mediaTi
     }
     for(const [id,receipt] of receipts)await tx.set('story_source_policies',id,receipt);
     await tx.set('biography_drafts',docId(ctx.familyId,revisionId),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision});
+    for(const [destinationChapterId,changes] of copyReceipts){
+      await tx.set('story_chapter_edits','copy-init-'+digest([copyId,destinationChapterId]),{
+        familyId:ctx.familyId,principalId:space.principalId,storyId:story.id,
+        chapterId:destinationChapterId,revisionId,sourceRevisionId:sourceRevision.id,
+        createdAt:stamp,origin:'copy',changes,
+      });
+    }
     await tx.set('story_names',nameId,{familyId:ctx.familyId,storyId:story.id,title:story.title});
     await tx.set('stories',targetId,story);
     const invite=sourceContext.invitation;
@@ -232,6 +262,7 @@ function normalizeAppend(input){
 async function appendOwnExperience(repo,ctx,raw,{now=()=>new Date().toISOString()}={}){
   const input=normalizeAppend(raw),stamp=now();
   const operationId='copy-edit-'+digest([ctx.principalId,input.requestId]),fingerprint=digest(input);
+  await repo.ensureCollection?.('story_chapter_edits');
   return repo.transaction(async tx=>{
     await assertSpaceOwner(tx,ctx);
     const family=await tx.get('families',ctx.familyId);
@@ -247,14 +278,23 @@ async function appendOwnExperience(repo,ctx,raw,{now=()=>new Date().toISOString(
     const current=await loadRevision(tx,ctx.familyId,story);
     const base=protectedDraft(current.draft,{familyId:ctx.familyId,storyId:story.id,revisionId:current.id},true);
     if(!base.chapters.some(chapter=>chapter.content.some(block=>block.sourceIds.length)))throw protocolError();
+    const beforeChapter=base.chapters.find(c=>c.id===input.chapterId);
     const draft=applyBlockEdits(base,[{action:'appendOwn',chapterId:input.chapterId,text:input.text}],{
       familyId:ctx.familyId,storyId:story.id,requestId:input.requestId,
     });
+    const afterChapter=draft.chapters.find(c=>c.id===input.chapterId);
     core.validateDraft(draft,story);assertBounded(draft);
     const revisionId='revision-'+digest([operationId,story.id]);
     if(await tx.get('biography_drafts',docId(ctx.familyId,revisionId)))conflict();
     const revision={...await revisionAttribution(tx,ctx,'补充文字'),id:revisionId,storyId:story.id,memberId:'',kind:'version',label:'补充我的经历',savedAt:stamp,sourceFingerprint:'',draft};
     await tx.set('biography_drafts',docId(ctx.familyId,revisionId),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision});
+    const tracked=beforeChapter&&afterChapter?filterTrackedChanges(moduleChanges(beforeChapter,afterChapter)):[];
+    if(tracked.length){
+      await tx.set('story_chapter_edits','copy-append-'+digest([operationId,input.chapterId]),{
+        familyId:ctx.familyId,principalId:ctx.principalId,storyId:story.id,
+        chapterId:input.chapterId,revisionId,sourceRevisionId:input.revisionId,createdAt:stamp,changes:tracked,
+      });
+    }
     await tx.set('stories',docId(ctx.familyId,story.id),{...story,version:story.version+1,currentRevisionId:revisionId,updatedAt:stamp});
     await tx.set('story_copy_edits',operationId,{familyId:ctx.familyId,principalId:ctx.principalId,status:'complete',fingerprint,
       storyId:story.id,baseRevisionId:input.revisionId,chapterId:input.chapterId,revisionId,createdAt:stamp});

@@ -1,5 +1,6 @@
 const {revisionAttribution,draftSummary,summarizeChanges}=require('./revisionAttribution');
 const {moduleChanges}=require('./article');
+const {diffDraftChapterChanges}=require('./blockTimestamps');
 const {evaluateStoryAccess,grantIdFor}=require('./access');
 const core = require('./core');
 const { measurePerformance } = require('./performance');
@@ -582,10 +583,12 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
         return {ok:true,storyId};
       });
     }
-    const next=core.apply(previous,input,now()), story=core.activeStory(next,input.storyId,true);
+    const stamp=now();
+    const next=core.apply(previous,input,stamp), story=core.activeStory(next,input.storyId,true);
     const before=previous.stories.find(s=>s.id===story.id);
     const newRevision=next.manuscriptRevisions?.find(r=>r.id===story.currentRevisionId && !(previous.manuscriptRevisions || []).some(old=>old.id===r.id));
     if (newRevision) assertLegacyWritable(story,newRevision.draft);
+    if (newRevision) await repo.ensureCollection?.('story_chapter_edits');
     const imageRefs=newRevision ? new Set(newRevision.draft.chapters.flatMap(c=>[...(c.backdropImageId?[c.backdropImageId]:[]),...c.content.flatMap(i=>i.photoId?.startsWith('photo-ai-')?[ctx.familyId+'_img_'+i.photoId.slice(9)]:[])])) : new Set();
     return repo.transaction(async tx=>{
       const family=await tx.get('families',ctx.familyId);
@@ -646,6 +649,16 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
       const previousDraft=previous.manuscriptRevisions?.find(r=>r.id===before?.currentRevisionId)?.draft;
       if(newRevision)Object.assign(newRevision,await revisionAttribution(tx,ctx,newRevision.kind==='restore'?'恢复历史版本':draftSummary(previousDraft,newRevision.draft)));
       if(newRevision)await tx.set('biography_drafts',docId(ctx.familyId,newRevision.id),{familyId:ctx.familyId,storyId:story.id,draftType:'story-revision',revision:newRevision});
+      if(newRevision){
+        const chapterEdits=diffDraftChapterChanges(previousDraft,newRevision.draft);
+        for(const edit of chapterEdits){
+          await tx.set('story_chapter_edits','flow-edit-'+core.hash(opId+'|'+edit.chapterId),{
+            familyId:ctx.familyId,principalId:ctx.principalId||'',storyId:story.id,
+            chapterId:edit.chapterId,revisionId:newRevision.id,sourceRevisionId:before?.currentRevisionId||'',
+            createdAt:newRevision.savedAt||stamp,changes:edit.changes,
+          });
+        }
+      }
       await tx.set('stories',docId(ctx.familyId,story.id),story);
       if (core.isEmptyStoryCreate(input) && family.storyBooks?.status!=='active') {
         await tx.set('families',ctx.familyId,{...family,independentStoryVersion:(family.independentStoryVersion || 0)+1});

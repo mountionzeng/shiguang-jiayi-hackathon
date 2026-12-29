@@ -277,3 +277,44 @@ test('查看更早的修改时仍按当前入口过滤，不把别的段落带�
   assert.equal(calls[1].blockId, 'block-aaa', '追溯更早一窗仍只读这一块');
   assert.equal(calls[1].before, '2026-12-24T08:00:00.000Z');
 });
+
+test('上界时间诚实展示为「某某时间之前」，不冒充精确编辑时间或版号', async t => {
+  const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
+  t.after(() => Object.assign(globals, previous));
+  globals.getApp = () => ({ globalData: { cloudReady: true } });
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, d = now.getDate();
+  const at = (yr: number, mo: number, dy: number, h = 12) => new Date(yr, mo - 1, dy, h).toISOString();
+  const yesterday = new Date(y, m - 1, d - 1);
+  assert.equal(formatStoryBriefTime(now.toISOString(), true), '今天之前');
+  assert.equal(formatStoryBriefTime(at(yesterday.getFullYear(), yesterday.getMonth() + 1, yesterday.getDate()), true), '昨天之前');
+  if (d > 2) assert.equal(formatStoryBriefTime(at(y, m, 1), true), '1日之前');
+  const otherMonth = m > 1 ? m - 1 : m + 1;
+  assert.equal(formatStoryBriefTime(at(y, otherMonth, 8, 10), true), otherMonth + '月之前');
+  assert.equal(formatStoryBriefTime(at(y - 1, 6, 12, 10), true), '去年之前');
+  assert.equal(formatStoryBriefTime(at(y - 2, 3, 20, 10), true), (y - 2) + '年之前');
+  assert.equal(formatStoryBriefTime('', true), '');
+  assert.match(formatStoryLocalTime('2026-12-26T05:12:31.393Z', true), / 之前$/);
+  assert.equal(formatStoryLocalTime('', true), '');
+
+  const receivedAt = at(y, m, d > 3 ? d - 3 : 1, 13);
+  const expectedBrief = formatStoryBriefTime(receivedAt, true);
+  globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
+    field('block-dai', {
+      established: false,
+      earliestAt: receivedAt,
+      earliestBy: '岱',
+      earliestBySelf: false,
+      earliestTimeBefore: true,
+      version: 0,
+      versionKnown: false,
+      latest: { at: receivedAt, by: '岱', bySelf: false, action: 'added', before: '', after: '旧段落', revisionId: 'rev-1', version: 0, timeBefore: true },
+      changes: [{ at: receivedAt, by: '岱', bySelf: false, action: 'added', before: '', after: '旧段落', revisionId: 'rev-1', version: 0, timeBefore: true }],
+    }),
+  ], hasMore: false, nextBefore: '' } }) } };
+  const page = await loadStoryFieldHistory('story-dai', 'chapter-wo');
+  const item = page.fields[0];
+  assert.equal(item.selfLine, '岱 · ' + expectedBrief + ' ›');
+  assert.match(item.establishedText!, /^建立于 .* 之前$/);
+  assert.equal(item.latestText, expectedBrief + ' · 岱 · 已有内容');
+  assert.match(item.changes[0].headText!, /^最早可查记录 · .* 之前 · 岱 · 已有内容$/);
+});

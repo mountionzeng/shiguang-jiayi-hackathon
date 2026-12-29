@@ -304,6 +304,7 @@ async function decideCollabUpdate(repo, ctx, event, { canaryFamilies, approveTex
   }
 
   const stamp = now();
+  await repo.ensureCollection?.('story_chapter_edits');
   return repo.transaction(async tx => {
     await assertSpaceOwner(tx, ctx);
     const retry = await tx.get('story_operations', opId);

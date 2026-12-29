@@ -653,6 +653,8 @@ test('编辑副本里的其他段落后，未编辑的原作者旧段落仍保�
   const srcA = summaryA.fields.find(item => item.key === srcBlock);
   assert.equal(srcA.latest.at, receivedAt);
   assert.equal(srcA.latest.by, '岱');
+  assert.equal(srcA.latest.timeBefore, true, '无逐块回执的旧段落必须标记为上界时间');
+  assert.equal(srcA.earliestTimeBefore, true);
 
   // Scenario B: even without story_source_policies, fallback uses earliest revision savedAt, never today's revision.
   f.tables.delete('story_source_policies:' + sourceId);
@@ -665,4 +667,261 @@ test('编辑副本里的其他段落后，未编辑的原作者旧段落仍保�
   const summaryB = await friendCall('history', { storyId: 'story-copy-time', chapterId: 'chapter-one', blocksOnly: 1 });
   assert.equal(summaryB.fields.find(item => item.key === srcBlock).latest.at, '2026-12-24T03:00:00.000Z');
   assert.equal(summaryB.fields.find(item => item.key === ownBlock).latest.at, '2026-12-24T03:00:00.000Z');
+  assert.equal(summaryB.fields.find(item => item.key === srcBlock).latest.timeBefore, true);
+  assert.equal(summaryB.fields.find(item => item.key === ownBlock).latest.timeBefore, true);
+});
+
+test('receiveTextCopy 继承源块精确回执时间；源块无回执时记诚实上界，后续编辑变为精确时间', async () => {
+  const { resolveStoryIdentity } = require('../cloudfunctions/storyBooks/identity');
+  const { receiveTextCopy } = require('../cloudfunctions/storyBooks/copies');
+  const { saveArticle } = require('../cloudfunctions/storyBooks/article');
+  const { grantIdFor } = require('../cloudfunctions/storyBooks/access');
+  const core = require('../cloudfunctions/storyBooks/core');
+  const f = fixture();
+  const owner = f.account('owner');
+  const friend = f.account('friend');
+  f.tables.get('user_accounts:' + owner.accountId).displayName = '岱';
+  f.tables.get('user_accounts:' + friend.accountId).displayName = 'Jane';
+  const ownerCtx = await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'owner' }, { bootstrapAppId: 'wx-original' });
+  const friendCtx = await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'friend' }, { bootstrapAppId: 'wx-original' });
+  const service = createStoryService(f.repo, { accessEnabled: true, rulesReady: true, bootstrapAppId: 'wx-original' });
+  const ownerPrincipalId = ownerCtx.principalId;
+  const friendPrincipalId = friendCtx.principalId;
+  await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'create', storyId: 'story-origin', title: '岱', writingMode: 'objective', requestId: 'create-origin-1' });
+  const bExact = 'block-' + '1'.repeat(64);
+  const bLegacy = 'block-' + '2'.repeat(64);
+  const srcCreatedAt = '2026-12-20T08:00:00.000Z';
+  const srcSavedAt = '2026-12-25T10:00:00.000Z';
+  const copyAt = '2026-12-26T05:12:31.393Z';
+  const editAt = '2026-12-29T09:00:00.000Z';
+  const originKey = 'stories:family_owner_story-origin';
+  const originChapters = [{
+    id: 'chapter-origin',
+    title: '我',
+    memoryIds: [],
+    content: [
+      { blockId: bExact, text: '有精确回执的段落' },
+      { blockId: bLegacy, text: '无回执的历史段落' },
+    ],
+  }];
+  f.tables.set(originKey, {
+    ...f.tables.get(originKey),
+    version: 2,
+    currentRevisionId: 'revision-origin-2',
+    updatedAt: srcSavedAt,
+  });
+  f.tables.set('biography_drafts:family_owner_revision-origin-2', {
+    familyId: 'family_owner',
+    storyId: 'story-origin',
+    draftType: 'story-revision',
+    revision: {
+      id: 'revision-origin-2',
+      storyId: 'story-origin',
+      savedAt: srcSavedAt,
+      draft: {
+        title: '岱',
+        introduction: '',
+        chapters: originChapters,
+        ...core.flatten(originChapters),
+        sourceCount: 0,
+        generatedAt: srcSavedAt,
+        generationMode: 'local-demo',
+      },
+    },
+  });
+  f.tables.set('story_chapter_edits:article-origin-1', {
+    familyId: 'family_owner',
+    storyId: 'story-origin',
+    chapterId: 'chapter-origin',
+    revisionId: 'revision-origin-1',
+    principalId: ownerPrincipalId,
+    createdAt: srcCreatedAt,
+    changes: [{ kind: 'text', action: 'added', blockId: bExact, before: '', after: '有精确回执的段落' }],
+  });
+  f.tables.set('story_grants:' + grantIdFor('family_owner', 'story-origin', friendPrincipalId), {
+    familyId: 'family_owner',
+    storyId: 'story-origin',
+    principalId: friendPrincipalId,
+    ownerPrincipalId,
+    status: 'active',
+    version: 1,
+    scope: { type: 'chapters', chapterIds: ['chapter-origin'] },
+    permissions: { read: true, copy: true, forward: false, publish: false, edit: false },
+  });
+
+  const copied = await receiveTextCopy(f.repo, friendCtx, {
+    sourceFamilyId: 'family_owner',
+    sourceStoryId: 'story-origin',
+    sourceRevisionId: 'revision-origin-2',
+    chapterIds: ['chapter-origin'],
+    requestId: 'receive-copy-ts-1',
+    target: { mode: 'new', storyId: 'story-dest', title: '岱' },
+  }, { now: () => copyAt, approveText: async () => true });
+
+  const destRev = f.tables.get('biography_drafts:family_friend_' + copied.revisionId).revision;
+  const destChapter = destRev.draft.chapters[0];
+  const destExactId = destChapter.content[0].blockId;
+  const destLegacyId = destChapter.content[1].blockId;
+  const hist1 = await service({ APPID: 'wx-original', OPENID: 'friend' }, { action: 'history', storyId: 'story-dest', chapterId: copied.firstChapterId, blocksOnly: 1 });
+  const exactField = hist1.fields.find(item => item.key === destExactId);
+  const legacyField = hist1.fields.find(item => item.key === destLegacyId);
+  assert.equal(exactField.established, true, '源块有精确回执时副本保留建立状态');
+  assert.equal(exactField.establishedAt, srcCreatedAt, '源块精确时间被保留');
+  assert.equal(exactField.latest.timeBefore, undefined);
+  assert.equal(legacyField.established, false, '源块无回执时不虚构建立时间');
+  assert.equal(legacyField.earliestTimeBefore, true);
+  assert.equal(legacyField.latest.at, srcSavedAt, '回退到源修订保存时间作为上界，而非复制时刻');
+  assert.equal(legacyField.latest.timeBefore, true);
+  assert.equal(legacyField.version, 0);
+  assert.equal(legacyField.versionKnown, false);
+
+  // 编辑无回执的旧段落：latest 转为精确修改时间，earliestTimeBefore 保持 true
+  const layout = ids => ({ canvas: { width: 900, height: 1200 }, settings: { fontId: 'default', style: 'plain', texture: 'none', textureSeed: 1, includeCover: false, bodyTextureAssetId: null },
+    pages: [{ label: '1', modules: ids.map((id, i) => ({ id: 'm' + i, kind: 'text', bind: { blockId: id }, rect: { x: 40, y: 40 + i * 150, width: 800, height: 120 }, fontSize: 42, contentWidth: 800, contentHeight: 120, alignment: 'start' })) }] });
+  await saveArticle(f.repo, friendCtx, {
+    requestId: 'request-edit-legacy-1',
+    storyId: 'story-dest',
+    revisionId: copied.revisionId,
+    expectedVersion: 1,
+    chapter: {
+      id: copied.firstChapterId,
+      title: destChapter.title,
+      packageAssets: {},
+      layout: layout([destExactId, destLegacyId]),
+      content: [
+        { blockId: destExactId, text: '有精确回执的段落' },
+        { blockId: destLegacyId, text: '我补充修改后的句子' },
+      ],
+    },
+  }, { approveImage: async () => true, now: () => editAt });
+  const hist2 = await service({ APPID: 'wx-original', OPENID: 'friend' }, { action: 'history', storyId: 'story-dest', chapterId: copied.firstChapterId, blocksOnly: 1 });
+  const legacyAfter = hist2.fields.find(item => item.key === destLegacyId);
+  assert.equal(legacyAfter.earliestTimeBefore, true, '最初时间仍是上界');
+  assert.equal(legacyAfter.latest.at, editAt, '最新修改为精确服务端时间');
+  assert.equal(legacyAfter.latest.timeBefore, undefined);
+  assert.equal(legacyAfter.versionKnown, false, '起源未知时不冒称完整版号');
+  const exactAfter = hist2.fields.find(item => item.key === destExactId);
+  assert.equal(exactAfter.establishedAt, srcCreatedAt, '未改动的另一段不受影响');
+});
+
+test('flow.js / chapterPackage / collaboration / returns 均在事务前 init 并写入逐块回执', async () => {
+  const { resolveStoryIdentity } = require('../cloudfunctions/storyBooks/identity');
+  const { importChapterPackage, reviseReceivedChapter } = require('../cloudfunctions/storyBooks/chapterPackage');
+  const { editAuthorizedChapter } = require('../cloudfunctions/storyBooks/collaboration');
+  const { sendOwnReturn, decideReturn } = require('../cloudfunctions/storyBooks/returns');
+  const { grantIdFor } = require('../cloudfunctions/storyBooks/access');
+  const core = require('../cloudfunctions/storyBooks/core');
+  const f = fixture();
+  f.account('owner');
+  f.account('friend');
+  const ownerCtx = await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'owner' }, { bootstrapAppId: 'wx-original' });
+  const friendCtx = await resolveStoryIdentity(f.repo, { APPID: 'wx-original', OPENID: 'friend' }, { bootstrapAppId: 'wx-original' });
+  const ownerPrincipalId = f.tables.get('story_principal_spaces:family_owner').principalId;
+  const friendPrincipalId = f.tables.get('story_principal_spaces:family_friend').principalId;
+  const service = createStoryService(f.repo, { accessEnabled: true, rulesReady: true, bootstrapAppId: 'wx-original', now: () => '2026-12-28T01:00:00.000Z' });
+
+  // 1. flow.js save writes flow-edit- receipt for valid blockId
+  await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'create', storyId: 'story-flow', title: '整稿', writingMode: 'objective', requestId: 'create-flow-1' });
+  const bFlow = 'block-' + 'a'.repeat(64);
+  const flowStory = f.tables.get('stories:family_owner_story-flow');
+  const flowChapters = [{ id: 'chapter-flow', title: '第一章', memoryIds: [], content: [{ blockId: bFlow, text: '整稿第一段' }] }];
+  const flowRev = {
+    id: 'revision-flow-1',
+    storyId: 'story-flow',
+    memberId: '',
+    kind: 'version',
+    label: '保存',
+    savedAt: '2026-12-28T01:00:00.000Z',
+    sourceFingerprint: '',
+    expectedStoryVersion: flowStory.version,
+    draft: {
+      title: '整稿',
+      introduction: '',
+      chapters: flowChapters,
+      ...core.flatten(flowChapters),
+      sourceCount: 0,
+      generatedAt: '2026-12-28T01:00:00.000Z',
+      generationMode: 'local-demo',
+    },
+  };
+  await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'save', storyId: 'story-flow', expectedVersion: flowStory.version, expectedRevisionId: flowStory.currentRevisionId || '', revision: flowRev, requestId: 'save-flow-1' });
+  const flowHist = await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'history', storyId: 'story-flow', chapterId: 'chapter-flow', blocksOnly: 1 });
+  assert.equal(flowHist.fields.find(item => item.key === bFlow).established, true);
+
+  // 2. chapterPackage import writes pkg-init- with timeBefore:true; revise writes exact changed receipt
+  const bPkg = 'block-' + 'b'.repeat(64);
+  const pkgLayout = { canvas: { width: 900, height: 1200 }, settings: { fontId: 'default', style: 'plain', texture: 'none', textureSeed: 1, includeCover: false, bodyTextureAssetId: null },
+    pages: [{ label: '1', modules: [{ id: 'm0', kind: 'text', bind: { blockId: bPkg }, rect: { x: 40, y: 40, width: 800, height: 120 }, fontSize: 42, contentWidth: 800, contentHeight: 120, alignment: 'start' }] }] };
+  const imported = await importChapterPackage(f.repo, ownerCtx, {
+    requestId: 'import-ts-01',
+    target: { mode: 'new', storyId: 'story-pkg-ts', title: '章节包' },
+    chapter: { id: 'chapter-pkg-ts', title: '一', containsAiText: false, content: [{ blockId: bPkg, text: '包内原文\n' }] },
+    layout: pkgLayout, packageId: 'cp_ts0000001', lineage: { rootPackageId: 'cp_ts0000001', parentPackageId: null },
+    assets: [], assetPhotos: {}, coverAssetId: null, senderName: '小满',
+  }, { now: () => '2026-12-26T05:00:00.000Z', approveText: async () => true, approveImage: async () => true });
+  const pkgHist1 = await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'history', storyId: 'story-pkg-ts', chapterId: imported.chapterId, blocksOnly: 1 });
+  assert.equal(pkgHist1.fields.find(item => item.key === bPkg).latest.timeBefore, true);
+  assert.equal(pkgHist1.fields.find(item => item.key === bPkg).established, false);
+  await reviseReceivedChapter(f.repo, ownerCtx, {
+    requestId: 'revise-ts-01', storyId: 'story-pkg-ts', revisionId: imported.revisionId,
+    expectedVersion: 1, chapterId: imported.chapterId, edits: [{ blockId: bPkg, text: '修订后的文字\n' }],
+  }, { now: () => '2026-12-27T06:00:00.000Z', approveText: async () => true });
+  const pkgHist2 = await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'history', storyId: 'story-pkg-ts', chapterId: imported.chapterId, blocksOnly: 1 });
+  const pkgField2 = pkgHist2.fields.find(item => item.key === bPkg);
+  assert.equal(pkgField2.earliestTimeBefore, true);
+  assert.equal(pkgField2.latest.at, '2026-12-27T06:00:00.000Z');
+  assert.equal(pkgField2.latest.timeBefore, undefined);
+
+  // 3. collaboration.js writes collab-auth- receipt with editor principalId
+  const flowStoryAfter = f.tables.get('stories:family_owner_story-flow');
+  f.tables.set('story_grants:' + grantIdFor('family_owner', 'story-flow', friendPrincipalId), {
+    familyId: 'family_owner', storyId: 'story-flow', principalId: friendPrincipalId, ownerPrincipalId, status: 'active', version: 1,
+    scope: { type: 'chapters', chapterIds: ['chapter-flow'] },
+    permissions: { read: true, edit: true, copy: false, forward: false, publish: false },
+  });
+  await editAuthorizedChapter(f.repo, friendCtx, {
+    familyId: 'family_owner', storyId: 'story-flow', chapterId: 'chapter-flow',
+    revisionId: flowStoryAfter.currentRevisionId, expectedVersion: flowStoryAfter.version,
+    requestId: 'collab-edit-ts-1', title: '第一章', textBlocks: [{ index: 0, text: '亲友改过的话' }],
+  }, { now: () => '2026-12-29T08:00:00.000Z', approve: async () => true });
+  const collabHist = await service({ APPID: 'wx-original', OPENID: 'owner' }, { action: 'history', storyId: 'story-flow', chapterId: 'chapter-flow', blocksOnly: 1 });
+  const collabField = collabHist.fields.find(item => item.key === bFlow);
+  assert.equal(collabField.latest.at, '2026-12-29T08:00:00.000Z');
+  assert.equal(collabField.latest.principalId, friendPrincipalId);
+  assert.equal(collabField.latest.bySelf, false);
+
+  // 4. returns.js accept writes return-accept- receipt with sender principalId
+  const bRet = 'block-' + 'c'.repeat(64);
+  const retLayout = { canvas: { width: 900, height: 1200 }, settings: { fontId: 'default', style: 'plain', texture: 'none', textureSeed: 1, includeCover: false, bodyTextureAssetId: null },
+    pages: [{ label: '1', modules: [{ id: 'm0', kind: 'text', bind: { blockId: bRet }, rect: { x: 40, y: 40, width: 800, height: 120 }, fontSize: 42, contentWidth: 800, contentHeight: 120, alignment: 'start' }] }] };
+  const retCopy = await importChapterPackage(f.repo, friendCtx, {
+    requestId: 'import-ret-01',
+    target: { mode: 'new', storyId: 'story-ret-copy', title: '回传测试' },
+    chapter: { id: 'chapter-ret-copy', title: '一', containsAiText: false, content: [{ blockId: bRet, text: '原文' }] },
+    layout: retLayout, packageId: 'cp_ret000001', lineage: { rootPackageId: 'cp_ret000001', parentPackageId: null },
+    assets: [], assetPhotos: {}, coverAssetId: null, senderName: '小满',
+  }, { now: () => '2026-12-29T08:10:00.000Z', approveText: async () => true, approveImage: async () => true });
+  // Fix origin route so owner matches friend's test setup (same-account return flow in chapterPackage)
+  const copyStoryDoc = f.tables.get('stories:family_friend_story-ret-copy');
+  const retRev = f.tables.get('biography_drafts:family_friend_' + retCopy.revisionId);
+  retRev.revision.draft.chapters[0].content.push({ blockId: 'block-' + 'd'.repeat(64), text: '补充一段经历', sourceIds: [] });
+  retRev.revision.draft.body = '原文\n补充一段经历';
+  f.tables.set('stories:family_friend_story-ret-copy', {
+    ...copyStoryDoc,
+    receivedSources: [{ sourceFamilyId: 'family_owner', sourceStoryId: 'story-flow', sourceChapterId: 'chapter-flow', destinationChapterId: retCopy.chapterId, sourceOwnerPrincipalId: ownerPrincipalId, senderName: '小满', senderMemberId: '' }],
+  });
+  f.tables.set('story_grants:' + grantIdFor('family_owner', 'story-flow', friendPrincipalId), {
+    familyId: 'family_owner', storyId: 'story-flow', principalId: friendPrincipalId, ownerPrincipalId, status: 'active', version: 1,
+    scope: { type: 'chapters', chapterIds: ['chapter-flow'] },
+    permissions: { read: true, edit: false, copy: true, forward: false, publish: false },
+  });
+  const sent = await sendOwnReturn(f.repo, friendCtx, {
+    requestId: 'send-return-ts-1', storyId: 'story-ret-copy', chapterId: retCopy.chapterId,
+    revisionId: retCopy.revisionId, expectedVersion: 1,
+  }, { now: () => '2026-12-29T08:20:00.000Z', approveText: async () => true });
+  await decideReturn(f.repo, ownerCtx, { returnId: sent.returnId, decision: 'accept', requestId: 'accept-ret-ts-1' }, { now: () => '2026-12-29T08:30:00.000Z' });
+  const returnReceipts = [...f.tables.entries()].filter(([key]) => key.startsWith('story_chapter_edits:return-accept-'));
+  assert.equal(returnReceipts.length, 1, '采纳回传后写入逐块回执');
+  assert.equal(returnReceipts[0][1].principalId, friendPrincipalId);
+  assert.ok(returnReceipts[0][1].changes.some(c => c.action === 'added' && c.after === '补充一段经历'));
 });
