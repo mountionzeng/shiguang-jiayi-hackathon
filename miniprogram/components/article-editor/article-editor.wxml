@@ -22,7 +22,6 @@
   </view>
 </view>
 <view class="article-footer">
-  <slot name="companion" />
   <button wx:if="{{!compact}}" class="article-add" bindtouchstart="captureImageSelection" bindtap="addImage">＋ 添加图片</button>
   <view wx:if="{{!compact}}" class="article-footer-action" role="button" bindtap="requestMusic">全文转音乐</view>
   <view wx:if="{{!compact}}" class="article-footer-action" role="button" bindtap="requestNarration">全文转有声书</view>

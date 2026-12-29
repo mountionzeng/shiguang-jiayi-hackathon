@@ -1064,6 +1064,17 @@ Page({
     this.articleCaretEpoch++;
     this.setData(patch);
   },
+  resetChapterSelection() {
+    this.stopReorderAutoScroll(false);
+    if (!this.data.excerptText && !this.data.excerptModuleId && !this.data.excerptSavedId &&
+        !this.data.moreActionsOpen && !this.data.multiSelect && !this.data.multiSelectIds.length &&
+        !this.data.reorderingModule && !this.data.reorderingPicked) return;
+    this.setSelection('chapter', {
+      excerptText: "", excerptModuleId: "", excerptSavedId: "",
+      moreActionsOpen: false, multiSelect: false, multiSelectIds: [],
+      reorderingModule: false, reorderingPicked: false,
+    });
+  },
   // A programmatic jump (review, title or a new line) supersedes the old line.
   setArticleScrollTop(value: number) {
     this.releaseTypingPosition();
@@ -1445,6 +1456,7 @@ Page({
     if (this.activeChapterId !== activeChapterId || this.data.storyId !== (story?.id ?? "")) {
       this.releaseArticleChat();
       resetXiaoyiPanel.call(this);
+      this.resetChapterSelection();
       this.xiaoyiContextCapturedText = "";
     }
     this.activeChapterId = activeChapterId;
@@ -1974,6 +1986,7 @@ Page({
     if (this.data.editing && !this.backupEdits("contents")) return;
     this.releaseArticleChat();
     resetXiaoyiPanel.call(this);
+    this.resetChapterSelection();
     this.releaseArticleAudio();
     this.setData({ openingChapter: null, view: "contents", moreOpen: false, panel: "", ...this.chapterData() });
   },
@@ -2000,6 +2013,7 @@ Page({
     this.releaseArticleChat();
     this.activeChapterId = id;
     resetXiaoyiPanel.call(this);
+    this.resetChapterSelection();
     this.xiaoyiContextCapturedText = "";
     this.loadActiveChapter();
     this.setData({ openingChapter: null, view: "chapter", panel: "", moreOpen: false, editChapterTitle: this.chapterTitleBuffer, ...this.chapterData(), chapterChanges: [], changesOpen: false });
