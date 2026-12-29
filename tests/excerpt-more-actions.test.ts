@@ -160,7 +160,7 @@ test("浮条按钮不被原生 button 默认宽度挤变形，多选态藏掉编
   assert.ok(bookWxss.includes(".article-dock-tools button.excerpt-action-main"), "主按钮用 button 限定，避免被原生按钮样式压窄");
   assert.ok(/\.article-dock-tools button\.excerpt-action-main\s*\{[^}]*width:auto;/.test(bookWxss), "主按钮必须显式 width:auto，避免继承原生 184px 默认宽挤掉 ⋯");
   assert.ok(bookWxss.includes(".article-dock-tools button.excerpt-action-close"), "× 用 button 限定，避免回到原生 184px 宽把主按钮挤成 21px");
-  assert.ok(bookWxml.includes('compact="{{!!(excerptText || excerptSavedId) || multiSelect}}"'), "多选态（含 0 块）也收起编辑器底部「＋ 添加图片」");
+  assert.ok(bookWxml.includes('compact="{{multiSelect}}"'), "仅多选态收起文末三枚操作，单选与常态均可直达");
 });
 
 test("多选做成按钮形状：按下＝多选，弹起＝单选，正文文字没有任何区别", () => {
