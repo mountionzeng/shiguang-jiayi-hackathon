@@ -210,8 +210,19 @@ test('普通页面首屏只读取当前内容，回忆正文与人物不等待�
 });
 
 test("every registered page enables WeChat friend sharing without exposing story text", () => {
-  const app = JSON.parse(readFileSync("miniprogram/app.json", "utf8")) as { pages: string[] };
-  app.pages.forEach((pagePath) => {
+  const app = JSON.parse(readFileSync("miniprogram/app.json", "utf8")) as {
+    pages: string[];
+    subPackages: Array<{ root: string; pages: string[] }>;
+  };
+  const subPages = app.subPackages
+    .filter(group => group.root.startsWith("pages/"))
+    .flatMap(group => group.pages.map(name => `${group.root}/${name}`));
+  const all = [...app.pages, ...subPages];
+  for (const name of ["interview", "invite", "me", "story-cover", "profiles", "story-migration", "review", "personal-memory", "account-link"]) {
+    assert.ok(subPages.includes(`pages/${name}/${name}`), `${name} must stay registered in subPackages`);
+    assert.ok(!app.pages.includes(`pages/${name}/${name}`), `${name} should not live in main package`);
+  }
+  all.forEach((pagePath) => {
     const source = readFileSync(`miniprogram/${pagePath}.ts`, "utf8");
     assert.match(source, /onShareAppMessage\s*\(/, `${pagePath} must implement onShareAppMessage`);
     if (pagePath !== "pages/invite/invite") {
