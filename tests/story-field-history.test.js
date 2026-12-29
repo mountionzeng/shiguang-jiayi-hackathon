@@ -595,3 +595,74 @@ test('保留副本或旧段落没有逐块回执时，blocksOnly 与单块详情
   assert.equal(detail.fields[0].changes[0].by, '岱');
   assert.equal(detail.fields[0].changes[0].after, '这是原作者写的一段话。');
 });
+
+test('编辑副本里的其他段落后，未编辑的原作者旧段落仍保持收稿时间，不会跳成今天', async () => {
+  const f = fixture();
+  const owner = f.account('owner');
+  const friend = f.account('friend');
+  f.tables.get('user_accounts:' + owner.accountId).displayName = '岱';
+  f.tables.get('user_accounts:' + friend.accountId).displayName = 'Jane';
+  const service = createStoryService(f.repo, { accessEnabled: true, rulesReady: true, bootstrapAppId: 'wx-original' });
+  const ownerCall = (action, input = {}) => service({ APPID: 'wx-original', OPENID: 'owner' }, { action, ...input });
+  const friendCall = (action, input = {}) => service({ APPID: 'wx-original', OPENID: 'friend' }, { action, ...input });
+  await ownerCall('create', { storyId: 'story-src-time', title: '岱', writingMode: 'objective', requestId: 'create-src-time-1' });
+  await friendCall('create', { storyId: 'story-copy-time', title: '岱', writingMode: 'objective', requestId: 'create-copy-time-1' });
+  const ownerPrincipalId = f.tables.get('story_principal_spaces:family_owner').principalId;
+  const sourceId = 'source-' + 'b'.repeat(64);
+  const srcBlock = 'block-' + '3'.repeat(64);
+  const ownBlock = 'block-' + '4'.repeat(64);
+  const receivedAt = '2026-12-26T05:12:31.393Z';
+  const editedTodayAt = '2026-12-29T09:10:00.000Z';
+  f.tables.set('story_source_policies:' + sourceId, {
+    version: 1, parents: [], permissions: { view: true, copy: true, forward: false, publish: false, ai: false, export: false },
+    createdAt: receivedAt,
+  });
+  const copyStoryKey = 'stories:family_friend_story-copy-time';
+  const copyStory = f.tables.get(copyStoryKey);
+  f.tables.set(copyStoryKey, {
+    ...copyStory,
+    sourcePolicyRequired: true,
+    version: 2,
+    currentRevisionId: 'revision-copy-today',
+    createdAt: receivedAt,
+    updatedAt: editedTodayAt,
+    receivedSources: [{ sourceId, sourceOwnerPrincipalId: ownerPrincipalId, sourceFamilyId: 'family_owner', sourceStoryId: 'story-src', destinationChapterId: 'chapter-one', copyId: 'copy-1' }],
+  });
+  f.tables.set('biography_drafts:family_friend_revision-copy-today', {
+    familyId: 'family_friend',
+    storyId: 'story-copy-time',
+    draftType: 'story-revision',
+    revision: {
+      id: 'revision-copy-today',
+      storyId: 'story-copy-time',
+      savedAt: editedTodayAt,
+      draft: {
+        provenanceVersion: 1,
+        chapters: [{
+          id: 'chapter-one', title: '我', memoryIds: [],
+          content: [
+            { blockId: srcBlock, sourceIds: [sourceId], text: '原作者旧段落。' },
+            { blockId: ownBlock, sourceIds: [], text: '今天刚改的另一段。' },
+          ],
+        }],
+      },
+    },
+  });
+  // Scenario A: policy createdAt pins inherited block time to 2026-12-26 even after today's edit.
+  const summaryA = await friendCall('history', { storyId: 'story-copy-time', chapterId: 'chapter-one', blocksOnly: 1 });
+  const srcA = summaryA.fields.find(item => item.key === srcBlock);
+  assert.equal(srcA.latest.at, receivedAt);
+  assert.equal(srcA.latest.by, '岱');
+
+  // Scenario B: even without story_source_policies, fallback uses earliest revision savedAt, never today's revision.
+  f.tables.delete('story_source_policies:' + sourceId);
+  f.tables.set('biography_drafts:family_friend_revision-copy-init', {
+    familyId: 'family_friend',
+    storyId: 'story-copy-time',
+    draftType: 'story-revision',
+    revision: { id: 'revision-copy-init', storyId: 'story-copy-time', savedAt: '2026-12-24T03:00:00.000Z', draft: { chapters: [] } },
+  });
+  const summaryB = await friendCall('history', { storyId: 'story-copy-time', chapterId: 'chapter-one', blocksOnly: 1 });
+  assert.equal(summaryB.fields.find(item => item.key === srcBlock).latest.at, '2026-12-24T03:00:00.000Z');
+  assert.equal(summaryB.fields.find(item => item.key === ownBlock).latest.at, '2026-12-24T03:00:00.000Z');
+});
