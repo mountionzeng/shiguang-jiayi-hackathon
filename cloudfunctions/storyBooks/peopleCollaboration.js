@@ -216,7 +216,7 @@ async function webCollaboratorSetAccess(options, storyId, relationId, ownerOpeni
   } catch (error) { return webCallError(error); }
 }
 
-/** 撤权：同样先验身份与意图，再用同一个关系键精准撤，不误伤共用二维码的其他协作者。 */
+/** relationId 仅用于反查可信的人；它不是原邀请单号。按故事和该人撤权，不撤整条共用二维码。 */
 async function webCollaboratorRevoke(options, storyId, relationId, ownerOpenid, input) {
   const found = await webRelationFor(options, storyId, relationId, ownerOpenid);
   if (!found) return { ok: false, code: 'relation_unavailable', reason: '这条协作关系已经对不上了，请刷新人物名单。' };
@@ -226,7 +226,7 @@ async function webCollaboratorRevoke(options, storyId, relationId, ownerOpenid, 
   const grantVersion = view.grantVersion + 1;
   try {
     const result = await options.revokeCollaboration(webCallContext(options, ownerOpenid),
-      storyId, found.peerSubject, relationId, { reason: 'revoked', grantVersion });
+      storyId, found.peerSubject, undefined, { reason: 'revoked', grantVersion });
     return { ok: true, grantVersion, alreadyRevoked: result?.alreadyRevoked === true };
   } catch (error) { return webCallError(error); }
 }

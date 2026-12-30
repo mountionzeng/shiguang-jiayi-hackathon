@@ -54,7 +54,7 @@ function mailboxBody(event, context) {
             : key==="enabled" ? typeof v!=="boolean" : typeof v !== "string" && !Number.isSafeInteger(v)) ||
         (cmd.op==="prefs" && (!["push","receive"].includes(cmd.field)||typeof cmd.enabled!=="boolean")) ||
         (cmd.op==="sendContext" && cmd.view !== undefined && !["contents","chapter","film"].includes(cmd.view)) ||
-        (cmd.op==="sendContext" && cmd.chapterId !== undefined && !(Number.isSafeInteger(cmd.chapterId) && cmd.chapterId > 0)) ||
+        (cmd.op==="sendContext" && cmd.chapterId !== undefined && !(Number.isSafeInteger(cmd.chapterId) && cmd.chapterId >= 0)) ||
         (cmd.op==="sendContext" && cmd.exportedAt !== undefined && !(Number.isSafeInteger(cmd.exportedAt) && cmd.exportedAt > 0)) ||
         !refOk ||
         !inviteCommandOk(cmd) ||
@@ -541,8 +541,8 @@ async function runMailbox(event, context, { post, moderate, origin }) {
           optionalFlag(result.hasRawMaterialAccess) &&
           (result.mode === undefined || INVITE_MODES.includes(result.mode)) &&
           (result.scopeKind === undefined || SCOPE_KINDS.includes(result.scopeKind)) &&
-          (result.grantedChapterIds === undefined || positiveIntList(result.grantedChapterIds)) &&
-          (result.grantedFilmExportedAts === undefined || positiveIntList(result.grantedFilmExportedAts));
+          (result.grantedChapterIds == null || positiveIntList(result.grantedChapterIds)) &&
+          (result.grantedFilmExportedAts == null || positiveIntList(result.grantedFilmExportedAts));
       },
       revokeWebInvite: (result) =>
         result.status !== "ok" || (typeof result.id === "string" && /^[a-f0-9-]{36}$/.test(result.id)),

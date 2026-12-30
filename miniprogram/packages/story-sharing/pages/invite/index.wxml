@@ -51,7 +51,7 @@
     <view class="section-title serif" wx:if="{{status.status === 'approved'}}">已加入</view>
     <view class="section-title serif" wx:else>{{status.inviteeName || '亲友'}}，有人想和你分享一段故事</view>
     <view wx:if="{{status.status === 'pending'}}" class="intro">请把核对码 {{status.verificationCode}} 告诉邀请人。对方确认后，重新打开这份邀请。</view>
-    <button wx:if="{{status.status === 'unrequested'}}" class="primary" bindtap="accept" loading="{{busy}}" disabled="{{busy}}">接受邀请</button>
+    <button wx:if="{{status.status === 'unrequested'}}" class="primary" bindtap="accept" loading="{{busy}}" disabled="{{busy}}">{{status.requireApproval ? '申请加入' : '接受邀请'}}</button>
     <button wx:if="{{status.status === 'approved'}}" class="primary" bindtap="openStory">阅读分享的章节</button>
     <button wx:if="{{status.status === 'approved'}}" class="small danger" bindtap="leave" disabled="{{busy}}">退出这本书的协作</button>
     <view class="intro" wx:if="{{status.status === 'revoked' || status.status === 'rejected'}}">这份邀请已经失效，请让邀请你的人重新发一份。</view>

@@ -456,8 +456,8 @@ export const bookFilmProof = (value?: string) => Boolean(value && /^[A-Za-z0-9_-
 
 export async function prepareBookFilmShare(scope: { storyId: string; exportedAt: number } | { id: string; token: string }) {
   const result = "storyId" in scope
-    ? await readBridge("mailboxShareBookFilm", { ...scope, withStoryboard: true })
-    : await readBridge("mailboxShareFilm", { id: scope.id, ...(scope.token ? { token: scope.token } : {}), withStoryboard: true });
+    ? await readBridge("mailboxShareBookFilm", scope)
+    : await readBridge("mailboxShareFilm", { id: scope.id, ...(scope.token ? { token: scope.token } : {}) });
   if (!bookFilmProof(result.proof)) throw new Error("无法准备视频卡片。");
   return result.proof!;
 }

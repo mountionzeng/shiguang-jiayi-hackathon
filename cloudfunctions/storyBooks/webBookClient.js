@@ -29,16 +29,10 @@ const INVITE_CODES = {
 
 // 重试只对确定性只读安全。sync/revokeCollaboration 会改权限，绝不重试：
 // 一次超时不代表没生效，重发可能撤销或变更别人刚拿到的范围。
-// createWebInvite 只有带 requestId（服务端幂等）时才算安全重试；没带就可能签出两条链接。
-// revokeWebInvite 是幂等的（重复撤销第二次只返回同一结果），可以重试。
-const isIdempotentRead = (payload) => {
-  if (payload.action === "bookFilm" || payload.action === "inspectCollaboration") return true;
-  if (payload.action !== "workspace") return false;
-  const op = payload.command?.op;
-  if (op === "write") return false;
-  if (op === "createWebInvite") return typeof payload.command?.requestId === "string";
-  return true;
-};
+// people 签名仅允许 B 明确列出的 workspace 读操作；网页建链/撤链只走普通桥接。
+const workspaceReads = ["read", "chapter", "sendContext"];
+const isIdempotentRead = (payload) => payload.action === "bookFilm" || payload.action === "inspectCollaboration" ||
+  (payload.action === "workspace" && workspaceReads.includes(payload.command?.op));
 
 function webBookClient(env, transport = post, retryDelayMs = 250) {
   const base = env.DRINKING_TIME_BRIDGE_BASE_URL;
@@ -51,6 +45,8 @@ function webBookClient(env, transport = post, retryDelayMs = 250) {
   )
     return {};
   async function request({ APPID, OPENID }, payload) {
+    if (payload.action === "workspace" && !workspaceReads.includes(payload.command?.op))
+      throw Object.assign(new Error("这项操作必须通过普通网页桥接。"), { code: "unsupported_people_operation" });
     const canRetry = isIdempotentRead(payload);
     let lastError;
     for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
@@ -150,24 +146,6 @@ function webBookClient(env, transport = post, retryDelayMs = 250) {
         ...(Number.isSafeInteger(options.grantVersion) && options.grantVersion > 0
           ? { grantVersion: options.grantVersion } : {}),
       }),
-    /** 签发一条持链生效的网页协作链接；mode 与 scopeKind 必填，服务端不做默认。 */
-    createWebInvite: (ctx, input) =>
-      request(ctx, {
-        action: "workspace",
-        command: {
-          op: "createWebInvite",
-          ref: input.ref,
-          mode: input.mode,
-          scopeKind: input.scopeKind,
-          ...(input.chapterIds !== undefined ? { chapterIds: input.chapterIds } : {}),
-          ...(input.filmExportedAts !== undefined ? { filmExportedAts: input.filmExportedAts } : {}),
-          ...(input.requireApproval === true ? { requireApproval: true } : {}),
-          ...(input.requestId ? { requestId: input.requestId } : {}),
-        },
-      }),
-    /** 撤销已签发的网页邀请链接：服务端立即清空 shareHash。 */
-    revokeWebInvite: (ctx, ref, inviteId) =>
-      request(ctx, { action: "workspace", command: { op: "revokeWebInvite", ref, inviteId } }),
   };
 }
 module.exports = { webBookClient };

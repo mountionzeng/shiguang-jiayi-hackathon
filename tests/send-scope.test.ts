@@ -164,3 +164,88 @@ test('从成片进来默认只勾这一版成片，不默认开放文章章节',
   assert.deepEqual(created.filmExportedAts, [AT1]);
   assert.equal(created.chapterIds, undefined);
 });
+
+async function sendPage(callFunction: (request: any) => Promise<any>, run: (page: any) => Promise<void>) {
+  const prior = (globalThis as any).wx;
+  (globalThis as any).wx = { cloud: { callFunction }, env: { USER_DATA_PATH: '/tmp' }, hideShareMenu() {},
+    getFileSystemManager: () => ({ writeFile: ({ success }: any) => success() }) };
+  try {
+    const def = await definition();
+    const page = { ...def, hidden: false, data: structuredClone(def.data),
+      setData(values: any) { Object.assign(this.data, values); } };
+    await run(page);
+  } finally { (globalThis as any).wx = prior; }
+}
+
+test('统一发送页私发和公开都要求作者授权；不可用时不签只读卡', async () => {
+  const calls: any[] = [];
+  let copy = true;
+  await sendPage(async ({ data }) => {
+    calls.push(data);
+    return { result: data.action === 'capabilities' ? { familyId: 'family_owner', copy }
+      : data.action === 'inviteCreate' ? { invitationId: 'test-invite', token: 'test-token', requireApproval: data.requireApproval } : { codeBase64: 'YQ==' } };
+  }, async p => {
+    const row = { id: 'chapter-native', checked: true, text: '虚构正文', characterCount: 4 };
+    p.snapshot = { storyId: 'story-native', chapters: [row] };
+    Object.assign(p.data, { inviteeName: '小陈', chapters: [row] });
+    p.updateSelection();
+    assert.equal(p.data.inviteSelectionReady, true, '未关联网页的原生章节也能邀请');
+    await p.checkInvitationCapability(p.epoch);
+    for (const track of ['private', 'public']) {
+      p.data.track = track;
+      await p.prepareInvitation();
+      assert.equal(p.data.shareReady, true);
+    }
+    const requests = calls.filter(c => c.action === 'inviteCreate');
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.deepEqual(request.permissions, { read: true, edit: false, forward: false, copy: true });
+      assert.deepEqual(request.chapterIds, ['chapter-native']);
+    }
+    assert.equal(requests[0].requireApproval, undefined);
+    assert.equal(requests[1].requireApproval, true);
+    p.chooseMode({ currentTarget: { dataset: { mode: 'card' } } });
+    p.chooseMode({ currentTarget: { dataset: { mode: 'invite' } } });
+    copy = false;
+    await p.checkInvitationCapability(p.epoch);
+    await p.prepareInvitation();
+    assert.equal(calls.filter(c => c.action === 'inviteCreate').length, 2);
+    assert.equal(p.data.shareReady, false);
+    assert.match(p.data.inviteNotice, /没有生成只读邀请/);
+  });
+});
+
+test('成片统一发送默认仅观看，签当前版本，不发作者邀请，失败后可重试', async () => {
+  const calls: any[] = [];
+  const proof = 'X'.repeat(16) + '.' + 'b'.repeat(64);
+  await sendPage(async ({ data }) => {
+    calls.push(data);
+    return { result: calls.length === 1 ? { error: 'film_unavailable' } : { proof } };
+  }, async p => {
+    p.onLoad({ sourceView: 'film', storyId: 'story-native', exportedAt: String(AT1) });
+    assert.equal(p.data.mode, 'watch');
+    await p.prepareWatch();
+    assert.equal(p.data.filmReady, false);
+    assert.match(p.data.filmNotice, /请重试/);
+    await p.prepareWatch();
+    assert.equal(p.data.filmReady, true);
+    assert.equal(p.onShareAppMessage().path, '/pages/book/book?filmShare=' + proof);
+    assert.deepEqual(calls, Array.from({ length: 2 }, () => ({ action: 'mailboxShareBookFilm', storyId: 'story-native', exportedAt: AT1 })));
+    p.chooseMode({ currentTarget: { dataset: { mode: 'invite' } } });
+    assert.equal(p.onShareAppMessage().path, '/pages/index/index');
+  });
+});
+
+test('原收件箱成片仅按原凭据准备播放卡，不能切成共创', async () => {
+  const calls: any[] = [];
+  const mailboxId = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', mailboxToken = 'X'.repeat(43);
+  await sendPage(async ({ data }) => { calls.push(data); return { result: { proof: 'X'.repeat(16) + '.' + 'b'.repeat(64) } }; }, async p => {
+    p.onLoad({ sourceView: 'film', mailboxId, mailboxToken });
+    await p.refresh();
+    p.chooseMode({ currentTarget: { dataset: { mode: 'invite' } } });
+    assert.equal(p.data.mode, 'watch');
+    await p.prepareWatch();
+    assert.equal(p.data.filmReady, true);
+    assert.deepEqual(calls, [{ action: 'mailboxShareFilm', id: mailboxId, token: mailboxToken }]);
+  });
+});

@@ -195,7 +195,7 @@ async function staleDecision(repo, options, request, kind, version) {
   const webVersion = Number.isSafeInteger(watermark?.version) ? watermark.version : 0;
 
   if (kind === 'sync') {
-    if (!grant || grant.status !== 'active' || grant.invitationId !== request.invitationId)
+    if (!grant || grant.status !== 'active' || grant.invitationId !== request.invitationId || grant.permissions?.copy !== true)
       return { action: 'abort', reason: '本地这条授权已经撤销或换人，旧请求不再重发，避免恢复已取消的权限。' };
     if (!inv || inv.status !== 'approved')
       return { action: 'abort', reason: '本地邀请状态已经变了，旧请求不再重发。' };
@@ -205,16 +205,22 @@ async function staleDecision(repo, options, request, kind, version) {
     const wantedKeys = Array.isArray(request.chapterKeys) ? [...request.chapterKeys].sort() : [];
     if (wantedKeys.length && JSON.stringify(localKeys) !== JSON.stringify(wantedKeys))
       return { action: 'abort', reason: '本地授权范围已经缩小或改变，旧请求不再重发，避免恢复已取消的章节或成片。' };
-    if (watermark && watermark.state === 'revoked')
+    if (watermark?.state === 'revoked' && request.reinvited !== true)
       return { action: 'abort', reason: '网页端这条协作已经撤销，请由用户重新确认后再发起。' };
     // 确认过本地仍是同一份有效授权、用户意图没变，才把水位抬到两端之上再试一次。
     const next = Math.max(webVersion, localVersion, current) + 1;
     return { action: 'retry', version: next };
   }
 
-  // revoke：本地撤销必须已经生效，且网页还没收敛到 revoked 才需要补发一次。
-  if (!inv || inv.status !== 'revoked')
-    return { action: 'abort', reason: '本地并未完成撤权，不重发这条撤权请求。' };
+  // 降级保留本地阅读和已批准邀请；彻底撤权则要求本地授权及邀请均已撤销。
+  const demoted = request.reason === 'demoted_to_reader';
+  const unchanged = grant?.invitationId === request.invitationId &&
+    (!Number.isSafeInteger(request.grantVersion) || localVersion <= Math.max(current, request.grantVersion));
+  const valid = unchanged && (demoted
+    ? inv?.status === 'approved' && grant.status === 'active' && grant.permissions?.read === true && grant.permissions.copy !== true
+    : inv?.status === 'revoked' && grant.status === 'revoked');
+  if (!valid)
+    return { action: 'abort', reason: '本地授权已变化或未完成对应撤权，不重发旧请求。' };
   if (watermark && watermark.state === 'revoked' && webVersion >= current)
     return { action: 'done', version: webVersion };
   return { action: 'retry', version: Math.max(webVersion, localVersion, current, 1) };
@@ -249,8 +255,10 @@ async function runWebAttempt(repo, options, request, kind) {
     }
     if (outcome.code === 'stale_grant_version' && attempt < WEB_SYNC_ATTEMPTS - 1) {
       const decision = await staleDecision(repo, options, request, kind, version);
-      if (decision.action === 'done')
+      if (decision.action === 'done') {
+        await persistGrantVersion(repo, request, decision.version);
         return { ok: true, result: { alreadyRevoked: true }, grantVersion: decision.version };
+      }
       if (decision.action === 'abort')
         return { ok: false, reason: decision.reason, code: 'stale_grant_version', grantVersion: version };
       version = decision.version;
@@ -268,9 +276,11 @@ async function persistGrantVersion(repo, request, version) {
   if (!request.recipientPrincipalId || !Number.isSafeInteger(version) || version <= 0) return;
   const gid = grantIdFor(request.familyId, request.storyId, request.recipientPrincipalId);
   try {
-    const grant = await repo.get('story_grants', gid);
-    if (!grant || !Number.isSafeInteger(grant.version) || grant.version >= version) return;
-    await repo.set('story_grants', gid, { ...grant, version });
+    await repo.transaction(async tx => {
+      const grant = await tx.get('story_grants', gid);
+      if (grant?.invitationId !== request.invitationId || grant.version !== request.grantVersion || grant.version >= version) return;
+      await tx.set('story_grants', gid, { ...grant, version });
+    });
   } catch (error) {
     console.warn('[storyBooks] web grant version writeback skipped', {
       reason: error instanceof Error ? error.message : 'unavailable',
@@ -755,8 +765,9 @@ function createInvitationService(repo, options = {}) {
       const gid = grantIdFor(inv.familyId, inv.storyId, principalId), earlier = await tx.get('story_grants', gid);
       if (earlier?.status === 'active') fail(); // 不静默替换或放大已有授权。
       if(!confirming)await rate(tx, principalId, time);
+      const grantVersion = (earlier?.version || 0) + 1;
       await tx.set('story_grants', gid, { familyId:inv.familyId, storyId:inv.storyId, principalId,
-        ownerPrincipalId:inv.ownerPrincipalId, status:'active', version:(earlier?.version || 0) + 1,
+        ownerPrincipalId:inv.ownerPrincipalId, status:'active', version:grantVersion,
         scope:{ type:'chapters', chapterIds:inv.chapterIds }, permissions:inv.permissions, invitationId:id });
       const memberId = inv.targetMemberId || memberIdFor(id), relation = target?.relation || inv.relation || DEFAULT_RELATION;
       const existingMember = await tx.get('family_members', `${inv.familyId}_${memberId}`);
@@ -807,7 +818,7 @@ function createInvitationService(repo, options = {}) {
         status:'active', sourceFamilyId:inv.familyId, invitationId:id, createdAtMs:time });
       // 直接接受（私发）与主人批准（公开）都可能第一次让关系生效，提交后统一同步网页。
       pending = { kind: 'sync', familyId: inv.familyId, storyId: inv.storyId, invitationId: id, chapterKeys: inv.chapterIds,
-        permissions: inv.permissions, recipientPrincipalId: principalId };
+        permissions: inv.permissions, recipientPrincipalId: principalId, grantVersion, reinvited: earlier?.status === 'revoked' };
       return confirming ? {ok:true} : { ...ownStatus(inv, principalId), displayName };
     }
     if (action === 'inviteApply') {
@@ -841,13 +852,14 @@ function createInvitationService(repo, options = {}) {
       if (inv.chapterIds.some(id=>!chapters.some(c=>c.id===id))) fail();
       const gid=grantIdFor(inv.familyId,inv.storyId,applicant.principalId), previous=await tx.get('story_grants',gid);
       if (previous?.status === 'active') fail(); // Never silently replace or widen an existing grant.
+      const grantVersion = (previous?.version || 0) + 1;
       await tx.set('story_grants',gid,{familyId:inv.familyId,storyId:inv.storyId,principalId:applicant.principalId,
-        ownerPrincipalId:inv.ownerPrincipalId,status:'active',version:(previous?.version || 0)+1,scope:{type:'chapters',chapterIds:inv.chapterIds},permissions:inv.permissions,invitationId:id});
+        ownerPrincipalId:inv.ownerPrincipalId,status:'active',version:grantVersion,scope:{type:'chapters',chapterIds:inv.chapterIds},permissions:inv.permissions,invitationId:id});
       inv.status='approved';inv.recipientPrincipalId=applicant.principalId;
       for (const item of inv.applicants) item.status=item.id===applicant.id?'approved':'rejected';
       // 这条关系刚在本地生效；提交后按同一范围同步到网页，重复批准走上面的早返回不再同步。
       pending = { kind: 'sync', familyId: inv.familyId, storyId: inv.storyId, invitationId: id, chapterKeys: inv.chapterIds,
-        permissions: inv.permissions, recipientPrincipalId: applicant.principalId };
+        permissions: inv.permissions, recipientPrincipalId: applicant.principalId, grantVersion, reinvited: previous?.status === 'revoked' };
     }
     await tx.set('story_invitations',id,withPrefs(inv));
     return {ok:true};

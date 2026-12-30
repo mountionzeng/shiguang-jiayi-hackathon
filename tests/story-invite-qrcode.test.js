@@ -42,6 +42,10 @@ test('私发邀请仍是默认：requireApproval 缺省为 false，可直接加�
   assert.equal(created.requireApproval, false);
   const joined = await f.call('friend', 'inviteAccept', { token: created.token });
   assert.equal(joined.status, 'approved');
+  const read = await f.call('friend', 'sharedRead', { familyId: 'family_owner', storyId: 'story-a' });
+  assert.equal(read.capabilities.copy, true);
+  assert.equal(read.capabilities.sharedEdit, false);
+  assert.equal(read.capabilities.forward, false);
 });
 
 test('邀请小程序码用不超过 32 字节的短 scene，落地再换回真实邀请', async () => {
@@ -95,6 +99,7 @@ test('公开邀请必须经主人确认：不能直接加入，且需逐项申�
   const applied = await f.call('friend', 'inviteApply', { token: created.token, displayName: '小陈' });
   assert.equal(applied.status, 'pending');
   assert.match(applied.verificationCode, /^[a-f0-9]{8}$/);
+  await assert.rejects(f.call('friend', 'sharedRead', { familyId: 'family_owner', storyId: 'story-a' }), /不可访问/);
   // 主人核对通过后才拿到授权。
   await f.call('owner', 'inviteDecide', { familyId: 'family_owner', storyId: 'story-a', invitationId: created.invitationId,
     applicantId: applied.applicantId, verificationCode: applied.verificationCode, decision: 'approve' });
@@ -102,6 +107,8 @@ test('公开邀请必须经主人确认：不能直接加入，且需逐项申�
   assert.equal(after.status, 'approved');
   const read = await f.call('friend', 'sharedRead', { familyId: 'family_owner', storyId: 'story-a' });
   assert.deepEqual(read.chapters.map(c => c.id), ['chapter-one']);
+  assert.equal(read.capabilities.copy, true);
+  assert.equal(read.capabilities.sharedEdit, false);
 });
 
 test('撤销公开邀请后，短码立即失效', async () => {

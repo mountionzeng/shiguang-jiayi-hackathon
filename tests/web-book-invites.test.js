@@ -35,6 +35,7 @@ function setup(extra = {}) {
       assert.equal(ctx.OPENID, "owner");
       if (cmd.ref !== storyId) return { status: "invalid" };
       const row = { title: "一", id: 1, version: 3 };
+      if (cmd.op === "sendContext") return { status: "ok", linked: true, ref: storyId, scopes: { films: versions } };
       calls.push(cmd.op);
       return cmd.op === "read"
         ? { status: "ok", title: "满城", chapters: [row] }
@@ -274,14 +275,16 @@ test("only an author can retain a selected export and a downgrade stops new copi
 
 test("webBook allows zero-chapter video-only works in inviteManage", async () => {
   const { call } = setup({
-    webRead: async () => ({ status: "ok", title: "纯视频", chapters: [] }),
+    webRead: async (_ctx, cmd) => cmd.op === "sendContext"
+      ? { status: "ok", linked: true, ref: storyId, scopes: { films: [{ createdAt: 1795935931786, durationSec: 20 }] } }
+      : { status: "ok", title: "纯视频", chapters: [] },
   });
   const managed = await call("owner", "inviteManage", { storyId, includePeople: true });
   assert.equal(managed.story.title, "纯视频");
   assert.deepEqual(managed.chapters.map((c) => c.id), [video]);
 });
 
-test("webBookClient retries idempotent read once on transient error and never retries write", async () => {
+test("webBookClient retries a read once and never sends workspace writes under the people signature", async () => {
   const { webBookClient } = require("../cloudfunctions/storyBooks/webBookClient");
   const env = {
     STORY_WEB_PEOPLE_ENABLED: "true",
@@ -302,11 +305,12 @@ test("webBookClient retries idempotent read once on transient error and never re
     writeAttempts++;
     throw new Error("bridge_timeout");
   }, 0);
-  await assert.rejects(
-    clientWrite.webRead({ APPID: "wx", OPENID: "u" }, { op: "write" }),
-    { code: "STORY_ACCESS_NOT_READY" },
-  );
-  assert.equal(writeAttempts, 1);
+  for (const op of ['write', 'createWebInvite', 'revokeWebInvite']) {
+    await assert.rejects(clientWrite.webRead({ APPID: 'wx', OPENID: 'u' }, { op }), { code: 'unsupported_people_operation' });
+  }
+  assert.equal(clientWrite.createWebInvite, undefined);
+  assert.equal(clientWrite.revokeWebInvite, undefined);
+  assert.equal(writeAttempts, 0);
 });
 
 test("collaboration calls carry only verified identity and never retry scope changes", async () => {
@@ -395,6 +399,7 @@ test("approving an applicant syncs the verified peer and the exact scope to the 
   assert.deepEqual(input.chapterIds, [1]);
   assert.deepEqual(input.filmExportedAts, [1795935931786]);
   assert.equal(input.invitationStatus, "approved");
+  assert.equal(input.grantVersion, 1);
   assert.match(input.peerSubject, /^shiguang:[0-9a-f]{64}$/);
   assert.doesNotMatch(JSON.stringify(recorded), /friend|满城|正文/);
 });
@@ -557,6 +562,7 @@ test("a platform draft chapter maps to chapterId 0 instead of being refused", as
   const harness = setup({
     webRead: async (ctx, cmd) => {
       if (cmd.ref !== storyId) return { status: "invalid" };
+      if (cmd.op === "sendContext") return { status: "ok", linked: true, ref: storyId, scopes: { films: [] } };
       if (cmd.op === "chapter") return { status: "ok", id: 0, scope: draft + "b".repeat(24), title: "草稿", version: 1, text: "正文" };
       return { status: "ok", title: "满城", chapters: [
         { id: 0, scope: draft + "b".repeat(24), title: "草稿", version: 1 },
@@ -583,6 +589,7 @@ test("a draft chapter never merges with numbered chapters into one scope", async
     const harness = setup({
       webRead: async (ctx, cmd) => {
         if (cmd.ref !== storyId) return { status: "invalid" };
+        if (cmd.op === "sendContext") return { status: "ok", linked: true, ref: storyId, scopes: { films: [] } };
         // chapterId 0 是拿 40 位摘要寻址的平台草稿，其余按数字 id 回。
         if (cmd.op === "chapter")
           return cmd.chapterId === 0

@@ -24,7 +24,7 @@ async function webBook(repo, ctx, input, options, canary) {
   let id = copy ? input.sourceStoryId : input.storyId;
   let invitation;
   if (
-    ["inviteGet", "inviteAccept"].includes(action) &&
+    ["inviteGet", "inviteApply", "inviteAccept"].includes(action) &&
     /^[a-f0-9]{48}$/.test(input.token || "")
   ) {
     invitation = await repo.get("story_invitations", hash(input.token));
@@ -153,10 +153,18 @@ async function webBook(repo, ctx, input, options, canary) {
   }
   const film = (exportedAt) =>
     options.webFilm({ APPID: appId, OPENID: openid }, id, exportedAt);
-  const catalog =
-    reading && !ids.some((key) => key.startsWith("chapter-film-"))
-      ? { versions: [] }
-      : await film();
+  // Invitations need the verified scope list, not a playable film. A text-only
+  // web story has a valid empty film scope, but bookFilm can return unavailable.
+  let catalog;
+  if (!reading) {
+    const context = await read({ op: "sendContext" });
+    requireValid(context.linked === true && context.ref === id);
+    catalog = { versions: context.scopes?.films };
+  } else {
+    catalog = ids.some((key) => key.startsWith("chapter-film-"))
+      ? await film()
+      : { versions: [] };
+  }
   requireValid(Array.isArray(catalog.versions));
   const versions = new Map();
   for (const v of catalog.versions) {

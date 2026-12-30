@@ -57,7 +57,9 @@ Page({
   async accept() {
     if(this.data.busy || !this.data.available || !this.data.recipient)return;
     const epoch=this.epoch;this.setData({busy:true,notice:''});
-    try {const status=await storySharing.accept(this.token);if(this.hidden || epoch!==this.epoch)return;
+    try {const status=this.data.status?.requireApproval === true
+      ? await storySharing.apply(this.token, this.data.status.displayName || this.data.status.inviteeName || '亲友')
+      : await storySharing.accept(this.token);if(this.hidden || epoch!==this.epoch)return;
       this.setData({status,statusText:statusLabel(status.status)});
       if(status.status==='approved' && status.familyId && status.storyId)wx.redirectTo({url:sharedReadPath(status.familyId,status.storyId)});}
     catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时没能加入，请稍后重试'});}

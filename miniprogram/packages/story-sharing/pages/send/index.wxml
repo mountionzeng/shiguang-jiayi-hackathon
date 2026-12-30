@@ -2,7 +2,8 @@
   <view class="eyebrow">发送</view>
   <view class="heading serif">{{title || '这段故事'}}</view>
 
-  <view class="mode-switch">
+  <view class="mode-switch" wx:if="{{!watchOnly}}">
+    <button wx:if="{{filmAvailable}}" class="mode {{mode === 'watch' ? 'mode-on' : ''}}" data-mode="watch" bindtap="chooseMode" disabled="{{locked}}">仅观看成片</button>
     <button class="mode {{mode === 'invite' ? 'mode-on' : ''}}" data-mode="invite" bindtap="chooseMode" disabled="{{locked}}">邀请一起创作</button>
     <button class="mode {{mode === 'card' ? 'mode-on' : ''}}" data-mode="card" bindtap="chooseMode" disabled="{{locked}}">分享展示图</button>
   </view>
@@ -10,7 +11,13 @@
   <view class="intro" wx:if="{{loading}}">{{title ? '正在核对最新保存版本…' : '正在读取已保存的书稿…'}}</view>
   <view class="notice" wx:if="{{notice}}">{{notice}}</view>
 
-  <block wx:if="{{title}}">
+  <block wx:if="{{mode === 'watch' && filmAvailable}}">
+    <view class="caption">只发送当前这版成片{{watchVersion ? '（' + watchVersion + '）' : ''}}。对方打开卡片即可播放，不会加入共创。</view>
+    <view class="notice" wx:if="{{filmNotice}}" role="alert">{{filmNotice}}</view>
+    <button wx:if="{{filmReady}}" class="primary" open-type="share">把成片发给亲友</button>
+    <button wx:else class="primary" bindtap="prepareWatch" loading="{{filmBusy}}" disabled="{{locked}}">准备视频卡片</button>
+  </block>
+  <block wx:elif="{{title && !watchOnly}}">
     <view class="invite-card">
       <image class="invite-cover" src="{{coverUrl || '/assets/illustrations/story-book-cover.png'}}" mode="{{coverUrl ? 'aspectFill' : 'aspectFit'}}" />
       <view class="invite-copy">
@@ -49,11 +56,6 @@
 
     <block wx:if="{{mode === 'invite'}}">
       <view class="section-title serif">谁能一起创作</view>
-      <view class="film-row" wx:if="{{filmAvailable}}">
-        <view class="caption">这本书有可播放的成片。转发与分镜编辑都在成片区，打开后默认是你当前看的版本。</view>
-        <button class="secondary" bindtap="openFilm" loading="{{filmBusy}}" disabled="{{filmBusy || locked}}">打开成片</button>
-        <view class="caption" wx:if="{{filmNotice}}">{{filmNotice}}</view>
-      </view>
       <input class="name-input" maxlength="30" value="{{inviteeName}}" bindinput="enterInviteeName" disabled="{{inviteBusy}}" placeholder="怎么称呼这位亲友，例如：小陈" aria-label="亲友的称呼" />
       <view class="relation-row">
         <button class="relation-chip {{relation === item ? 'relation-on' : ''}}" wx:for="{{relationOptions}}" wx:key="*this" data-value="{{item}}" bindtap="chooseRelation" disabled="{{inviteBusy}}">{{item}}</button>
@@ -66,7 +68,7 @@
       <view class="caption" wx:if="{{track === 'public'}}">发到朋友圈或小红书时，扫码者只能提交申请；你在「人物」里核对通过后才会加入，随时可撤销。</view>
       <view class="caption" wx:else>点开卡片或扫码即可加入；这份邀请供一位亲友使用，24 小时内有效。</view>
       <view class="notice" wx:if="{{inviteNotice}}" role="alert">{{inviteNotice}}</view>
-      <button class="primary" bindtap="prepareInvitation" loading="{{inviteBusy}}" disabled="{{locked || !grantKind}}">{{inviteBusy ? '正在准备邀请…' : '生成邀请卡片'}}</button>
+      <button class="primary" bindtap="prepareInvitation" loading="{{inviteBusy}}" disabled="{{locked || !inviteSelectionReady}}">{{inviteBusy ? '正在准备邀请…' : '生成邀请卡片'}}</button>
       <button wx:if="{{shareReady}}" class="primary" open-type="share">把卡片发给亲友</button>
       <button wx:if="{{shareReady}}" class="secondary" bindtap="saveInvitationImage" loading="{{albumSaving}}" disabled="{{albumSaving}}">保存带码邀请图</button>
       <view class="caption" wx:if="{{shareReady}}">已发出的邀请可在「人物」里调整章节或撤销；撤销后小程序码立即失效。</view>

@@ -585,6 +585,7 @@ Page({
     // 收到的成片是别人的独立副本，不能从这里再发起共创（网页侧同样会拒）。
     if (this.data.forwardedFilm) { this.setData({ saveNotice: '这是好友分享的视频，不能从这里发起共创邀请。' }); return; }
     const filmMode = this.data.bookFilmOpen;
+    if (filmMode && !this.data.bookFilm) return;
     if (!filmMode && (this.data.protectedCopy || !this.data.draft || !['contents', 'chapter'].includes(this.data.view))) return;
     const view = filmMode ? 'film' : this.data.view, chapterId = this.activeChapterId;
     const epoch = ++this.sendEpoch;
@@ -601,8 +602,9 @@ Page({
         Number.isSafeInteger(story.version) && (story.version || 0) >= 1;
       if (!filmMode && !hasManuscript) { this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return; }
       // 书架直接打开的视频只有 storyId，没有当前书稿版本；发送页改用网页端核验出的范围。
+      const mailboxFilm = filmMode && this.data.mailboxBookMode && !this.data.directVideo;
       const storyId = filmMode ? this.data.storyId : story!.id;
-      if (!storyId) { this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return; }
+      if (!(mailboxFilm ? this.mailboxBookId : storyId)) { this.setData({ saveNotice: '请从书架打开已保存的故事，再准备发送' }); return; }
       // 正文里选中的文字只作摘录候选；正文默认当前章，目录默认整书，成片默认该版成片。
       const excerpt = !filmMode && view === 'chapter' ? (this.data.excerptText || '').trim() : '';
       const exportedAt = filmMode && Number.isSafeInteger(this.data.bookFilm?.exportedAt) ? this.data.bookFilm!.exportedAt : undefined;
@@ -611,6 +613,7 @@ Page({
         + '&sourceView=' + view
         + (!filmMode && view === 'chapter' && chapterId ? '&chapterId=' + encodeURIComponent(chapterId) : '')
         + (exportedAt ? '&exportedAt=' + exportedAt : '')
+        + (mailboxFilm ? '&mailboxId=' + encodeURIComponent(this.mailboxBookId) + '&mailboxToken=' + encodeURIComponent(this.mailboxBookToken) : '')
         + (excerpt ? '&excerpt=' + encodeURIComponent(excerpt) : '');
       stageSendSnapshot(this.sendSnapshot);
       await new Promise<void>((resolve, reject) => wx.navigateTo({ url, success: () => resolve(), fail: reject }));

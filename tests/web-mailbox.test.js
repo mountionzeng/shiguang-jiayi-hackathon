@@ -397,6 +397,10 @@ test("a web invite receipt must carry a real on-site collaborate link", async ()
   });
   // 形状合规才放行，并把可复制链接原样交给界面。
   assert.equal((await run(good)).url, good.url);
+  for (const absent of [null, undefined]) {
+    const empty = { ...good, scopeKind: 'full', grantedChapterIds: absent, grantedFilmExportedAts: absent };
+    assert.equal((await run(empty)).url, good.url);
+  }
   // 非本站域名、缺 id、章节列表类型不对、mode 不认识，都不能显示成可复制的链接。
   for (const bad of [
     { ...good, url: "https://evil.example/collaborate/" + id + "/" + "f".repeat(64) },

@@ -156,14 +156,14 @@ test('a readonly or revoked web relation can only be removed, never widened', as
   assert.equal(calls.some(c => c.op === 'sync'), false);
 });
 
-test('revoke uses the same relation key and a fresh version; stale intents are refused', async () => {
+test('revoke resolves the peer without sending a synthetic invitation id; stale intents are refused', async () => {
   const { call, calls } = setup([collaborator()]);
   const ok = await call('owner', { op: 'revoke', relationId, expectedVersion: 3 });
   assert.equal(ok.ok, true);
   assert.equal(ok.grantVersion, 4);
   const revoke = calls.find(c => c.op === 'revoke');
   assert.equal(revoke.subject, peer);
-  assert.equal(revoke.invitationId, relationId);
+  assert.equal(revoke.invitationId, undefined);
   assert.deepEqual(revoke.opts, { reason: 'revoked', grantVersion: 4 });
   const stale = await call('owner', { op: 'revoke', relationId, expectedVersion: 2 });
   assert.equal(stale.ok, false);

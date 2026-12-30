@@ -5,7 +5,8 @@ import { storyCoverApi } from '../../../../services/storyCoverService';
 import { bookExportApi, bookExportSelection, BookExportSelection, BookExportDescriptor } from '../../../../services/bookExport';
 import { renderBookImages, removeImageFiles } from '../../services/bookImageRenderer';
 import { ImageLayoutMode, ImageFontSize } from '../../services/bookImageLayout';
-import { ownedBookVideoPath, readBookFilmState, type BookFilm } from '../../../../services/bookFilm';
+import { bookStoryId, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, receivedBookId } from '../../../../services/bookFilm';
+import { webRefOf } from '../../../../services/webShelf';
 import { sharingHome, storySharing, invitationPath } from '../../../../services/storySharing';
 import { readSendContext, createWebInvite, revokeWebInvite, type SendContext } from '../../services/sendContext';
 import { encodeQrPng } from '../../services/qrcode';
@@ -166,7 +167,7 @@ const filmVersionLabel = (at: number) => {
 
 /**
  * 目录、正文、成片共用的唯一发送卡片页。
- * 两档：邀请一起创作（可带码）｜分享展示图（始终无码无链接）。
+ * 邀请一起创作、分享展示图；成片视图另有默认的仅观看档，仍是同一页。
  * 当前视图只决定预览、初始范围和打开位置，不扩大任何服务端权限——
  * 授权仍由 inviteCreate / bookExportImages 在服务端按账号与版本重新核验。
  */
@@ -176,13 +177,13 @@ Page({
     exportAvailable: false, capabilityKnown: false,
     layout: 'pages' as ImageLayoutMode, fontSize: 32 as ImageFontSize,
     notice: '', title: '', coverUrl: '', coverNotice: '', sourceView: 'contents' as 'contents' | 'chapter' | 'film',
-    mode: 'invite' as 'invite' | 'card',
+    mode: 'invite' as 'invite' | 'card' | 'watch', watchOnly: false,
     scope: 'book' as SendScope, scopeOptions: [] as Array<{ value: SendScope; label: string }>,
     // WXML 不能调用方法，派生状态必须以数据字段暴露给视图。
     effective: 'book' as SendScope, locked: false,
     chapters: [] as Array<SendChapter & { checked: boolean; isFilm?: boolean; detail?: string }>, selectedCount: 0, characterCount: 0,
     // 勾选结果对应的服务端授权范围；整本书只是 chapters + 全部章节号，不会变成 full。
-    grantKind: '', fullAvailable: false, useFull: false,
+    grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
     excerpt: '', useExcerpt: false, excerptTeaser: '', excerptOverflow: false,
     track: 'private' as 'private' | 'public',
     inviteeName: '', relation: '朋友', relationOptions: ['家人', '朋友'],
@@ -193,25 +194,27 @@ Page({
     familyShareReady: false, familyCardImageUrl: '', familySharePath: '',
     imagePaths: [] as string[], savedIndices: [] as number[], renderProgress: '',
     previewLine: '', previewCaption: '',
-    // 成片：只把「准备转发 / 转发」收进同一张卡片，改动正文或口播的编辑仍留在书稿成片区。
-    filmAvailable: false, filmBusy: false, filmNotice: '', filmReady: false,
+    // 仅观看时复用同一个主操作位，拿到播放凭据后再交给微信发送。
+    filmAvailable: false, filmBusy: false, filmNotice: '', filmReady: false, watchVersion: '',
   },
   expected: undefined as SendVersion | undefined,
   /** 书架直接打开的视频没有本地书稿版本，发送页改用网页端核验出的范围。 */
   filmStoryId: '', exportedAt: 0,
   snapshot: undefined as SendSnapshot | undefined,
-  familyId: '', preparedInvitationAvailable: false, invitationId: '',
+  familyId: '', authorInviteAvailable: false, invitationId: '',
   /** 刚签发的那条网页邀请链接：撤销要用它自己的 id 与 ref，不靠外面再查一次。 */
   webInviteId: '', webInviteRef: '',
   /** 服务端核验的网页来源与可用动作；只读，绝不据此自行放开权限。 */
   sendContext: undefined as SendContext | undefined,
-  film: undefined as BookFilm | undefined,
-  epoch: 0, hidden: true, genEpoch: 0, filmEpoch: 0,
+  mailboxFilm: undefined as { id: string; token: string } | undefined,
+  watchProof: '',
+  sourceChapterKey: '',
+  epoch: 0, hidden: true, genEpoch: 0,
   exportSelection: undefined as BookExportSelection | undefined,
   descriptor: undefined as BookExportDescriptor | undefined,
   renderTask: undefined as Promise<string[]> | undefined,
   albumSaveTimeoutMs: 15000,
-  onLoad(options: { storyId?: string; revisionId?: string; version?: string; sourceView?: string; chapterId?: string; excerpt?: string; exportedAt?: string; mode?: string } = {}) {
+  onLoad(options: { storyId?: string; revisionId?: string; version?: string; sourceView?: string; chapterId?: string; excerpt?: string; exportedAt?: string; mode?: string; mailboxId?: string; mailboxToken?: string } = {}) {
     const version = Number(options.version);
     if (options.storyId && options.revisionId && Number.isSafeInteger(version) && version >= 1) {
       this.expected = { storyId: options.storyId, revisionId: options.revisionId, version };
@@ -222,10 +225,19 @@ Page({
     const sourceView = options.sourceView === 'chapter' ? 'chapter' : options.sourceView === 'film' ? 'film' : 'contents';
     // 看成片进来默认只勾这一版成片；看目录/正文进来默认按文章章节。
     const scope: SendScope = sourceView === 'contents' ? 'book' : 'chapters';
+    this.sourceChapterKey = options.chapterId || '';
     // 从正文带进来的选中文字只作摘录候选，不自动扩大范围。
     const staged = options.excerpt ? decodeURIComponent(options.excerpt) : '';
     const teaser = Array.from(staged).slice(0, 40).join('');
-    this.setData({ sourceView, scope, effective: scope, mode: options.mode === 'card' ? 'card' : 'invite',
+    const fromReceipt = sourceView === 'film' && options.mailboxId !== undefined;
+    const watchOnly = fromReceipt || (sourceView === 'film' && receivedBookId(this.filmStoryId));
+    if (fromReceipt && mailboxReceiptId(options.mailboxId) && (!options.mailboxToken || mailboxShareToken(options.mailboxToken))) {
+      this.mailboxFilm = { id: options.mailboxId!, token: options.mailboxToken || '' };
+    }
+    const filmAvailable = sourceView === 'film' && (fromReceipt ? Boolean(this.mailboxFilm) : bookStoryId(this.filmStoryId) && this.exportedAt > 0);
+    this.setData({ sourceView, scope, effective: scope, watchOnly, filmAvailable,
+      watchVersion: this.exportedAt ? filmVersionLabel(this.exportedAt) : '',
+      mode: watchOnly || filmAvailable ? 'watch' : options.mode === 'card' ? 'card' : 'invite',
       excerpt: staged, useExcerpt: false, excerptTeaser: teaser, excerptOverflow: Array.from(staged).length > Array.from(teaser).length,
       scopeOptions: scopeOptionsFor(sourceView) });
     wx.hideShareMenu();
@@ -234,33 +246,40 @@ Page({
   onHide() {
     this.hidden = true; this.epoch++; this.genEpoch++; this.snapshot = undefined;
     this.resetImages();
-    this.film = undefined; this.filmEpoch++; this.sendContext = undefined;
+    this.watchProof = ''; this.sendContext = undefined;
     this.setData({ loading: false, exportBusy: false, albumSaving: false, locked: false, effective: 'book',
       exportAvailable: false, capabilityKnown: false, title: '', coverUrl: '', coverNotice: '',
-      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', fullAvailable: false, useFull: false,
+      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
       inviteBusy: false, inviteNotice: '',
       shareReady: false, qrImagePath: '', codeNotice: '', familyShareReady: false, familyCardImageUrl: '',
       webLinkReady: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false,
       webLinkAvailable: false,
-      previewLine: '', previewCaption: '', filmAvailable: false, filmBusy: false, filmNotice: '', filmReady: false });
+      previewLine: '', previewCaption: '', filmBusy: false, filmNotice: '', filmReady: false });
   },
   onUnload() { this.onHide(); this.expected = undefined; },
   async refresh() {
     const epoch = ++this.epoch;
+    this.familyId = ''; this.authorInviteAvailable = false;
     const finishDisplay = startPerformanceMeasure('book.send-display');
-    this.snapshot = undefined; this.film = undefined; this.resetImages();
+    this.snapshot = undefined; this.watchProof = ''; this.resetImages();
     this.data.scope = this.data.sourceView === 'contents' ? 'book' : 'chapters';
     this.setData({ loading: true, locked: true, exportAvailable: false, capabilityKnown: false, notice: '', title: '', coverUrl: '', coverNotice: '',
-      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', fullAvailable: false, useFull: false,
+      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
       inviteNotice: '', shareReady: false, qrImagePath: '', codeNotice: '',
-      filmAvailable: false, filmBusy: false, filmNotice: '' });
+      filmReady: false, filmBusy: false, filmNotice: '' });
     try {
+      if (this.data.watchOnly) {
+        if (!this.data.filmAvailable) throw new Error('原视频凭据无效，请重新打开。');
+        this.setData({ title: '这段成片' });
+        this.updateSelection();
+        return;
+      }
       if (!this.expected && !this.filmStoryId) throw new Error('请从书稿的“发送”重新进入');
       if (!this.expected) {
         // 书架直接打开的视频没有本地书稿版本：范围和标题都以网页端核验结果为准。
         const context = await readSendContext(this.filmStoryId, 'film', this.exportedAt ? { exportedAt: this.exportedAt } : {});
         if (this.hidden || epoch !== this.epoch) return;
-        if (!context?.linked || !context.actions?.webInviteLink) throw new Error('暂时无法核验这个故事在网页端的内容，请重新进入');
+        if (!context?.linked || !context.actions?.webInviteLink) throw new Error('暂时无法核验共创范围；仅观看仍可单独核验。');
         this.sendContext = context;
         const snapshot: SendSnapshot = {
           storyId: this.filmStoryId, revisionId: '', version: 0, accountScope: '',
@@ -287,7 +306,6 @@ Page({
       void this.checkExportCapability(epoch);
       void this.checkInvitationCapability(epoch);
       void this.resolveSendContext(epoch);
-      void this.resolveFilm(epoch);
       if (snapshot.coverImageId) void this.resolveCover(snapshot, epoch);
     } catch (error) {
       if (!this.hidden && epoch === this.epoch) this.setData({ title: '', chapters: [], notice: error instanceof Error ? error.message : '书稿暂时无法读取，请重试' });
@@ -316,9 +334,10 @@ Page({
   chooseMode(event: WechatMiniprogram.TouchEvent) {
     if (this.busy()) return;
     const mode = event.currentTarget.dataset.mode;
-    if (mode !== 'invite' && mode !== 'card') return;
+    if (this.data.watchOnly || (mode !== 'invite' && mode !== 'card' && (mode !== 'watch' || !this.data.filmAvailable))) return;
     this.resetImages();
-    this.syncView({ mode, notice: '', inviteNotice: '', codeNotice: '', previewLine: '', previewCaption: '' });
+    this.watchProof = '';
+    this.syncView({ mode, shareReady: false, qrImagePath: '', filmReady: false, filmNotice: '', notice: '', inviteNotice: '', codeNotice: '', previewLine: '', previewCaption: '' });
     this.updateSelection();
   },
   chooseScope(event: WechatMiniprogram.TouchEvent) {
@@ -402,9 +421,10 @@ Page({
   updateSelection() {
     const selected = this.selected();
     const preview = this.previewCopy(selected);
-    const plan = webGrantPlan(this.grantedIds(), this.sendContext?.scopes, this.data.useFull);
+    const ids = this.grantedIds();
+    const plan = webGrantPlan(ids, this.sendContext?.scopes, this.data.useFull);
     this.syncView({ selectedCount: selected.length, characterCount: selected.reduce((sum, chapter) => sum + chapter.characterCount, 0),
-      grantKind: plan.ok ? plan.plan.scopeKind : '', ...preview });
+      grantKind: plan.ok ? plan.plan.scopeKind : '', inviteSelectionReady: this.effectiveScope() !== 'text' && ids.length > 0, ...preview });
   },
   /** 卡片预览只渲染已授权内容；展示图模式绝不出现码或链接。 */
   previewCopy(selected: SendChapter[]) {
@@ -418,10 +438,12 @@ Page({
         : this.data.track === 'public' ? '扫码者须经我确认后才能加入' : '点开卡片即可加入共创';
     return { previewLine: line, previewCaption: caption };
   },
-  busy(): boolean { return this.data.exportBusy || this.data.albumSaving || this.data.inviteBusy; },
+  busy(): boolean { return this.data.exportBusy || this.data.albumSaving || this.data.inviteBusy || this.data.filmBusy; },
   /** 视图只读这两个派生字段：加载/导出/邀请进行中一律锁交互，范围切换随时同步给按钮高亮。 */
   syncView(extra: Record<string, unknown> = {}) {
-    this.setData({ locked: this.data.loading || this.busy(), effective: this.effectiveScope(), ...extra });
+    const next = { ...this.data, ...extra };
+    this.setData({ locked: next.loading || next.exportBusy || next.albumSaving || next.inviteBusy || next.filmBusy,
+      effective: this.effectiveScope(), ...extra });
   },
   async checkExportCapability(epoch: number) {
     try {
@@ -435,7 +457,7 @@ Page({
     try {
       const caps = await storySharing.capabilities();
       if (this.hidden || this.epoch !== epoch) return;
-      this.preparedInvitationAvailable = caps.preparedInvitation === true;
+      this.authorInviteAvailable = caps.copy === true;
       this.familyId = caps.familyId || '';
     } catch {
       if (!this.hidden && epoch === this.epoch) this.setData({ inviteNotice: '暂时无法确认邀请是否可用，请重新进入。' });
@@ -451,8 +473,10 @@ Page({
     if (!snapshot) return;
     const view = this.data.sourceView === 'chapter' ? 'chapter' : this.data.sourceView === 'film' ? 'film' : 'contents';
     try {
-      const context = await readSendContext(snapshot.storyId, view,
-        this.data.sourceView === 'film' && this.exportedAt ? { exportedAt: this.exportedAt } : {});
+      const ref = webRefOf(snapshot.storyId) || snapshot.storyId;
+      const chapter = view === 'chapter' && this.sourceChapterKey ? webChapterIds([this.sourceChapterKey]) : undefined;
+      const context = await readSendContext(ref, view, view === 'film' && this.exportedAt ? { exportedAt: this.exportedAt }
+        : chapter && chapter.ok ? { chapterId: chapter.ids[0] } : {});
       if (this.hidden || this.epoch !== epoch) return;
       this.sendContext = context || undefined;
       const link = context?.actions?.webInviteLink;
@@ -492,35 +516,28 @@ Page({
     this.setData({ chapters: rows, fullAvailable });
     this.updateSelection();
   },
-  /** 成片：只读当前版本，只用于准备转发；正文改动仍回到书稿成片区。 */
-  async resolveFilm(epoch: number) {
-    const snapshot = this.snapshot;
-    if (!snapshot || !this.data.title) return;
-    const filmEpoch = ++this.filmEpoch;
-    const active = () => !this.hidden && this.epoch === epoch && this.filmEpoch === filmEpoch;
+  /** 仅观看：交给既有成片接口签发播放凭据，不创建邀请、不传章节。 */
+  async prepareWatch() {
+    if (this.hidden || this.data.locked || this.data.mode !== 'watch' || !this.data.filmAvailable) return;
+    const scope = this.mailboxFilm || { storyId: this.filmStoryId, exportedAt: this.exportedAt };
+    const epoch = this.epoch;
+    const active = () => !this.hidden && this.epoch === epoch && this.data.mode === 'watch';
+    this.watchProof = '';
+    this.syncView({ filmBusy: true, filmReady: false, filmNotice: '' });
     try {
-      const state = await readBookFilmState(snapshot.storyId);
+      const proof = await prepareBookFilmShare(scope);
       if (!active()) return;
-      this.film = state.film || undefined;
-      this.setData({ filmAvailable: Boolean(this.film) });
+      this.watchProof = proof;
+      this.setData({ filmReady: true });
     } catch {
-      if (active()) this.setData({ filmAvailable: false });
+      if (active()) this.setData({ filmNotice: '这版成片暂时不能发送，或原分享已失效，请重试。' });
+    } finally {
+      if (active()) this.syncView({ filmBusy: false });
     }
-  },
-  /** 把成片交给书稿成片区：同一页只保留一个转发入口，编辑仍在那里。默认打开当前版本。 */
-  openFilm() {
-    if (this.data.filmBusy || !this.snapshot || !this.film) return;
-    const snapshot = this.snapshot;
-    this.setData({ filmBusy: true, filmNotice: '' });
-    wx.navigateTo({
-      url: ownedBookVideoPath(snapshot.storyId),
-      fail: () => { if (!this.hidden) this.setData({ filmNotice: '成片暂时打不开，请稍后重试。' }); },
-      complete: () => { if (!this.hidden) this.setData({ filmBusy: false }); },
-    });
   },
   clearFamilyInvitation() {
     this.invitationId = '';
-    this.setData({ familyShareReady: false });
+    this.setData({ familyShareReady: false, shareReady: false });
   },
   resetImages() {
     this.clearFamilyInvitation();
@@ -545,17 +562,31 @@ Page({
     const publicTrack = this.data.track === 'public';
     const epoch = this.epoch, snapshot = this.snapshot;
     const active = () => !this.hidden && this.epoch === epoch && this.snapshot === snapshot;
-    if (!this.familyId) { this.setData({ inviteNotice: '亲友邀请尚未开放，已有故事不受影响。' }); return; }
+    if (!this.familyId || !this.authorInviteAvailable) { this.setData({ inviteNotice: '微信共创授权暂未开放，没有生成只读邀请。' }); return; }
     this.clearFamilyInvitation();
     this.syncView({ inviteBusy: true, inviteNotice: '正在核对内容和邀请权限…', qrImagePath: '', codeNotice: '' });
     const finish = startPerformanceMeasure('invite.prepare');
     let outcome: 'ok' | 'error' = 'error';
     try {
       const person = { name, relation: this.data.relation.trim() || '朋友' };
+      // 网页同步稿的本地编号只读本地快照；邀请由 storyBooks 按网页真稿重新核对范围。
+      const expectedRef = webRefOf(snapshot.storyId);
+      const context = this.sendContext;
+      if (context?.sourceKind === 'received_copy' || (expectedRef &&
+          (!context?.linked || context.ref !== expectedRef || context.actions?.inviteCollaborate?.available !== true))) {
+        throw new Error('暂时无法核实这份网页故事的共创权限，没有生成邀请。');
+      }
+      const storyId = expectedRef ? context!.ref! : snapshot.storyId;
+      // 本地同步发布稿可能用 chapter-web-0，网页邀请只接受它当前返回的摘要键。
+      const keys = expectedRef ? chapterIds.map(key => key === 'chapter-web-0'
+        ? context?.scopes?.chapters.find(row => row.id === 0)?.key || key : key) : chapterIds;
       const invitation = publicTrack
-        ? await storySharing.invitePublic(this.familyId, snapshot.storyId, chapterIds, false, person)
-        : await storySharing.invitePerson(this.familyId, snapshot.storyId, chapterIds, false, person);
+        ? await storySharing.invitePublic(this.familyId, storyId, keys, true, person)
+        : await storySharing.invitePerson(this.familyId, storyId, keys, true, person);
       if (!active()) return;
+      if (publicTrack && (!('requireApproval' in invitation) || invitation.requireApproval !== true)) {
+        throw new Error('服务端未确认公开审批，没有生成可发送的卡片。');
+      }
       this.invitationId = invitation.invitationId;
       const code = await storySharing.inviteQrCode(invitation.invitationId);
       if (!active()) return;
@@ -791,6 +822,10 @@ Page({
   backToSelection() { if (!this.busy()) { this.resetImages(); this.setData({ notice: '' }); } },
   goBack() { if (!this.busy()) wx.navigateBack(); },
   onShareAppMessage(): { title: string; imageUrl: string; path: string } {
+    if (this.data.mode === 'watch' && this.data.filmReady && this.watchProof && !this.hidden) {
+      return { title: (this.data.title || '这段成片') + ' · 仅观看', imageUrl: this.data.coverUrl || sharingHome.imageUrl,
+        path: '/pages/book/book?filmShare=' + encodeURIComponent(this.watchProof) };
+    }
     return this.data.familyShareReady && this.data.familySharePath && this.data.mode === 'invite'
       ? { title: this.data.title || '邀请你一起写这个故事', imageUrl: this.data.familyCardImageUrl, path: this.data.familySharePath }
       : sharingHome;

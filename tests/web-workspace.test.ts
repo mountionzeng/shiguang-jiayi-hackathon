@@ -67,10 +67,14 @@ test("sendContext is the only workspace op that may carry a native story ref and
   await assert.rejects(run({ op: "read", ref: native }));
   await assert.rejects(run({ op: "sendContext", ref: "story-" }));
   await assert.rejects(run({ op: "sendContext", ref: native, view: "shelf" }));
-  await assert.rejects(run({ op: "sendContext", ref: native, chapterId: 0 }));
+  await run({ op: "sendContext", ref, view: "chapter", chapterId: 0 });
+  assert.deepEqual(sent[2].command, { op: "sendContext", ref, view: "chapter", chapterId: 0 });
+  for (const chapterId of [-1, 1.5, "0", Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(run({ op: "sendContext", ref, chapterId }));
+  }
   await assert.rejects(run({ op: "sendContext", ref: native, exportedAt: -1 }));
   await assert.rejects(run({ op: "sendContext", ref: native, text: "正文" }));
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
 });
 test("sendContext rejects a receipt whose actions are not boolean availability", async () => {
   let checked: unknown;
