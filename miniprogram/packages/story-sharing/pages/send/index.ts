@@ -158,7 +158,6 @@ function lines(ctx: WechatMiniprogram.CanvasContext, text: string, maxWidth: num
   }
   return result;
 }
-const scopeLabel = (scope: SendScope) => (scope === 'book' ? '整本书' : scope === 'chapters' ? '选中章节' : '精选摘录');
 const filmVersionLabel = (at: number) => {
   const date = new Date(at);
   return Number.isNaN(date.getTime()) ? '指定版本'
@@ -181,7 +180,7 @@ Page({
     scope: 'book' as SendScope, scopeOptions: [] as Array<{ value: SendScope; label: string }>,
     // WXML 不能调用方法，派生状态必须以数据字段暴露给视图。
     effective: 'book' as SendScope, locked: false,
-    chapters: [] as Array<SendChapter & { checked: boolean; isFilm?: boolean; detail?: string }>, selectedCount: 0, characterCount: 0,
+    chapters: [] as Array<SendChapter & { checked: boolean; isFilm?: boolean; detail?: string }>, selectionSummary: '', characterCount: 0,
     // 勾选结果对应的服务端授权范围；整本书只是 chapters + 全部章节号，不会变成 full。
     grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
     excerpt: '', useExcerpt: false, excerptTeaser: '', excerptOverflow: false,
@@ -249,7 +248,7 @@ Page({
     this.watchProof = ''; this.sendContext = undefined;
     this.setData({ loading: false, exportBusy: false, albumSaving: false, locked: false, effective: 'book',
       exportAvailable: false, capabilityKnown: false, title: '', coverUrl: '', coverNotice: '',
-      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
+      chapters: [], selectionSummary: '', characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
       inviteBusy: false, inviteNotice: '',
       shareReady: false, qrImagePath: '', codeNotice: '', familyShareReady: false, familyCardImageUrl: '',
       webLinkReady: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false,
@@ -264,7 +263,7 @@ Page({
     this.snapshot = undefined; this.watchProof = ''; this.resetImages();
     this.data.scope = this.data.sourceView === 'contents' ? 'book' : 'chapters';
     this.setData({ loading: true, locked: true, exportAvailable: false, capabilityKnown: false, notice: '', title: '', coverUrl: '', coverNotice: '',
-      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
+      chapters: [], selectionSummary: '', characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
       inviteNotice: '', shareReady: false, qrImagePath: '', codeNotice: '',
       filmReady: false, filmBusy: false, filmNotice: '' });
     try {
@@ -337,7 +336,7 @@ Page({
     if (this.data.watchOnly || (mode !== 'invite' && mode !== 'card' && (mode !== 'watch' || !this.data.filmAvailable))) return;
     this.resetImages();
     this.watchProof = '';
-    this.syncView({ mode, shareReady: false, qrImagePath: '', filmReady: false, filmNotice: '', notice: '', inviteNotice: '', codeNotice: '', previewLine: '', previewCaption: '' });
+    this.syncView({ mode, useFull: false, shareReady: false, qrImagePath: '', filmReady: false, filmNotice: '', notice: '', inviteNotice: '', codeNotice: '', previewLine: '', previewCaption: '' });
     this.updateSelection();
   },
   chooseScope(event: WechatMiniprogram.TouchEvent) {
@@ -345,21 +344,20 @@ Page({
     const scope = event.currentTarget.dataset.scope as SendScope;
     if (!['book', 'chapters', 'text'].includes(scope)) return;
     this.resetImages();
-    this.setData({ scope, notice: '', inviteNotice: '', qrImagePath: '' });
-    if (scope === 'text') this.setData({ useExcerpt: true });
+    this.setData({ scope, useFull: false, useExcerpt: scope === 'text', notice: '', inviteNotice: '', qrImagePath: '' });
     this.updateSelection();
   },
   chooseChapters(event: WechatMiniprogram.CustomEvent<{ value: string[] }>) {
     if (this.data.loading || this.busy()) return;
     const ids = new Set(event.detail.value);
     this.resetImages();
-    this.setData({ chapters: this.data.chapters.map(chapter => ({ ...chapter, checked: ids.has(chapter.id) })), notice: '', inviteNotice: '', qrImagePath: '' });
+    this.setData({ useFull: false, chapters: this.data.chapters.map(chapter => ({ ...chapter, checked: ids.has(chapter.id) })), notice: '', inviteNotice: '', qrImagePath: '' });
     this.updateSelection();
   },
   toggleExcerpt() {
     if (this.busy() || !this.data.excerpt) return;
     this.resetImages();
-    this.setData({ useExcerpt: !this.data.useExcerpt, notice: '', inviteNotice: '', qrImagePath: '' });
+    this.setData({ useFull: false, useExcerpt: !this.data.useExcerpt, notice: '', inviteNotice: '', qrImagePath: '' });
     this.updateSelection();
   },
   /**
@@ -378,7 +376,7 @@ Page({
     const track = event.currentTarget.dataset.track;
     if (track !== 'private' && track !== 'public') return;
     this.resetImages();
-    this.syncView({ track, notice: '', inviteNotice: '', qrImagePath: '' });
+    this.syncView({ track, useFull: track === 'private' && this.data.useFull, notice: '', inviteNotice: '', qrImagePath: '' });
     this.updateSelection();
   },
   enterInviteeName(event: WechatMiniprogram.Input) {
@@ -403,36 +401,43 @@ Page({
       if (!chapter || !this.data.excerpt.trim()) return [];
       return [{ ...chapter, text: this.data.excerpt, characterCount: Array.from(this.data.excerpt).length }];
     }
-    return selectSendText(this.snapshot, { scope, chapterIds: this.data.chapters.filter(chapter => chapter.checked).map(chapter => chapter.id),
+    return selectSendText(this.snapshot, { scope: 'chapters', chapterIds: this.contentIds(),
       textChapterId: '', text: '' });
   },
   /**
    * 真正要授权出去的内容键：文章章节与成片版本共用一份勾选列表。
    * 「整本书」只代表全部文章章节，成片仍要单独勾，绝不顺带把成片也算进去。
    */
+  contentIds(): string[] {
+    return this.data.chapters.filter(row => this.data.scope === 'book' ? !row.isFilm
+      : row.checked && !(this.data.mode === 'card' && row.isFilm)).map(row => row.id);
+  },
   grantedIds(): string[] {
     if (this.data.useFull) return [];
-    const rows = this.data.chapters;
-    if (this.data.scope === 'book')
-      return [...rows.filter(row => !row.isFilm).map(row => row.id), ...rows.filter(row => row.isFilm && row.checked).map(row => row.id)];
     if (this.effectiveScope() === 'text') { const chapter = this.selected()[0]; return chapter ? [chapter.id] : []; }
-    return rows.filter(row => row.checked).map(row => row.id);
+    return this.contentIds();
   },
   updateSelection() {
     const selected = this.selected();
-    const preview = this.previewCopy(selected);
+    const films = new Set(this.data.chapters.filter(row => row.isFilm).map(row => row.id));
+    const filmCount = selected.filter(row => films.has(row.id)).length;
+    const chapterCount = selected.length - filmCount;
+    const characterCount = selected.reduce((sum, chapter) => sum + chapter.characterCount, 0);
+    const selectionSummary = this.data.useFull ? '完整共创' : this.effectiveScope() === 'text' ? characterCount + ' 字'
+      : [chapterCount && chapterCount + ' 章', characterCount && characterCount + ' 字', filmCount && filmCount + ' 部成片'].filter(Boolean).join(' · ');
+    const preview = this.previewCopy(selected, selectionSummary);
     const ids = this.grantedIds();
     const plan = webGrantPlan(ids, this.sendContext?.scopes, this.data.useFull);
-    this.syncView({ selectedCount: selected.length, characterCount: selected.reduce((sum, chapter) => sum + chapter.characterCount, 0),
+    this.syncView({ selectionSummary, characterCount,
       grantKind: plan.ok ? plan.plan.scopeKind : '', inviteSelectionReady: this.effectiveScope() !== 'text' && ids.length > 0, ...preview });
   },
   /** 卡片预览只渲染已授权内容；展示图模式绝不出现码或链接。 */
-  previewCopy(selected: SendChapter[]) {
+  previewCopy(selected: SendChapter[], summary: string) {
     const scope = this.effectiveScope();
     const mode = this.data.mode;
-    const line = scope === 'text' && this.data.excerpt ? Array.from(this.data.excerpt).slice(0, 60).join('')
+    const line = this.data.useFull ? summary : scope === 'text' && this.data.excerpt ? Array.from(this.data.excerpt).slice(0, 60).join('')
       : selected.length === 1 ? (selected[0].title || '')
-        : selected.length ? `共 ${selected.length} 章 · ${selected.reduce((sum, chapter) => sum + chapter.characterCount, 0)} 字` : '';
+        : selected.length ? '共 ' + summary : '';
     const caption = mode === 'card' ? '展示图不带任何邀请码或链接'
       : scope === 'text' ? '摘录不带整章权限，仅作卡片精选'
         : this.data.track === 'public' ? '扫码者须经我确认后才能加入' : '点开卡片即可加入共创';
@@ -495,7 +500,8 @@ Page({
     const existing = new Map(this.data.chapters.map(row => [row.id, row]));
     const chapterRows: Array<SendChapter & { checked: boolean; isFilm: boolean; detail: string }> =
       (context.scopes?.chapters || []).map(chapter => ({
-        id: chapter.key, title: chapter.title || '未命名章节', text: '', characterCount: 0,
+        id: chapter.key, title: chapter.title || '未命名章节', text: existing.get(chapter.key)?.text ?? '',
+        characterCount: existing.get(chapter.key)?.characterCount ?? 0,
         checked: existing.get(chapter.key)?.checked ?? (this.data.sourceView === 'contents'),
         isFilm: false, detail: chapter.id === 0 ? '平台发布稿' : '正文章节',
       }));
@@ -621,7 +627,7 @@ Page({
     try {
       await this.renderTask?.catch(() => undefined);
       const scope = this.effectiveScope();
-      const selection = bookExportSelection(snapshot, { scope, chapterIds: this.data.chapters.filter(c => c.checked).map(c => c.id),
+      const selection = bookExportSelection(snapshot, { scope, chapterIds: this.contentIds(),
         textChapterId: '', text: this.data.excerpt });
       this.setData({ renderProgress: '正在准备所选内容…' });
       const preview = await bookExportApi.preview(selection); if (!active()) return;
@@ -696,7 +702,7 @@ Page({
     let y = 150;
     for (const line of lines(ctx, title, 630).slice(0, 3)) { ctx.fillText(line, 58, y); y += 62; }
     ctx.setFillStyle('#6a6e68'); ctx.setFontSize(28);
-    ctx.fillText((this.data.track === 'public' ? '公开邀请 · 需确认加入' : '私发邀请') + ' · ' + scopeLabel(this.effectiveScope()), 58, y + 8);
+    ctx.fillText((this.data.track === 'public' ? '公开邀请 · 需确认加入' : '私发邀请') + ' · ' + this.data.selectionSummary, 58, y + 8, 630);
     y += 52;
     if (cover) {
       const scale = Math.min(634 / cover.width, 300 / cover.height);
@@ -707,7 +713,7 @@ Page({
     ctx.fillText('来自' + (this.data.inviteeName.trim() || '一位朋友') + '的创作邀请', 58, y + 20);
     ctx.drawImage(qr.path, CANVAS_WIDTH / 2 - 110, 1080 - 300, 220, 220);
     ctx.setFillStyle('#6a6e68'); ctx.setFontSize(24); ctx.setTextAlign('center');
-    ctx.fillText('扫码一起写这本书', CANVAS_WIDTH / 2, 1080 - 50);
+    ctx.fillText('扫码一起创作', CANVAS_WIDTH / 2, 1080 - 50);
     ctx.setTextAlign('left');
     await new Promise<void>(resolve => ctx.draw(false, resolve));
     return new Promise<string>((resolve, reject) => wx.canvasToTempFilePath({ canvasId: 'inviteCard', x: 0, y: 0,
@@ -791,7 +797,7 @@ Page({
         // 留着会让用户以为手上这条还是旧范围，白撤一条好链接。
         webLinkStale: false,
         codeNotice: (previousLive ? '上一条网页链接没能撤销，可能还在生效，请再撤一次。' : '')
-          + `网页邀请链接已复制，开放${decided.description}共创。对方在电脑上打开即可一起写${material}` });
+          + `网页邀请链接已复制，开放${decided.description}共创。对方在电脑上打开即可一起创作${material}` });
     } catch (error) {
       if (active()) this.setData({ codeNotice: error instanceof Error ? error.message : '暂时无法生成网页邀请链接。' });
     } finally { if (active()) this.syncView({ webLinkBusy: false }); }

@@ -24,7 +24,7 @@ import { ensurePhotoUploads } from '../../services/photoCloud';
 import { linePosition, splitLines, type LinePosition } from "../../domain/lineModules";
 import { exploreMemoryConnection, MemoryConnection } from "../../services/memoryConnections";
 import { chapterDraftScope, chapterDraftKey, readChapterDraft, writeChapterDraft, clearChapterDraft, retainChapterDraft, readRetainedChapterDrafts, type ChapterDraft } from "../../services/chapterDraft";
-import { SendSnapshot, snapshotFromState, stageSendSnapshot } from "../../services/bookSend";
+import { sendCardPath, SendSnapshot, snapshotFromState, stageSendSnapshot } from "../../services/bookSend";
 import { LINE_CONTEXT_CHAT_ENABLED } from "../../config/runtime";
 import { displayLines, lineContextText, lineIndexFromRange, lineIndexFromSelection } from "../../services/lineContext";
 import { storyCoverApi } from "../../services/storyCoverService";
@@ -608,11 +608,9 @@ Page({
       // 正文里选中的文字只作摘录候选；正文默认当前章，目录默认整书，成片默认该版成片。
       const excerpt = !filmMode && view === 'chapter' ? (this.data.excerptText || '').trim() : '';
       const exportedAt = filmMode && Number.isSafeInteger(this.data.bookFilm?.exportedAt) ? this.data.bookFilm!.exportedAt : undefined;
-      const url = '/packages/story-sharing/pages/send/index?storyId=' + encodeURIComponent(storyId)
-        + (hasManuscript ? '&revisionId=' + encodeURIComponent(this.data.savedRevisionId) + '&version=' + story!.version : '')
-        + '&sourceView=' + view
+      const url = sendCardPath(storyId, view, exportedAt,
+        hasManuscript ? { revisionId: this.data.savedRevisionId, version: story!.version! } : undefined)
         + (!filmMode && view === 'chapter' && chapterId ? '&chapterId=' + encodeURIComponent(chapterId) : '')
-        + (exportedAt ? '&exportedAt=' + exportedAt : '')
         + (mailboxFilm ? '&mailboxId=' + encodeURIComponent(this.mailboxBookId) + '&mailboxToken=' + encodeURIComponent(this.mailboxBookToken) : '')
         + (excerpt ? '&excerpt=' + encodeURIComponent(excerpt) : '');
       stageSendSnapshot(this.sendSnapshot);

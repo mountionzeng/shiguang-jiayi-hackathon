@@ -98,6 +98,30 @@ test('只选指定成片 → films，只有 filmExportedAts，不带章节', asy
   assert.equal(created.chapterIds, undefined);
 });
 
+test('从指定成片切到整本书，隐藏的成片勾选和完整权限都不能一起发出', async () => {
+  const context = contextFor([chapter(11)], [film(AT1)]);
+  const rows = [{ id: 'chapter-web-11', checked: false }, { id: `chapter-film-${AT1}`, isFilm: true }];
+  const { page, created } = await issue(context, rows, { sourceView: 'film', scope: 'book' });
+  assert.equal(created.scopeKind, 'chapters');
+  assert.deepEqual(created.chapterIds, [11]);
+  assert.equal(created.filmExportedAts, undefined);
+  const choose = (scope: string) => page.chooseScope({ currentTarget: { dataset: { scope } } });
+  choose('chapters');
+  assert.equal(page.data.selectionSummary, '1 部成片');
+  assert.equal(page.data.grantKind, 'films');
+  page.chooseChapters({ detail: { value: rows.map(row => row.id) } });
+  assert.equal(page.data.selectionSummary, '1 章 · 1 部成片');
+  assert.equal(page.data.previewLine, '共 1 章 · 1 部成片');
+  page.data.fullAvailable = true;
+  page.chooseFull();
+  assert.equal(page.data.grantKind, 'full');
+  choose('book');
+  assert.equal(page.data.useFull, false);
+  assert.equal(page.data.selectionSummary, '1 章');
+  assert.equal(page.data.grantKind, 'chapters');
+  assert.deepEqual(page.grantedIds(), ['chapter-web-11']);
+});
+
 test('章节与成片一起选 → chapters_and_films，两列都传且非空', async () => {
   const { created } = await issue(contextFor([chapter(11), chapter(12)], [film(AT1)]),
     [{ id: 'chapter-web-11' }, { id: `chapter-film-${AT1}`, isFilm: true }]);

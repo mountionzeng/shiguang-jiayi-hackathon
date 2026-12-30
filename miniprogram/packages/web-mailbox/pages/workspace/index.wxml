@@ -12,7 +12,10 @@
 </template>
 <view class="workspace">
   <view wx:if="{{section !== 'media'}}" class="eyebrow">拾光家忆</view>
-  <view class="heading serif">{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '人物' : '我的故事')}}</view>
+  <view class="heading serif">
+    <text>{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '人物' : '我的故事')}}</text>
+    <button wx:if="{{section === 'media' && loaded && canSendFilm && filmUrl && !player && !editing}}" class="choice" disabled="{{busy}}" bindtap="sendFilm">发送</button>
+  </view>
   <view wx:if="{{notice}}" role="alert" class="notice">{{notice}}</view>
   <view wx:if="{{player}}">
     <view wx:if="{{player.kind === 'audio'}}" class="caption">正在试听　{{player.label}}</view>

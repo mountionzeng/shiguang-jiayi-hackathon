@@ -29,11 +29,16 @@ test('the send button is present both for articles and for the film version', ()
 
 test('one send card URL carries the version being viewed, never a second route', () => {
   assert.ok(ts.includes("const view = filmMode ? 'film' : this.data.view"));
-  assert.ok(ts.includes("'&sourceView=' + view"));
+  const route = readFileSync('miniprogram/services/bookSend.ts', 'utf8');
+  const media = readFileSync('miniprogram/packages/web-mailbox/pages/workspace/index.ts', 'utf8');
+  assert.ok(route.includes("'&sourceView=' + view"));
+  assert.ok(ts.includes('sendCardPath(storyId, view, exportedAt'));
+  assert.ok(media.includes('sendCardPath(this.ref, "film", this.exportTime)'));
+  assert.match(readFileSync('miniprogram/packages/web-mailbox/pages/workspace/index.wxml', 'utf8'), /canSendFilm[^>]*bindtap="sendFilm">发送/);
   assert.ok(ts.includes('exportedAt'), '看成片进来要带当前成片版本');
   assert.ok(ts.includes('!filmMode') && ts.includes('allArticlesSynced'),
     '只有文章态才需要先收尾正文草稿');
-  assert.equal((ts.match(/\/packages\/story-sharing\/pages\/send\/index/g) || []).length, 1,
+  assert.equal(((ts + media + route).match(/\/packages\/story-sharing\/pages\/send\/index/g) || []).length, 1,
     '发送卡片页只能有一条跳转');
 });
 

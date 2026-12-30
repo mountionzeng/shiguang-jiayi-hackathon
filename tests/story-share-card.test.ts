@@ -65,5 +65,6 @@ test('sending a card re-verifies material and opens the WeChat image menu',async
 test('the book top bar opens the unified send card instead of a card menu',()=>{
   const ts=readFileSync('miniprogram/pages/book/book.ts','utf8');
   assert.match(ts,/sendCurrentArticle\(\) \{ void this.openSendCard\(\); \}/);
-  assert.match(ts,/packages\/story-sharing\/pages\/send\/index\?storyId=/);
+  assert.match(ts,/const url = sendCardPath\(storyId, view, exportedAt/);
+  assert.match(readFileSync('miniprogram/services/bookSend.ts','utf8'),/packages\/story-sharing\/pages\/send\/index\?storyId=/);
 });

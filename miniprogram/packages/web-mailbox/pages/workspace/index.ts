@@ -1,4 +1,5 @@
 import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
+import { sendCardPath } from "../../../../services/bookSend";
 import { storySharing } from "../../../../services/storySharing";
 import { friendlyWebError } from "../../../../services/webShelf";
 type Chapter = { scope?: string; id: number; title: string; version: number };
@@ -231,6 +232,7 @@ Page({
     cues: [] as Cue[],
     timelineVersion: 0,
     filmUrl: "",
+    canSendFilm: false,
     lines: [] as ReturnType<typeof filmLines>,
     ...positionAt([], 0),
     resumeAt: 0,
@@ -297,6 +299,7 @@ Page({
     this.setData({
       loaded: false,
       filmUrl: "",
+      canSendFilm: false,
       lines: [],
       ...positionAt([], 0),
       resumeAt: 0,
@@ -421,6 +424,7 @@ Page({
           loaded: true,
           title: story?.title || this.data.title,
           filmUrl: keep ? this.data.filmUrl : current?.url ?? "",
+          canSendFilm: Boolean(current?.exportedAt && state?.capabilities.canShare),
           resumeAt: this.filmPosition,
           filmEndMs: duration && r.cues.some(c => c.startMs >= duration * 1000) ? duration * 1000 : 0,
           filmNotice: !state ? "成片读取失败，请下拉重试。" : current ? "" : "还没有可播放的成片。",
@@ -738,6 +742,12 @@ Page({
   },
   film() {
     wx.navigateTo({ url: ownedBookVideoPath(this.ref) });
+  },
+  sendFilm() {
+    const { section, loaded, canSendFilm, filmUrl, player, editing, busy } = this.data;
+    if (section !== "media" || !loaded || !canSendFilm || !filmUrl || !this.exportTime ||
+        player || editing || busy || !this.ref) return;
+    wx.navigateTo({ url: sendCardPath(this.ref, "film", this.exportTime) });
   },
   filmStarted() {
     this.playingFilm = true;

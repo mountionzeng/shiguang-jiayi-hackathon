@@ -27,7 +27,7 @@
         <view class="invite-sign" wx:if="{{mode === 'invite'}}">来自 {{inviteeName || '你'}} 的创作邀请</view>
         <view class="invite-code" wx:if="{{mode === 'invite'}}">
           <image wx:if="{{qrImagePath}}" class="invite-qr" src="{{qrImagePath}}" mode="aspectFit" />
-          <view class="code-placeholder" wx:else>扫码一起写这本书</view>
+          <view class="code-placeholder" wx:else>扫码一起创作</view>
         </view>
         <view class="invite-foot serif" wx:else>拾光家忆 · 记下值得留住的时光</view>
       </view>
@@ -39,7 +39,7 @@
         data-scope="{{item.value}}" bindtap="chooseScope" disabled="{{loading || locked}}">{{item.label}}</button>
     </view>
     <checkbox-group wx:if="{{effective === 'chapters'}}" bindchange="chooseChapters">
-      <label class="chapter-choice" wx:for="{{chapters}}" wx:key="id">
+      <label class="chapter-choice" wx:for="{{chapters}}" wx:key="id" wx:if="{{mode !== 'card' || !item.isFilm}}">
         <checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{loading || locked}}" color="#4f7f6b" />
         <view><view>{{item.title}}</view><view class="caption">{{item.detail || (item.characterCount + ' 字')}}</view></view>
       </label>
@@ -48,7 +48,7 @@
       <checkbox class="excerpt-toggle" checked="{{useExcerpt}}" disabled="{{locked}}" bindtap="toggleExcerpt" color="#4f7f6b" />把选中的文字作卡片摘录
       <view class="selected-excerpt" wx:if="{{useExcerpt}}">{{excerptTeaser}}{{excerptOverflow ? '…' : ''}}</view>
     </view>
-    <view class="caption selection-count">已选 {{selectedCount}} 章 · {{characterCount}} 字</view>
+    <view class="caption selection-count" wx:if="{{!useFull}}">{{selectionSummary ? '已选 ' + selectionSummary : '尚未选择内容'}}</view>
     <!-- 已有完整共创是网页端确实存在的关系，不是「整本书」的别名，必须用户自己点开。 -->
     <view wx:if="{{mode === 'invite' && fullAvailable}}" class="caption">这本书在网页端已有完整共创关系（含原始素材与时间线）。默认仍按你勾选的内容开放，不会自动扩到完整共创。</view>
     <button wx:if="{{mode === 'invite' && fullAvailable}}" class="text-action" bindtap="chooseFull" disabled="{{locked || track === 'public'}}">{{useFull ? '改回按所选内容开放' : '按已有完整共创开放（含原始素材与时间线）'}}</button>
@@ -79,7 +79,7 @@
       -->
       <block wx:if="{{webLinkAvailable}}">
         <view class="web-link">
-          <view class="caption">也可以给一条电脑上打开的网页链接，对方点开就能一起写；链接按上面勾选的章节与成片版本开放{{useFull ? '（完整共创会含原始素材与时间线）' : '，不含原始素材与时间线'}}。</view>
+          <view class="caption">对方可以在电脑上打开网页链接一起创作。{{useFull ? '完整共创包含原始素材与时间线。' : '只开放所选章节与成片版本，不含原始素材与时间线。'}}</view>
           <button class="secondary" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy || locked || track === 'public'}}">{{webLinkBusy ? '正在生成网页链接…' : webLinkReady ? '换一条新链接' : '生成网页邀请链接'}}</button>
           <view class="caption" wx:if="{{track === 'public'}}">公开发布只走上面带审批的小程序码：网页链接谁点谁进，做不到「先经我确认」。</view>
           <block wx:if="{{webLinkReady}}">
