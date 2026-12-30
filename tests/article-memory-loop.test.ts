@@ -83,7 +83,7 @@ function setup(options: SetupOptions = {}) {
     data: {
       ...definition.data,
       view: "chapter", editorReady: true, storyId: "story-1", editTitle: "我的第一本书",
-      savedRevisionId: "rev-1", sendOpen: true, saveNotice: "", saving: false,
+      savedRevisionId: "rev-1", saveNotice: "", saving: false,
       protectedCopy: false, memorizingExcerpt: false,
     },
     activeChapterId: "ch-1",
@@ -125,7 +125,6 @@ test("选段入口在编辑器失焦前读选区，并落成自己的私有记�
   assert.equal(env.shares.length, 0, "no sharing or invitation is produced");
   assert.equal(env.toasts.some(title => title.includes("500 字")), false);
   assert.match(env.page.data.saveNotice, /已拆成自己的新记忆/);
-  assert.equal(env.page.data.sendOpen, false);
   assert.equal(env.page.data.memorizingExcerpt, false);
   assert.ok(memoryPool(env.state.contributions).some(item => item.id === memory.id),
     "the new memory must appear in the pool used by 用选中的记忆写一段");
@@ -219,12 +218,15 @@ test("空选区给出提示，不会保存空记忆", async () => {
   assert.ok(env.toasts.some(title => title.includes("请先在正文里选中一段文字")));
 });
 
-test("按钮紧邻「发送选中的文字」，且沿用既有 send-option 样式", () => {
+test("选段发送与拆记忆随发送浮条一起收进 ⋯，想用才出现，不新增常驻入口", () => {
   const wxml = readFileSync("miniprogram/pages/book/book.wxml", "utf8");
   const source = readFileSync("miniprogram/pages/book/book.ts", "utf8");
-  assert.match(wxml, /catchtouchstart="openShareSelection">发送选中的文字/);
-  assert.match(wxml, /<button wx:if="\{\{view === 'chapter'\}\}" class="send-option" catchtouchstart="openMemorySelection">拆成新记忆/);
-  assert.equal((wxml.match(/class="send-option"/g) ?? []).length, 6, "one new option, no extra floating entry");
+  assert.equal((wxml.match(/class="send-option"/g) ?? []).length, 0, "旧发送下拉已整块移除");
+  assert.doesNotMatch(wxml, /class="send-menu"/);
+  assert.match(source, /actions\.push\(\{label:"发送选中的文字",action:"excerpt"\}\)/);
+  assert.match(source, /actions\.push\(\{label:"拆成新记忆",action:"memory-excerpt"\}\)/);
+  assert.match(source, /if \(action === "excerpt"\) \{ this\.openShareSelection\(\); return; \}/);
+  assert.match(source, /if \(action === "memory-excerpt"\) \{ this\.openMemorySelection\(\); return; \}/);
   assert.match(source, /openMemorySelection\(\)/);
   assert.match(source, /saveExcerptAsMemory\(text: string\)/);
 });

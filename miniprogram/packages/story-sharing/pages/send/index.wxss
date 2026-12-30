@@ -1,0 +1,47 @@
+@import "../../shared.wxss";
+
+/* 发送卡片：一个页面承载两档模式，正文与操作区优先，不铺常驻入口。 */
+.send-page { padding-bottom: 140rpx; }
+
+.mode-switch { display: flex; gap: 16rpx; margin: 28rpx 0 8rpx; }
+.mode-switch .mode { flex: 1; min-height: 88rpx; border-radius: 14rpx; font-size: 30rpx; color: var(--ink-soft); background: var(--paper-sunk); }
+.mode-switch .mode-on { background: var(--jade); color: #fff; }
+
+.invite-card { display: flex; gap: 24rpx; padding: 28rpx; margin: 24rpx 0; border-radius: 18rpx; background: var(--paper-card); border: 2rpx solid var(--line); }
+.invite-cover { width: 180rpx; height: 240rpx; border-radius: 12rpx; background: var(--paper-sunk); flex-shrink: 0; }
+.invite-copy { flex: 1; display: flex; flex-direction: column; gap: 8rpx; min-width: 0; }
+.invite-card-title { font-size: 34rpx; line-height: 1.5; overflow-wrap: break-word; }
+.invite-sign { color: var(--jade); font-size: 26rpx; margin-top: 8rpx; overflow-wrap: break-word; }
+.invite-code { display: flex; align-items: center; justify-content: center; margin-top: 16rpx; }
+.invite-qr { width: 200rpx; height: 200rpx; }
+.code-placeholder { color: var(--ink-soft); font-size: 24rpx; padding: 40rpx 0; }
+.invite-foot { color: var(--ink-soft); font-size: 24rpx; margin-top: 12rpx; }
+
+.scope-options, .track-options { display: flex; gap: 16rpx; margin: 16rpx 0; flex-wrap: wrap; }
+.scope-options .scope, .track-options .track { flex: 1; min-width: 180rpx; min-height: 84rpx; border-radius: 14rpx; font-size: 28rpx; color: var(--ink-soft); background: var(--paper-sunk); }
+.scope-options .selected, .track-options .track-on { background: var(--jade-soft); color: var(--jade); border: 2rpx solid var(--jade); }
+
+.relation-row { display: flex; align-items: center; gap: 16rpx; flex-wrap: wrap; }
+.relation-chip { min-width: 140rpx; min-height: 80rpx; border-radius: 999rpx; font-size: 27rpx; color: var(--ink-soft); background: var(--paper-sunk); }
+.relation-chip.relation-on { background: var(--jade-soft); color: var(--jade); }
+.relation-input { flex: 1; min-width: 240rpx; margin: 16rpx 0; }
+
+.excerpt-toggle { margin-right: 12rpx; }
+.selected-excerpt { margin-top: 12rpx; padding: 20rpx; border-radius: 12rpx; background: var(--paper-sunk); white-space: pre-wrap; overflow-wrap: break-word; }
+.selection-count { color: var(--ink-soft); }
+
+.export-image { margin: 24rpx 0; border-radius: 16rpx; overflow: hidden; box-shadow: 0 18rpx 50rpx rgba(42, 46, 43, .12); }
+.export-image image { display: block; width: 100%; }
+
+/* 画布只用于导出，不占版面。 */
+.invite-canvas { position: fixed; left: -10000px; top: -10000px; width: 750px; height: 1080px; pointer-events: none; }
+
+.film-row { padding: 24rpx; margin: 20rpx 0; border-radius: 16rpx; background: var(--paper-sunk); }
+.film-row .secondary { margin-top: 8rpx; }
+
+/* 网页链接：二维码与地址都摆在明面上，撤销入口跟着它走，不另开一屏。 */
+.web-link { padding: 24rpx 0 8rpx; border-top: 2rpx solid var(--line); margin-top: 12rpx; }
+.web-link-qr { display: block; margin: 20rpx auto 12rpx; }
+.web-link-url { color: var(--ink-soft); font-size: 24rpx; line-height: 1.7; overflow-wrap: anywhere; text-align: center; }
+.text-action { width: auto; min-height: 80rpx; margin: 12rpx auto 0; padding: 12rpx 8rpx; background: transparent; color: var(--jade); font-size: 27rpx; line-height: 1.7; }
+.text-action::after { border: 0; }

@@ -196,15 +196,6 @@ module.exports = {status: status};
       <view class="photo-menu-empty" wx:if="{{!chapterRows.length}}">先新开一章，再为它导入图片或生成配图。</view>
     </block>
   </view>
-  <view wx:if="{{sendOpen}}" class="send-dismiss" bindtap="closeSend" aria-label="收起发送菜单"></view>
-  <view wx:if="{{sendOpen}}" class="send-menu">
-    <button class="send-option" data-destination="family" bindtap="chooseSend">发送给家人<text>›</text></button>
-    <button class="send-option" data-destination="social" bindtap="chooseSend">发送到社交媒体<text>›</text></button>
-    <button class="send-option" data-destination="card" bindtap="chooseSend">制作公开故事卡<text>›</text></button>
-    <button wx:if="{{storyId && savedRevisionId && !editing}}" class="send-option" data-action="invite" bindtap="selectTool">亲友阅读与权限<text>›</text></button>
-    <button wx:if="{{view === 'chapter'}}" class="send-option" catchtouchstart="openShareSelection">发送选中的文字<text>›</text></button>
-    <button wx:if="{{view === 'chapter'}}" class="send-option" catchtouchstart="openMemorySelection">拆成新记忆<text>›</text></button>
-  </view>
   <view wx:if="{{moreOpen}}" class="send-dismiss" bindtap="closeMore" aria-label="收起操作菜单"></view>
   <view wx:if="{{moreOpen}}" class="more-menu">
     <button wx:for="{{moreActions}}" wx:key="action" class="more-option {{item.danger ? 'more-danger' : ''}}" data-action="{{item.action}}" bindtap="runMoreMenu">{{item.label}}</button>
@@ -343,14 +334,6 @@ module.exports = {status: status};
       </block>
       <view wx:if="{{mediaPanelNotice}}" class="article-media-description">{{mediaPanelNotice}}</view>
       <button class="article-media-generate" bindtap="generateArticleMedia" data-kind="{{mediaPanelKind}}" disabled="{{mediaBusy || mediaPickingReference}}">生成</button>
-    </view>
-  </view>
-  <view wx:if="{{articleShareUrl}}" class="article-share-mask" bindtap="closeArticleShare">
-    <view class="article-share-sheet" catchtap="keepArticleShareOpen">
-      <view class="serif">发给微信用户</view>
-      <view class="article-share-note">文字和图片一起发送。对方点开卡片即可接收，每张卡片限一个账号。</view>
-      <button open-type="share" data-chapter-share="true">选择微信好友</button>
-      <button bindtap="closeArticleShare">取消</button>
     </view>
   </view>
   <!-- One chapter: keep both native inputs mounted; initialize values only on load/switch/save/discard. -->

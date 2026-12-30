@@ -36,13 +36,17 @@
    </view>
    <view wx:for="{{videoReview.tracks}}" wx:for-item="track" wx:key="id" class="peer-track">
     <view class="peer-name">{{track.authorName}}</view>
-    <block wx:for="{{track.clips}}" wx:for-item="clip" wx:key="id">
+     <block wx:for="{{track.clips}}" wx:for-item="clip" wx:key="id">
      <view wx:if="{{clip.change === 'removed'}}" class="peer-clip peer-clip--removed">
       <text>{{clip.label}}</text><text>{{clip.time}}</text>
      </view>
-     <button wx:else class="peer-clip peer-clip--{{clip.change}}" data-thread="{{track.id}}" data-clip="{{clip.id}}" bindtap="openCollaborationClip">
+     <button wx:elif="{{clip.canPreview}}" class="peer-clip peer-clip--{{clip.change}}" data-thread="{{track.id}}" data-clip="{{clip.id}}" bindtap="openCollaborationClip">
       <text>{{clip.label}}</text><text>{{clip.time}} · 播放</text>
      </button>
+     <view wx:else class="peer-clip peer-clip--{{clip.change}}">
+      <text>{{clip.label}}</text><text>{{clip.time}}</text>
+     </view>
+     <view wx:if="{{clip.adoptNote}}" class="hint">{{clip.adoptNote}}</view>
      <block wx:if="{{clipPlayer.thread === track.id && clipPlayer.clip === clip.id}}">
       <video wx:if="{{clipPlayer.url}}" src="{{clipPlayer.url}}" data-url="{{clipPlayer.url}}" binderror="collaborationClipError" controls="true" autoplay="true" class="video" />
       <view wx:else class="hint">{{clipPlayer.error || '正在打开片段…'}}</view>
@@ -52,6 +56,7 @@
   </view>
   <view wx:for="{{document.updates}}" wx:key="savedAt" class="chapter">
    <view>{{item.authorName}}{{item.summary}}</view>
+   <view wx:if="{{item.types.length}}" class="hint">改了{{item.types}}</view>
    <view wx:if="{{item.detail}}" class="hint">{{item.detail}}</view>
   </view>
   <template wx:if="{{!savedBookId}}" is="shared-chapters" data="{{chapters: document.chapters}}" />

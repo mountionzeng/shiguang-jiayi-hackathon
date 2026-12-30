@@ -21,6 +21,19 @@
         <text class="chevron">›</text>
       </button>
     </view>
+    <view class="people-list" wx:if="{{webRows.length}}">
+      <view class="caption">网页上的协作者</view>
+      <!--
+        这些人在电脑上直接开始协作，小程序这边没有对应的邀请记录，原本完全看不见。
+        这里只报到「谁、开了什么范围」——本地没有他们的授权可改，所以整行不做成
+        按钮，也不给任何能点的权限开关，免得看起来像能在这里改。
+      -->
+      <view class="person-row person-row--flat" wx:for="{{webRows}}" wx:key="key">
+        <view class="person-avatar serif">{{item.avatar}}</view>
+        <view class="person-copy"><view class="person-name serif">{{item.name}}</view><view class="caption">{{item.label}}</view></view>
+      </view>
+      <view class="caption">这些协作是在电脑上开始的，权限也在那边调整；小程序里只显示，不重复管理。</view>
+    </view>
     <view class="people-list" wx:if="{{!isCopyView && candidateRows.length}}">
       <view class="caption">其他亲友（点一下直接邀请）</view>
       <button class="person-row" wx:for="{{candidateRows}}" wx:key="key" data-key="{{item.key}}" bindtap="openPerson" disabled="{{!ready || busy}}" aria-label="{{item.name}}，{{item.label}}，直接邀请">
@@ -44,7 +57,7 @@
       <view class="caption" wx:if="{{!isNew}}">这份人物资料在你的其他故事中也会同步更新，已有授权不变。</view>
       <button wx:if="{{!isNew}}" class="primary" bindtap="savePerson" loading="{{busy}}" disabled="{{busy}}">保存人物资料</button>
     </block>
-    <view wx:else class="person-summary"><text class="intro">{{relation || '家人'}}{{isOwner ? ' · 主笔' : ''}}</text><button wx:if="{{!isCopyView && memberId}}" class="text-action" bindtap="editPerson" disabled="{{busy}}">编辑资料</button></view>
+    <view wx:else class="person-summary"><text class="intro">{{relation || '家人'}}{{isOwner ? ' · 主笔' : ''}}{{webCollaborating ? ' · 网页已协作' : ''}}</text><button wx:if="{{!isCopyView && memberId}}" class="text-action" bindtap="editPerson" disabled="{{busy}}">编辑资料</button></view>
     <view class="intro" wx:if="{{isOwner}}">你是这本书的主笔，无需邀请自己。</view>
     <block wx:elif="{{!editing || isNew}}">
       <view class="record-options" wx:if="{{!isCopyView && records.length > 1}}"><button class="record-choice {{selectedInvitationId === item.id ? 'selected' : ''}}" wx:for="{{records}}" wx:key="id" data-id="{{item.id}}" bindtap="selectRecord" disabled="{{busy}}">邀请 {{index + 1}} · {{item.label}}</button></view>

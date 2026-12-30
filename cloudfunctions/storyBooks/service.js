@@ -106,6 +106,8 @@ function createStoryService(repo, options = {}) {
     }
     if (action.startsWith('invite')) {
       if (!accessEnabled || options.invitationsEnabled !== true) throw accessError('STORY_ACCESS_DISABLED');
+      // 扫码落地只带短 scene，邀请可能还没进灰度名单，交由邀请服务按 scene 记录核验。
+      if (action === 'inviteSceneResolve') return invitations(ctx, event);
       if (action === 'invitePrepare') {
         if (options.copyReceiveEnabled !== true || !canaryFamilies.has(ctx.familyId)) throw accessError('STORY_ACCESS_DISABLED');
         return prepareInvitation(repo,ctx,event,invitations,options);

@@ -1841,7 +1841,7 @@ test('article image menu opens upload directly or passes saved selected text, wi
  } finally {env.restore();}
 });
 
-test('article send offers return, web and WeChat without sending on cancellation', async () => {
+test('article send offers return and web copy without sending on cancellation', async () => {
   const menus: string[][] = [];
   let selection = -1;
   const env = installWx({ showActionSheet: (options: {itemList:string[];success:(r:{tapIndex:number})=>void;fail:()=>void}) => {
@@ -1852,21 +1852,20 @@ test('article send offers return, web and WeChat without sending on cancellation
     Object.assign(page.data, {chapterDeliveryOn:true,protectedHasDeliveryLineage:true,view:'chapter'});
     const calls: string[] = [];
     page.returnChapterDelivery = async () => { calls.push('return'); };
-    page.openChapterDeliveryClaimLink = async (channel:string) => { calls.push(channel); };
+    page.openChapterDeliveryClaimLink = async () => { calls.push('web'); };
     await call(page,'sendArticle');
-    assert.deepEqual(menus[0],['发回原作者','发给网页用户','发给微信用户']);
+    assert.deepEqual(menus[0],['发回原作者','发给网页用户']);
     assert.deepEqual(calls,[]);
     selection = 0; await call(page,'sendArticle');
-    selection = 2; await call(page,'sendArticle');
     selection = 1; await call(page,'sendArticle');
-    assert.deepEqual(calls,['return','wechat','web']);
+    assert.deepEqual(calls,['return','web']);
     Object.assign(page.data,{protectedHasDeliveryLineage:false});
     selection = -1; await call(page,'sendArticle');
-    assert.deepEqual(menus[menus.length - 1],['发给网页用户','发给微信用户']);
+    assert.deepEqual(menus[menus.length - 1],['发给网页用户']);
   } finally { env.restore(); }
 });
 
-test('article share card is scoped to explicit button, chapter and saved revision', async () => {
+test('the chapter claim sheet is gone: only the film share card can be forwarded from the book', async () => {
   const env = installWx();
   try {
     const page = instantiate(await pageDefinition('book'));
@@ -1874,12 +1873,8 @@ test('article share card is scoped to explicit button, chapter and saved revisio
     Object.assign(page,{revisionId:'r1',activeChapterId:'chapter1'});
     Object.assign(page.data,{articleShareUrl:`https://www.drinkingtime.top/chapter/claim/${token}`,articleShareTitle:'测试文章',articleShareRevision:'r1',articleShareChapterId:'chapter1'});
     const button = {from:'button',target:{dataset:{chapterShare:true}}};
-    assert.deepEqual(call(page,'onShareAppMessage',button),{title:'测试文章',path:`/pages/book/book?chapterClaim=${token}`});
+    assert.equal((call(page,'onShareAppMessage',button) as {path:string}).path,'/pages/index/index','章节领取不再另开分享弹层');
     assert.equal((call(page,'onShareAppMessage',{from:'menu'}) as {path:string}).path,'/pages/index/index');
-    page.activeChapterId = 'chapter2';
-    assert.equal((call(page,'onShareAppMessage',button) as {path:string}).path,'/pages/index/index');
-    page.activeChapterId = 'chapter1'; page.revisionId = 'r2';
-    assert.equal((call(page,'onShareAppMessage',button) as {path:string}).path,'/pages/index/index');
   } finally { env.restore(); }
 });
 

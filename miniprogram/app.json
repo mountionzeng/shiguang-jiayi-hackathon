@@ -67,7 +67,8 @@
         "pages/receive/index",
         "pages/card/index",
         "pages/social/index",
-        "pages/people/index"
+        "pages/people/index",
+        "pages/send/index"
       ]
     },
     {

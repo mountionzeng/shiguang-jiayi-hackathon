@@ -173,7 +173,8 @@ test("多选做成按钮形状：按下＝多选，弹起＝单选，正文文�
 });
 
 test("单选与多选功能一样、范围不一样：不新增入口，发送键两态都在，小忆落在合成后的范围", () => {
-  assert.ok(bookTs.includes("sendCurrentArticle() { if (this.data.view === 'chapter' && this.data.article) void this.sendArticle(); else this.toggleSend(); }"), "顶栏发送仍是原来的整章投递，行为没被改动");
+  assert.ok(bookTs.includes("sendCurrentArticle() { void this.openSendCard(); }"), "顶栏发送统一进入分包发送卡片页");
+  assert.ok(bookTs.includes("async openSendCard() {"), "发送卡片入口先保存与同步再跳转");
   assert.ok(bookWxml.includes('bindtap="sendCurrentArticle"'), "「发送」键就在「多选」旁边，两态都可达");
   assert.ok(!bookWxml.includes('wx:if="{{!multiSelect}}" bindtap="sendCurrentArticle"'), "不再按多选态收起发送");
   assert.ok(bookTs.includes("if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;"), "多选态点小忆也先合成");

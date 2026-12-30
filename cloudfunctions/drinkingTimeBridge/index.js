@@ -205,7 +205,10 @@ async function main(event = {}) {
     const baseUrl=String(process.env.DRINKING_TIME_BRIDGE_BASE_URL||''),secret=String(process.env.DRINKING_TIME_BRIDGE_SECRET||'');
     if(!/^https:\/\//.test(baseUrl)||secret.length<32)throw new Error('bridge_not_configured');
     const rawContext=cloud.getWXContext(),context={...rawContext,APPID:rawContext.APPID||process.env.WECHAT_APP_ID};
-    return runMailbox(event,context,{post:(path,body,shape)=>post(baseUrl,path,body,secret,shape,1024*1024),moderate});
+    return runMailbox(event,context,{post:(path,body,shape)=>post(baseUrl,path,body,secret,shape,1024*1024),moderate,
+      // 网页邀请链接必须落在本站域名下，这里把已配置的桥接源透给回执校验，
+      // 免得测试站的链接被当成合法链接、或不同域名的链接被显示成可复制。
+      origin:new URL(baseUrl).origin});
   }
 
   if (action === "chapterDeliveryEnabled") return { enabled: process.env.CHAPTER_PACKAGE_ENABLED === "true" && process.env.CHAPTER_DELIVERY_ENABLED === "true" };

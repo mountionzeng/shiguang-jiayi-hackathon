@@ -1,9 +1,13 @@
-import { BookPerson, Invitation, ManagedBookPeople, invitationPath, sharingHome, storySharing } from '../../services/storySharing';
+import { BookPerson, Invitation, ManagedBookPeople, WebCollaborator, invitationPath, sharingHome, storySharing } from '../../services/storySharing';
 import { takeBookPeople } from '../../services/bookPeopleEntry';
 import { invalidatePendingReturns } from '../../services/storyReturnsInbox';
 
 interface PersonRow { key:string; memberId:string; invitationId:string; name:string; avatar:string; relation:string; label:string; isOwner:boolean; roleType:'author'|'reader' }
-const label=(inv:Invitation)=>inv.status==='approved'?(inv.member?.active?(inv.returnedFilm?'有回传成片':'已加入'):'权限已关闭'):
+// 网页侧已经有这条协作关系时，在原有标签后补一个「网页已协作」。它只是提示，
+// 不参与任何权限判断——决定能不能读、能不能改的仍然是本地授权。
+const webMark=(matched:Invitation[])=>matched.some(inv=>inv.webState==='active')?' · 网页已协作':'';
+const label=(inv:Invitation)=>inv.status==='approved'?(inv.member?.active?(inv.returnedFilm?'有回传成片':'已加入'):'权限已关闭')+
+  webMark([inv]):
   ({pending:inv.applicants?.some(a=>a.status==='pending')?'待核对接收人':'等待本人加入',expired:'邀请已过期',revoked:'邀请已撤销'}[inv.status] || '待确认');
 const roleFor=(person:BookPerson,invitations:Invitation[]):'author'|'reader'=>{
   if(person.isOwner || person.roleType==='author')return 'author';
@@ -14,13 +18,16 @@ const roleFor=(person:BookPerson,invitations:Invitation[]):'author'|'reader'=>{
 const rows=(people:BookPerson[],invitations:Invitation[]):PersonRow[]=>[
   ...people.filter(person=>person.isOwner || person.relation!=='自己').map(person=>{
     const roleType=roleFor(person,invitations);
-    const base=invitations.some(inv=>inv.memberId===person.id && inv.returnedFilm && inv.member?.active)?'有回传成片':
+    // 这个人有关的全部邀请：本地状态与「网页已协作」都从同一批记录读，不额外请求。
+    const matched=invitations.filter(inv=>inv.memberId===person.id);
+    const base=matched.some(inv=>inv.returnedFilm && inv.member?.active)?'有回传成片':
       person.isOwner?'主笔':person.roleType==='author'?'作者':
-      invitations.some(inv=>inv.memberId===person.id && inv.member?.active)?(roleType==='author'?'作者 · 已加入':'读者 · 已加入'):
-      invitations.some(inv=>inv.memberId===person.id && inv.status==='pending' && inv.applicants?.some(a=>a.status==='pending'))?'待核对接收人':
-      invitations.some(inv=>inv.memberId===person.id && inv.status==='pending')?'等待本人加入':'尚未邀请';
+      matched.some(inv=>inv.member?.active)?(roleType==='author'?'作者 · 已加入':'读者 · 已加入'):
+      matched.some(inv=>inv.status==='pending' && inv.applicants?.some(a=>a.status==='pending'))?'待核对接收人':
+      matched.some(inv=>inv.status==='pending')?'等待本人加入':'尚未邀请';
+    const web=person.isOwner?'':webMark(matched);
     return {key:'person:'+person.id,memberId:person.id,invitationId:'',name:person.name,avatar:Array.from(person.name)[0] || '忆',relation:person.relation,isOwner:person.isOwner,roleType,
-      label:!person.isOwner && person.bound?base+' · 已绑定微信':base};
+      label:!person.isOwner && person.bound?base+web+' · 已绑定微信':base+web};
   }),
   ...invitations.filter(inv=>!inv.memberId).map(inv=>({key:'invite:'+inv.invitationId,memberId:'',invitationId:inv.invitationId,
     name:inv.inviteeName || inv.member?.name || '亲友',avatar:Array.from(inv.inviteeName || inv.member?.name || '亲')[0],relation:inv.relation || '',label:label(inv),isOwner:false,
@@ -30,6 +37,25 @@ const splitGroups=(list:PersonRow[])=>({
   authorRows:list.filter(item=>item.roleType==='author'),
   readerRows:list.filter(item=>item.roleType==='reader'),
 });
+/** 「网页上开了什么」用一句人话说完；范围类型认不出来就只说「已协作」，不猜。 */
+const webScopeLabel=(item:WebCollaborator)=>{
+  const chapters=item.grantedChapterIds?.length || 0, films=item.grantedFilmExportedAts?.length || 0;
+  const scope=item.scopeKind==='full'?'整本书'
+    :item.scopeKind==='chapters'?`${chapters} 章`
+    :item.scopeKind==='films'?`${films} 部成片`
+    :item.scopeKind==='chapters_and_films'?`${chapters} 章 · ${films} 部成片`:'';
+  // 原始素材与时间线只有整本共创才开放；没开就得说清，免得主人以为素材也给出去了。
+  const material=item.hasRawMaterialAccess?'（含原始素材与时间线）':item.hasVideoAccess?'（含成片）':'（不含原始素材与时间线）';
+  return (item.pendingWebLogin?'待对方登录网页':'正在一起创作')+(scope?' · 开放 '+scope:'')+material;
+};
+/**
+ * 网页上已经在协作、本地却没有邀请记录的人。只读一行：不进作者/读者分组
+ * （没有本地授权，算不出角色），也不参与任何权限判断。
+ */
+const webRows=(people:WebCollaborator[]):PersonRow[]=>people.map((item,index)=>({
+  key:'web:'+index,memberId:'',invitationId:'',name:item.authorName,avatar:Array.from(item.authorName)[0] || '协',
+  relation:'',label:webScopeLabel(item),isOwner:false,roleType:item.hasRawMaterialAccess?'author':'reader',
+}));
 const otherPeople=(people:BookPerson[],candidates:BookPerson[]):PersonRow[]=>
   rows(candidates.filter(person=>!person.isOwner && person.relation!=='自己' && !people.some(item=>item.id===person.id)),[]);
 type RowEvent={currentTarget:{dataset:{key?:string;id?:string}}};
@@ -38,9 +64,9 @@ Component({
   observers: { storyId: function(id: string) { if (id) { this.data.focusedOnce=false; this.onLoad({storyId:id}); this.onShow(); } } },
   lifetimes: { detached() { this.onHide(); } },
   pageLifetimes: { hide() { this.onHide(); }, show() { if(this.properties.storyId) this.onShow(); } },
-  data:{title:'这本书的人物',people:[] as PersonRow[],authorRows:[] as PersonRow[],readerRows:[] as PersonRow[],candidateRows:[] as PersonRow[],isCopyView:false,loading:false,busy:false,ready:false,notice:'',detail:false,
+  data:{title:'这本书的人物',people:[] as PersonRow[],authorRows:[] as PersonRow[],readerRows:[] as PersonRow[],candidateRows:[] as PersonRow[],webRows:[] as PersonRow[],isCopyView:false,loading:false,busy:false,ready:false,notice:'',detail:false,
     name:'',relation:'',memberId:'',isOwner:false,isNew:false,editing:false,active:false,pending:false,inactive:false,copy:false,copyAvailable:false,
-    push:false,receive:true,prefsReady:false,web:false,requests:[] as Invitation['applicants'],
+    push:false,receive:true,prefsReady:false,web:false,requests:[] as Invitation['applicants'],webCollaborating:false,
     offerId:'',previewUrl:'',
     chapters:[] as Array<{id:string;title:string;checked:boolean}>,allChaptersChecked:false,emptyHint:[] as string[],records:[] as Array<{id:string;label:string}>,selectedInvitationId:'',shareReady:false,candidates:[] as BookPerson[],
   accessStoryId:'',familyId:'',sourceStoryId:'',epoch:0,hidden:false,shareToken:'',model:null as ManagedBookPeople|null,focusedOnce:false },
@@ -53,7 +79,7 @@ Component({
   onShow(){this.data.hidden=false;void this.refresh();},
   onHide(){this.data.hidden=true;this.data.epoch++;this.data.shareToken='';this.data.familyId='';this.data.sourceStoryId='';this.data.model=null;this.data.focusedOnce=false;
     this.setData({offerId:'',previewUrl:''});
-    this.setData({title:'这本书的人物',people:[],authorRows:[],readerRows:[],candidateRows:[],isCopyView:false,chapters:[],allChaptersChecked:false,emptyHint:[],records:[],candidates:[],ready:false,detail:false,shareReady:false,busy:false,loading:false,name:'',relation:'',notice:'',push:false,receive:true,prefsReady:false});},
+    this.setData({title:'这本书的人物',people:[],authorRows:[],readerRows:[],candidateRows:[],webRows:[],isCopyView:false,chapters:[],allChaptersChecked:false,emptyHint:[],records:[],candidates:[],ready:false,detail:false,shareReady:false,busy:false,loading:false,name:'',relation:'',notice:'',push:false,receive:true,prefsReady:false});},
   onUnload(){this.onHide();},
   notify(notice:string,toast?:string){this.setData({notice});wx.showToast?.({title:toast || notice,icon:'none'});},
   async refresh() {
@@ -69,14 +95,16 @@ Component({
       const candidates=result.availablePeople || [];
       const peopleRows=rows(result.people,result.invitations);
       const candidateRows=otherPeople(result.people,candidates);
-      this.setData({title:result.story.title,people:peopleRows,...splitGroups(peopleRows),candidateRows,isCopyView:result.isCopyView===true,ready:true,copyAvailable:result.copyAvailable,candidates});
+      // 网页上有、本地没有邀请记录的人：只列出来，不进分组、不可点开改权限。
+      const webOnlyRows=webRows(result.webCollaborators || []);
+      this.setData({title:result.story.title,people:peopleRows,...splitGroups(peopleRows),candidateRows,webRows:webOnlyRows,isCopyView:result.isCopyView===true,ready:true,copyAvailable:result.copyAvailable,candidates});
       const focusId=this.properties?.focusMemberId || '';
       if(focusId && !this.data.focusedOnce && [...peopleRows,...candidateRows].some(item=>item.memberId===focusId)){
         this.data.focusedOnce=true;
         this.openPerson({currentTarget:{dataset:{key:'person:'+focusId}}});
       }
     }catch(error){if(!this.data.hidden && epoch===this.data.epoch){
-      this.setData({people:[],notice:error instanceof Error?error.message:'人物名单暂时打不开，请重试。'});
+      this.setData({people:[],webRows:[],notice:error instanceof Error?error.message:'人物名单暂时打不开，请重试。'});
     }}finally{if(!this.data.hidden && epoch===this.data.epoch)this.setData({loading:false});}
   },
   openPerson(event:RowEvent) {
@@ -102,10 +130,15 @@ Component({
     // 空态提示与章节行都由列表渲染，自定义组件的条件块不会随 setData 重建。
     const emptyHint=rows.length?[]:['先回到书里保存一个章节，再来邀请。'];
     const allChaptersChecked=rows.length>0 && rows.every(chapter=>chapter.checked);
+    // 网页侧已经有这条协作：打开详情就能看到，不必来回切换端去确认。
+    const webCollaborating=active && inv?.webState==='active';
     this.setData({selectedInvitationId:id,active,pending:inv?.status==='pending',inactive:inv?.status==='approved' && !active,copy:active?inv?.member?.permissions?.copy===true:inv?.permissions?.copy===true,
       push:inv?.myPrefs?.push==='auto',receive:inv?.myPrefs?.receive!==false,prefsReady:active && !!inv?.myPrefs,
+      webCollaborating,
       offerId:active && inv?.returnedFilm || '',previewUrl:'',
-      requests:this.data.web ? (inv?.applicants||[]).filter(a=>a.status==='pending') : [],
+      // 公开邀请的申请在小程序里同样要能核对：列表已显示「待核对接收人」，
+      // 这里不再按 web 收口，否则主人看得到状态却点不到通过。
+      requests:(inv?.applicants||[]).filter(a=>a.status==='pending'),
       chapters:rows,allChaptersChecked,emptyHint});
   },
   async reviewFilm(event:RowEvent){
@@ -138,7 +171,7 @@ Component({
   async confirmPerson(event:RowEvent){
     const d=this.data,epoch=d.epoch,invite=d.selectedInvitationId;
     const person=d.requests.find(item=>item.applicantId===event.currentTarget.dataset.id);
-    if(!person || !d.pending || !d.web || d.busy || !d.ready)return;
+    if(!person || !d.pending || d.busy || !d.ready)return;
     this.setData({busy:true,notice:''});
     try{
       const answer=await wx.showModal({title:'核对接收人',editable:true,placeholderText:'输入对方提供的 8 位核对码',confirmText:'确认授权'});

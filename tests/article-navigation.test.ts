@@ -585,7 +585,7 @@ test('sharing waits for every article save, including input typed while the firs
   type(p,'第一份新正文'); p.onArticleTitle({detail:{value:'新章节名'}}); clearTimeout(p.articleTimer);
   const receipts: Array<(value:any)=>void> = [];
   (wx as any).cloud.callFunction=({data}:any)=>{requests.push(data);return new Promise(resolve=>receipts.push(resolve));};
-  const pending = p.chooseSend(shareEvent);
+  const pending = p.openSendCard();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(urls.length,0,'must not navigate with the previous saved revision');
   assert.equal(requests.length,1);
@@ -608,7 +608,7 @@ test('sharing a failed or conflicted article never falls back to the older cloud
     const {p, stored}=await setup(); await open(p,'a'); const urls=prepareSharing(p);
     type(p,'只能留在本机的新正文'); p.articleConflict=conflict;
     (wx as any).cloud.callFunction=async()=>{throw Error('network unavailable');};
-    await p.chooseSend(shareEvent);
+    await p.openSendCard();
     assert.deepEqual(urls,[]);
     assert.equal(stored.get(p.articleKey()).chapter.content[0].text,'只能留在本机的新正文');
     assert.match(p.data.saveNotice,/同步|保存|保留|network unavailable/);
@@ -618,18 +618,19 @@ test('sharing a failed or conflicted article never falls back to the older cloud
 test('whole-book sharing checks unsynced drafts in chapters other than the current one', async () => {
   const {p,stored}=await setup(); await open(p,'b'); const urls=prepareSharing(p);
   stored.set(p.articleKey('a'),{revisionId:'revision-old',conflict:true,chapter:{...p.chapters[0],title:'未同步的新标题'}});
-  await p.chooseSend(shareEvent);
+  await p.openSendCard();
   assert.deepEqual(urls,[]);
   assert.match(p.data.saveNotice,/未同步的新标题/);
   assert.ok(stored.has(p.articleKey('a')));
 });
 
-test('send from contents opens the book menu even after reading an article', async () => {
+test('send from contents opens the unified card even after reading an article', async () => {
   const {p}=await setup(); await open(p,'a'); await p.backToContents();
-  let book=0, article=0;
-  p.toggleSend=()=>{book++;}; p.sendArticle=async()=>{article++;};
+  let cards=0, delivery=0;
+  p.openSendCard=async()=>{cards++;}; p.sendArticle=async()=>{delivery++;};
   p.sendCurrentArticle();
-  assert.equal(book,1); assert.equal(article,0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(cards,1); assert.equal(delivery,0);
 });
 
 test('a legacy conflict caused by another chapter changing automatically saves on exit', async () => {
@@ -680,7 +681,7 @@ test('whole-book sharing automatically saves a closed chapter and uses its new r
    return {result:{revisionId:'revision-background',version:3}};
  };
  p.refresh=async()=>{p.story=remote.story;p.revisionId=remote.story.currentRevisionId;p.chapters=remote.draft.chapters;p.setData({draft:remote.draft,savedRevisionId:p.revisionId,...p.chapterData()});};
- await p.chooseSend(shareEvent);
+ await p.openSendCard();
  assert.equal(requests.length,1);assert.equal(urls.length,1);assert.match(urls[0],/revisionId=revision-background&version=3/);
  assert.equal(p.activeChapterId,'b');assert.equal(p.data.chapterRows[0].title,'解放');assert.equal(p.data.chapterRows[0].localOnly,false);
  assert.equal(stored.has(p.articleKey('a')),false);
@@ -751,18 +752,16 @@ test('leaving after moderation review keeps the real cause instead of promising 
 });
 
 
-test('opening WeChat sharing dismisses the old claim sheet so another send prepares a fresh card', async () => {
+test('the old chapter claim sheet is gone: sharing only keeps the film card, the top bar goes to the unified card', async () => {
   const {p}=await setup(); await open(p,'a');
   const token='A'.repeat(43);
   p.setData({articleShareUrl:`https://www.drinkingtime.top/chapter/claim/${token}`,articleShareTitle:'最新标题',articleShareRevision:p.revisionId,articleShareChapterId:p.activeChapterId});
-  const message=p.onShareAppMessage({from:'button',target:{dataset:{chapterShare:true}}});
-  assert.equal(message.title,'最新标题');
-  assert.equal(message.path,`/pages/book/book?chapterClaim=${token}`);
-  assert.equal(p.data.articleShareUrl,'');
-  let sends=0;
-  p.sendArticle=async()=>{sends++;};
+  const message=p.onShareAppMessage({from:'button',target:{dataset:{chapterShare:true}}}) as {path:string};
+  assert.equal(message.path,'/pages/index/index','章节领取分享分支已随旧弹层一起移出');
+  let cards=0;
+  p.openSendCard=async()=>{cards++;};
   p.sendCurrentArticle();
-  assert.equal(sends,1);
+  assert.equal(cards,1);
 });
 
 test('full article media waits for actual save acknowledgment and fixes complete source and options',async()=>{

@@ -118,13 +118,13 @@ test('发送等保存完成后用新版本跳转，重复点击只开一次', as
   page.finishEditing = () => new Promise<boolean>(resolve => { saved = resolve; });
   const urls: string[] = [];
   (globalThis as any).wx = { navigateTo: ({ url, success }: any) => { urls.push(url); success(); } };
-  const first = page.chooseSend(sendEvent());
-  await page.chooseSend(sendEvent());
+  const first = page.openSendCard();
+  await page.openSendCard();
   assert.equal(urls.length, 0);
   page.data.savedRevisionId = 'revision-after'; page.story.version = 4;
   saved(true); await first;
   assert.equal(urls.length, 1);
-  assert.match(urls[0], /social\/index\?storyId=story-test&revisionId=revision-after&version=4$/);
+  assert.match(urls[0], /send\/index\?storyId=story-test&revisionId=revision-after&version=4&sourceView=contents$/);
   assert.equal(page.data.preparingSend, false);
 });
 
@@ -133,22 +133,22 @@ test('保存失败保留编辑页与正文，不启动任何发送', async () =>
   page.bodyBuffer = '尚未保存的完整正文'; page.data.editing = true;
   page.finishEditing = async () => false;
   (globalThis as any).wx = { navigateTo: () => { calls++; } };
-  await page.chooseSend(sendEvent('family'));
+  await page.openSendCard();
   assert.equal(calls, 0); assert.equal(page.bodyBuffer, '尚未保存的完整正文'); assert.equal(page.data.editing, true);
 });
 
-test('发送给家人等待保存后打开图文预览，亲友权限仍有独立入口', async () => {
+test('发送卡片是唯一入口：保存后带来源视图跳转，亲友权限仍有独立入口', async () => {
   const page = await bookPage();
   let saved!: (success: boolean) => void;
   page.finishEditing = () => new Promise<boolean>(resolve => { saved = resolve; });
   const urls: string[] = [];
   (globalThis as any).wx = { navigateTo: ({ url, success }: any) => { urls.push(url); success?.(); } };
-  const pending = page.chooseSend(sendEvent('family'));
-  await page.chooseSend(sendEvent('family'));
+  const pending = page.openSendCard();
+  await page.openSendCard();
   assert.deepEqual(urls, []);
   page.data.savedRevisionId = 'revision-after'; page.story.version = 4;
   saved(true); await pending;
-  assert.deepEqual(urls, ['/packages/story-sharing/pages/social/index?storyId=story-test&revisionId=revision-after&version=4&destination=family']);
+  assert.deepEqual(urls, ['/packages/story-sharing/pages/send/index?storyId=story-test&revisionId=revision-after&version=4&sourceView=contents']);
   assert.equal(page.data.preparingSend, false);
   page.canLeaveEditor = () => true;
   page.data.storyId = 'story-test';
@@ -160,16 +160,16 @@ test('离页或切章后到达的保存回执不再跳转', async () => {
   const page = await bookPage(); let saved!: (value: boolean) => void, calls = 0;
   page.finishEditing = () => new Promise(resolve => { saved = resolve; });
   (globalThis as any).wx = { navigateTo: () => { calls++; } };
-  const task = page.chooseSend(sendEvent()); page.onHide(); saved(true); await task;
+  const task = page.openSendCard(); page.onHide(); saved(true); await task;
   assert.equal(calls, 0);
-  const task2 = page.chooseSend(sendEvent()); page.data.view = 'chapter'; saved(true); await task2;
+  const task2 = page.openSendCard(); page.data.view = 'chapter'; saved(true); await task2;
   assert.equal(calls, 0);
 });
 
 test('受保护副本即使直接调用handler也不能发送', async () => {
   const page = await bookPage(); let calls = 0;
   page.data.protectedCopy = true; page.finishEditing = async () => { calls++; return true; };
-  await page.chooseSend(sendEvent()); assert.equal(calls, 0);
+  await page.openSendCard(); assert.equal(calls, 0);
 });
 
 let social: PageDefinition;
@@ -665,19 +665,19 @@ test('记忆成品图直接发送也会重新核对记忆版本与导出权限',
   } finally { bookExportApi.material = original; }
 });
 
-test('章节发送先保存当前章节，成功后打开同一图文预览入口', async () => {
+test('章节发送先保存当前章节，成功后带当前章打开同一张卡片', async () => {
   const page = await bookPage();
   page.data.view = 'chapter'; page.activeChapterId = 'chapter-one';
   let saved!: (value: boolean) => void;
   page.finishEditing = () => new Promise(resolve => { saved = resolve; });
   const urls: string[] = [];
   (globalThis as any).wx = { navigateTo: ({ url, success }: any) => { urls.push(url); success(); } };
-  const task = page.chooseSend(sendEvent('family'));
+  const task = page.openSendCard();
   assert.equal(typeof saved, 'function');
   assert.deepEqual(urls, []);
   page.data.savedRevisionId = 'revision-chapter-saved'; page.story.version = 4;
   saved(true); await task;
-  assert.deepEqual(urls, ['/packages/story-sharing/pages/social/index?storyId=story-test&revisionId=revision-chapter-saved&version=4&destination=family']);
+  assert.deepEqual(urls, ['/packages/story-sharing/pages/send/index?storyId=story-test&revisionId=revision-chapter-saved&version=4&sourceView=chapter&chapterId=chapter-one']);
 });
 
 test('章节发送等待期间切到另一章，不用迟到的保存回执跳转', async () => {
@@ -687,32 +687,31 @@ test('章节发送等待期间切到另一章，不用迟到的保存回执跳�
   page.finishEditing = () => new Promise(resolve => { saved = resolve; });
   let calls = 0;
   (globalThis as any).wx = { navigateTo: () => { calls++; } };
-  const task = page.chooseSend(sendEvent('social'));
+  const task = page.openSendCard();
   assert.equal(typeof saved, 'function');
   page.activeChapterId = 'chapter-two'; saved(true); await task;
   assert.equal(calls, 0); assert.equal(page.data.preparingSend, false);
 });
 
-test('更多、发送与图片菜单互斥，选择工具后不留遮罩', async () => {
+test('更多与图片菜单互斥，选择工具后不留遮罩', async () => {
   const page = await bookPage();
   (globalThis as any).wx = { hideKeyboard() {}, showActionSheet() {} };
   page.data.photoMenu = 'main';
   page.showMore(); assert.equal(page.data.moreOpen, true); assert.equal(page.data.photoMenu, '');
-  page.toggleSend(); assert.equal(page.data.sendOpen, true); assert.equal(page.data.moreOpen, false);
   page.canLeaveEditor = () => true; page.openImages = () => {};
   page.data.photoMenu = 'main';
   page.selectTool({ currentTarget: { dataset: { action: 'images' } } });
-  assert.equal(page.data.sendOpen, false); assert.equal(page.data.photoMenu, ''); assert.equal(page.data.moreOpen, false);
+  assert.equal(page.data.photoMenu, ''); assert.equal(page.data.moreOpen, false);
 });
 
-test('合并后的公开故事卡入口先保存再跳转，保存失败不跳转', async () => {
+test('发送卡片保存失败不跳转，保存成功才带新版本跳转', async () => {
   const page = await bookPage(), urls: string[] = [];
   (globalThis as any).wx = { navigateTo: ({ url, success }: any) => { urls.push(url); success(); } };
   page.finishEditing = async () => false;
-  await page.chooseSend(sendEvent('card')); assert.deepEqual(urls, []);
+  await page.openSendCard(); assert.deepEqual(urls, []);
   page.finishEditing = async () => true;
-  await page.chooseSend(sendEvent('card'));
-  assert.deepEqual(urls, ['/packages/story-sharing/pages/card/index?storyId=story-test']);
+  await page.openSendCard();
+  assert.match(urls[0], /^\/packages\/story-sharing\/pages\/send\/index\?storyId=story-test&revisionId=revision-before&version=3&sourceView=contents$/);
 });
 
 

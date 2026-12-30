@@ -42,6 +42,14 @@ const dispatch=createStoryService(repo,{
     const result=await cloud.getTempFileURL({fileList:[{fileID,maxAge}]});
     return result.fileList?.find(item=>item.fileID===fileID && item.status===0)?.tempFileURL;
   },
+  // 邀请小程序码：scene 是服务端签发的短凭据（i_+20hex，<=32 字节），
+  // 落地页再交服务端解析成真实邀请，绝不把书名或正文放进 scene。
+  inviteCode:async({scene,page,envVersion,checkPath,width})=>{
+    const response=await cloud.openapi.wxacode.getUnlimited({scene,page,envVersion,checkPath,width});
+    const buffer=response && response.buffer ? response.buffer : response;
+    return Buffer.isBuffer(buffer) ? buffer : Buffer.alloc(0);
+  },
+  envVersion:process.env.STORY_INVITE_ENV_VERSION,
   rulesReady:process.env.STORY_ACCESS_RULES_READY==='true',
   bootstrapAppId:process.env.STORY_IDENTITY_BOOTSTRAP_APP_ID,
   sharedReadFamilyIds:String(process.env.STORY_ACCESS_CANARY_FAMILY_IDS || '').split(',').map(value=>value.trim()).filter(Boolean),

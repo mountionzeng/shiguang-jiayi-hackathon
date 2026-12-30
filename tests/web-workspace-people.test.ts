@@ -29,10 +29,16 @@ test("书和视频按协作关系归入人物，不凭同名授权或自动采�
       if (c.op === "review") return {result:{status:"ok",chapters:[]}};
       if (c.op === "dismiss" || c.op === "prefs") return {result:{status:"ok"}};
       assert.equal(c.op, "updates");
+      // 真实 updates 回执的形状：根上是 preferences / letters / tracks。
+      // 网页侧算好的摘要与可执行性由这里带回，界面优先采用它。
       return {result:{status:"ok",version:8,
-        preferences:["a","b"].map(threadId=>({threadId,authorName:"小李",push:true,receive:true})),
-        letters:[{threadId:"b",entryId:"entry-b",seen:false}],
-        tracks:[{id:"b",clips:[{id:"b-video",startMs:1000}],assets:[]},
+        preferences:["a","b"].map(threadId=>({threadId,authorName:"小李",push:true,receive:true,scopeKind:"chapters",hasVideoAccess:true,hasRawMaterialAccess:false})),
+        letters:[{threadId:"b",entryId:"entry-b",seen:false,joined:false,
+          summary:"只改了正文",contentTypes:["text"]}],
+        tracks:[{id:"b",clips:[
+            {id:"b-video",startMs:1000,change:"updated",summary:"缩短了第 2 镜",canPreview:true,canAdopt:true},
+            {id:"b-image",startMs:2000,change:"updated",kind:"image",canPreview:false,canAdopt:false,
+              adoptUnavailableReason:"图片片段请在网页编辑器中处理。"}],assets:[]},
           {id:"a",clips:[],assets:[{id:"a-image"}]}],
       }};
     }},
@@ -45,6 +51,16 @@ test("书和视频按协作关系归入人物，不凭同名授权或自动采�
   assert.equal(page.data.people[0].letter,null);
   assert.equal(page.data.people[0].assets[0].id,"a-image");
   assert.equal(page.data.people[1].clips[0].time,"0:01");
+  // 摘要优先用网页侧的事实（「缩短了第 2 镜」），而不是笼统的「视频片段」。
+  assert.equal(page.data.people[1].clips[0].label,"缩短了第 2 镜");
+  assert.equal(page.data.people[1].clips[0].adoptable,true);
+  // 不能预览/采用的片段：不显示假按钮，给出中文原因。
+  assert.equal(page.data.people[1].clips[1].url,"");
+  assert.equal(page.data.people[1].clips[1].adoptable,false);
+  assert.match(page.data.people[1].clips[1].adoptNote,/网页编辑器/);
+  // 回信那行也用网页侧的摘要与内容类型，不再只说「正文修改」。
+  assert.equal(page.data.people[1].letter.line,"只改了正文");
+  assert.equal(page.data.people[1].letter.types,"正文");
   assert.match(page.data.accessNote,/未开放/);
   page.openPeople();
   grant="different-book";
@@ -67,3 +83,4 @@ test("书和视频按协作关系归入人物，不凭同名授权或自动采�
   assert.equal(page.data.people.length,0);
   assert.equal(page.data.accessId,"");
 });
+

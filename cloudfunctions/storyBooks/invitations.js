@@ -6,17 +6,27 @@ const core = require('./core');
 const { bookPeople } = require('./bookPeople');
 const { ownNamesByPrincipal } = require('./displayNames');
 const { relationshipPrefs, sanitizePrefsPatch, FRIEND_LETTER_INBOX } = require('./updatePrefs');
+const { webCollaborationRequest, webRevokeRequest, webGrantWatermark, inspectWebCollaborators, listWebOnlyCollaborators, webStoryCollaborators } = require('./peopleCollaboration');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const ID = /^[a-f0-9]{64}$/;
 const TOKEN = /^[a-f0-9]{48}$/;
 const STORY = /^story-[a-z0-9-]{1,100}$/;
+// wxacode.getUnlimited 的 scene 上限 32 字节，48 位 hex 的 token 放不进去，
+// 另外签发 22 字节的短凭据，服务端再换回真实邀请。
+const SCENE = /^i_[a-f0-9]{20}$/;
+const INVITE_PAGE = 'packages/story-sharing/pages/invite/index';
 const TTL = 24 * 60 * 60 * 1000;
 const LIMIT = 12;
 function fail(code = 'STORY_FORBIDDEN') {
   if (code === 'STORY_FORBIDDEN') throw identityError();
-  const messages = { STORY_INVITE_LIMIT:'邀请或申请次数已达上限，请稍后再试或撤销旧邀请', STORY_INVITEE_EXISTS:'这个人已经存在，不需要再邀请一次' };
+  const messages = { STORY_INVITE_LIMIT:'邀请或申请次数已达上限，请稍后再试或撤销旧邀请', STORY_INVITEE_EXISTS:'这个人已经存在，不需要再邀请一次',
+    STORY_INVITE_EXPIRED:'这份邀请已经失效，请让邀请你的人重新发一份',
+    STORY_INVITE_APPROVAL_REQUIRED:'这份邀请需要作者确认，请先提交申请，等待对方通过' };
   throw Object.assign(new Error(messages[code] || '这项操作暂未开放'), { code });
 }
+/** scene 记录只保存关系引用，绝不写入书名或正文。 */
+const sceneRecord = (inv, at) => ({ invitationId: inv.id, familyId: inv.familyId, storyId: inv.storyId,
+  requireApproval: inv.requireApproval === true, expiresAtMs: inv.expiresAtMs, revoked: false, ...(at ? { createdAtMs: at } : {}) });
 function chapterIds(value) {
   return Array.isArray(value) && value.length > 0 && value.length <= 30 && new Set(value).size === value.length &&
     value.every(id => typeof id === 'string' && /^chapter-[a-z0-9-]{1,60}$/.test(id));
@@ -86,6 +96,8 @@ const ownStatus = (inv, principalId) => {
   const applicant = inv.applicants.find(item => item.principalId === principalId);
   return { status: inv.status === 'revoked' ? 'revoked' : applicant?.status || 'unrequested', expiresAtMs: inv.expiresAtMs,
     inviteeName: inv.inviteeName || DEFAULT_INVITEE, relation: inv.relation || DEFAULT_RELATION,
+    // 公开邀请必须让落地页知道要先申请、等作者确认，不能直接加入。
+    ...(inv.requireApproval === true ? { requireApproval: true } : {}),
     ...(applicant ? { applicantId: applicant.id, verificationCode: applicant.verificationCode } : {}),
     ...(inv.status === 'approved' && inv.recipientPrincipalId === principalId ? {familyId:inv.familyId,storyId:inv.storyId} : {}) };
 };
@@ -111,7 +123,25 @@ async function recipientInvitation(repo, ctx, familyId, storyId, canary) {
   return { id, inv };
 }
 
+/**
+ * 撤权要用的网页版本号：取本地授权版本 +1。
+ *
+ * 撤权本身也要占一个版本号，而且必须比该关系历史上任何一次授权都大，否则网页侧会
+ * 把它当成过期请求拒绝（stale_grant_version），权限就撤不掉了。
+ * 关系不存在或已非活跃时返回 undefined，让上层按「不带版本号」走兼容路径。
+ */
+async function grantVersionAfterRevoke(tx, inv, id) {
+  if (!inv?.recipientPrincipalId) return undefined;
+  const gid = grantIdFor(inv.familyId, inv.storyId, inv.recipientPrincipalId);
+  const grant = await tx.get('story_grants', gid);
+  if (!grant?.invitationId || !Number.isSafeInteger(grant.version)) return undefined;
+  // 撤的必须是这条关系自己的授权：别人的授权不能被我们顺带推高版本号。
+  if (grant.invitationId !== id) return undefined;
+  return grant.version + 1;
+}
+
 /* 移除一段关系：立刻撤销授权、从本书协作者视图摘掉、清掉本书因这段关系产生的更新提醒。
+   公开邀请的小程序码短凭据同步失效，之后任何扫码都提示「这份邀请已失效」。
    全局人物库里其他书的资料、双方各自的书稿与已保留副本都不动。
    主人「撤销邀请」与被邀请方「主动退出」共用这一套，在同一个事务里完成。 */
 async function revokeRelationship(tx, inv, id) {
@@ -120,6 +150,11 @@ async function revokeRelationship(tx, inv, id) {
     if (grant?.invitationId === id && grant.status === 'active') await tx.set('story_grants',gid,{...grant,status:'revoked',version:grant.version+1});
   }
   await tx.set('story_invitations',id,{...inv,status:'revoked'});
+  if (SCENE.test(inv.sceneCode || '')) {
+    const scene = await tx.get('story_invite_scenes',inv.sceneCode);
+    if (scene?.invitationId === id && scene.revoked !== true)
+      await tx.set('story_invite_scenes',inv.sceneCode,{...scene,revoked:true});
+  }
   const directoryId = `${inv.familyId}_${inv.storyId}`;
   const directory = await tx.get('story_invite_indexes',directoryId);
   if (Array.isArray(directory?.ids) && directory.ids.includes(id))
@@ -133,18 +168,199 @@ async function revokeRelationship(tx, inv, id) {
   }
 }
 
-function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout = false, peoplePilot = false, sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now } = {}) {
+const WEB_SYNC_ATTEMPTS = 3;
+const WEB_SYNC_RETRY_MS = 400;
+
+/**
+ * 网页同步最多跑几轮、每轮怎么收敛。
+ *
+ * 三个冲突码各有各的处理方式，绝不能一律当成「网络慢」：
+ *   collaboration_busy     对方刚好也在改 → 等一会儿**沿用原版本号**重试（改的是同一件事）。
+ *   stale_grant_version    服务端水位比我们高 → 先读一次它的当前版本，把本地抬到它之上再重试。
+ *                          绝不能盲目自增：对方可能是从很远的未来版本改过来的，追不上。
+ *   grant_version_conflict 同版本号却内容不同 → 不重试。这说明两边对「同一版本该是什么」
+ *                          理解不一致，自动重来只会反复撞同一堵墙，必须如实报给用户。
+ *
+ * 其余情况（含 STORY_ACCESS_NOT_READY 这类暂时读不到）也不重试：改权不是幂等读，
+ * 盲目重发可能覆盖别人刚拿到的范围。
+ */
+async function runWebAttempt(repo, options, request, kind) {
+  let version = Number.isSafeInteger(request.grantVersion) && request.grantVersion > 0 ? request.grantVersion : undefined;
+  let last = { ok: false, reason: '网页协作暂时无法同步', code: 'unavailable' };
+  for (let attempt = 0; attempt < WEB_SYNC_ATTEMPTS; attempt++) {
+    const outcome = kind === 'revoke'
+      ? await webRevokeRequest(repo, options, { ...request, grantVersion: version })
+      : await webCollaborationRequest(repo, options, { ...request, grantVersion: version });
+    if (outcome.ok) return { ...outcome, grantVersion: version };
+    // 算不出身份链、范围换算不出来、功能没接通：重试也不会变，直接收工。
+    if (['not_configured', 'peer_unavailable'].includes(outcome.code)) return outcome;
+    last = outcome;
+    if (outcome.code === 'collaboration_busy' && attempt < WEB_SYNC_ATTEMPTS - 1) {
+      await new Promise(resolve => setTimeout(resolve, WEB_SYNC_RETRY_MS));
+      continue;
+    }
+    if (outcome.code === 'stale_grant_version' && attempt < WEB_SYNC_ATTEMPTS - 1) {
+      const watermark = await webGrantWatermark(repo, options, request);
+      if (watermark && watermark.version >= (version || 0)) {
+        version = watermark.version + 1;
+        // 把抬高的水位写回本地授权记录，后续操作才会从同一个数继续往上走，
+        // 否则下一次改权又会带着旧版本号去撞同一堵墙。
+        await persistGrantVersion(repo, request, version);
+        continue;
+      }
+    }
+    break;
+  }
+  return { ...last, grantVersion: version };
+}
+
+/** 把收敛后的版本号写回 story_grants，让本地水位与网页侧对齐。 */
+async function persistGrantVersion(repo, request, version) {
+  if (!request.recipientPrincipalId || !Number.isSafeInteger(version) || version <= 0) return;
+  const gid = grantIdFor(request.familyId, request.storyId, request.recipientPrincipalId);
+  try {
+    const grant = await repo.get('story_grants', gid);
+    if (!grant || !Number.isSafeInteger(grant.version) || grant.version >= version) return;
+    await repo.set('story_grants', gid, { ...grant, version });
+  } catch (error) {
+    console.warn('[storyBooks] web grant version writeback skipped', {
+      reason: error instanceof Error ? error.message : 'unavailable',
+    });
+  }
+}
+
+/**
+ * 把这次同步的结果记在邀请上，并让「人物」列表能如实显示「网页未同步」。
+ *
+ * 关键点：失败**必须留痕**。以前失败只写一行日志，用户在界面上看到的是「已保存」，
+ * 完全不知道网页那一侧还是旧权限。现在失败会写进 invite.webSync，由列表透出去。
+ * 记录失败本身也不能失败：它只是提示，写不进去不该反过来让授权出错。
+ */
+async function recordWebOutcome(repo, request, outcome) {
+  if (!request.invitationId) return;
+  try {
+    const inv = await repo.get('story_invitations', request.invitationId);
+    if (!inv) return;
+    const webSync = outcome.ok
+      ? { state: 'synced', at: Date.now(), ...(Number.isSafeInteger(outcome.grantVersion) ? { grantVersion: outcome.grantVersion } : {}) }
+      : { state: 'failed', at: Date.now(), code: outcome.code || 'unavailable', reason: outcome.reason || '网页协作暂时无法同步' };
+    await repo.set('story_invitations', request.invitationId, { ...inv, webSync });
+  } catch (error) {
+    console.warn('[storyBooks] web sync outcome write skipped', {
+      reason: error instanceof Error ? error.message : 'unavailable',
+    });
+  }
+}
+
+/**
+ * 本地事务提交后才跑的跨端同步。用主人家庭的微信绑定当调用身份，
+ * 邀请接受方自己接受时也一样——调用 syncCollaboration 的 subject 必须是主人。
+ * 已接通但同步失败只记录原因，绝不回滚已经生效的本地授权。
+ */
+async function syncPendingCollaboration(repo, options, pending) {
+  if (typeof options?.syncCollaboration !== 'function' || !options.bootstrapAppId) return;
+  const ownerFamily = await repo.get('families', pending.familyId);
+  const ownerOpenid = ownerFamily?._openid;
+  if (!ownerOpenid) return;
+  const request = { ...pending, ownerOpenid };
+  const outcome = await runWebAttempt(repo, options, request, 'sync');
+  await recordWebOutcome(repo, request, outcome);
+  if (!outcome.ok) console.warn('[storyBooks] web collaboration sync skipped', { reason: outcome.reason, code: outcome.code });
+}
+
+/** 撤权同样只在本地撤销生效之后通知网页，失败不影响本地结果。 */
+async function revokePendingCollaboration(repo, options, pending) {
+  if (typeof options?.revokeCollaboration !== 'function' || !options.bootstrapAppId) return;
+  const ownerFamily = await repo.get('families', pending.familyId);
+  const ownerOpenid = ownerFamily?._openid;
+  if (!ownerOpenid) return;
+  const request = { ...pending, ownerOpenid };
+  const outcome = await runWebAttempt(repo, options, request, 'revoke');
+  await recordWebOutcome(repo, request, outcome);
+  if (!outcome.ok) console.warn('[storyBooks] web collaboration revoke skipped', { reason: outcome.reason, code: outcome.code });
+}
+
+/**
+ * 「人物」列表上补一条「网页已协作」。本地名单先照常返回，网页读不到就少这一条提示。
+ * 只回状态词，绝不把 peerSubject 或任何网页侧 id 交给客户端。
+ * 网络读放在事务提交之后：它慢或失败都不能拖住、更不能回滚本地名单。
+ */
+async function annotateWebPending(repo, options, pending, result) {
+  const ownerFamily = await repo.get('families', pending.familyId);
+  const roster = (pending.roster || []).filter(entry => entry.recipientPrincipalId);
+  const ownerOpenid = ownerFamily?._openid;
+  // 一趟网页核验算两件事：对得上本地邀请的标「网页已协作」，对不上的单独列一行。
+  // 两件事都从同一份网页结果派生——只问网页一次，也不会出现「标了协作又同时列成新人」。
+  const collaborators = await webStoryCollaborators(options, pending.storyId, ownerOpenid);
+  if (collaborators.length) {
+    const found = await inspectWebCollaborators(repo, options, pending.storyId, roster, ownerOpenid, collaborators);
+    for (const invitation of result.invitations || []) {
+      const match = found.get(invitation.invitationId);
+      if (match) invitation.webState = match.state;
+    }
+  }
+  // 只有网页稿才有「网页侧的人」这回事；原生故事不列。
+  if (pending.webBook !== true) return result;
+  const webOnly = await listWebOnlyCollaborators(repo, options, pending.storyId, roster, ownerOpenid, collaborators);
+  if (webOnly.length) result.webCollaborators = webOnly;
+  return result;
+}
+
+function createInvitationService(repo, options = {}) {
+  const { sharedReadFamilyIds = [], publicRollout = false, peoplePilot = false, sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now, inviteCode, envVersion } = options;
   const canary = createCanaryGate(sharedReadFamilyIds, publicRollout === true);
-  return async (ctx, input, verifyCreate) => repo.transaction(async tx => {
+  // 有没有接入网页核验只看调用入口是否注入；读不读得到由运行时决定，不在这里拦。
+  const includeWebPeople = typeof options.inspectCollaboration === 'function' && Boolean(options.bootstrapAppId);
+  // 跨端同步只能在本地事务提交之后跑：本地授权已经生效，网页失败只记原因，绝不回滚。
+  return async (ctx, input, verifyCreate) => {
+    let pending = null;
+    let result = await repo.transaction(async tx => {
     await assertCurrentIdentity(tx, ctx);
     // 看邀请、接受邀请只凭一份有效邀请通行（邀请所属的主人家庭仍必须在名单里，见下方
     // inv.familyId 检查）。其余动作要求调用者自己在名单里，或已被邀请接纳。
     const byInvitation = input.action === 'inviteGet' || input.action === 'inviteAccept' || input.action === 'inviteLeave';
+    // 扫码落地时只带着短 scene，尚未持有 token，按邀请本身放行。
+    const byScene = input.action === 'inviteSceneResolve';
     const byRelationship = input.action === 'inviteSetPrefs' || input.action === 'inviteLeave';
-    if (!byInvitation && !byRelationship && !await isRolledOut(tx, canary, ctx.familyId)) fail('STORY_ACCESS_DISABLED');
+    if (!byInvitation && !byScene && !byRelationship && !await isRolledOut(tx, canary, ctx.familyId)) fail('STORY_ACCESS_DISABLED');
     const time = now();
     if (!Number.isFinite(time)) fail();
     const action = input.action;
+    // 扫码落地：把短 scene 换成真实邀请，再由客户端按 token 走原有读取/申请流程。
+    // 只按服务端记录核对撤销与过期，不泄露书名或正文。
+    if (action === 'inviteSceneResolve') {
+      if (!SCENE.test(input.sceneCode || '')) fail();
+      const scene = await tx.get('story_invite_scenes', input.sceneCode);
+      if (!scene || !ID.test(scene.invitationId || '') || scene.revoked === true ||
+          !Number.isFinite(scene.expiresAtMs) || scene.expiresAtMs <= time ||
+          !canary.has(scene.familyId)) fail('STORY_INVITE_EXPIRED');
+      const sceneInv = await tx.get('story_invitations', scene.invitationId);
+      if (!sceneInv || sceneInv.status === 'revoked' || sceneInv.familyId !== scene.familyId || sceneInv.storyId !== scene.storyId ||
+          !Number.isFinite(sceneInv.expiresAtMs) || sceneInv.expiresAtMs <= time) fail('STORY_INVITE_EXPIRED');
+      return { invitationId: scene.invitationId, requireApproval: sceneInv.requireApproval === true };
+    }
+    // 主人为一条有效邀请签发小程序码。scene 存进 story_invite_scenes，只留关系引用。
+    if (action === 'inviteQrCode') {
+      await assertSpaceOwner(tx, ctx);
+      if (ID.test(input.invitationId || '')) {
+        const id = input.invitationId;
+        const inv = await tx.get('story_invitations', id);
+        if (!inv || inv.familyId !== ctx.familyId || !canary.has(inv.familyId) ||
+            inv.status === 'revoked' || inv.status !== 'pending' || !Number.isFinite(inv.expiresAtMs) || inv.expiresAtMs <= time) fail();
+        if (typeof inviteCode !== 'function') throw Object.assign(new Error('小程序码暂时无法生成，请稍后重试'), { code: 'STORY_ACCESS_NOT_READY' });
+        let code = inv.sceneCode;
+        if (!SCENE.test(code || '')) {
+          code = 'i_' + crypto.randomBytes(10).toString('hex');
+          await tx.set('story_invite_scenes', code, sceneRecord({ ...inv, id }, time));
+          await tx.set('story_invitations', id, { ...inv, sceneCode: code });
+        }
+        const bytes = await inviteCode({ scene: code, page: INVITE_PAGE,
+          envVersion: ['develop', 'trial', 'release'].includes(envVersion) ? envVersion : 'release', checkPath: false, width: 360 });
+        if (!Buffer.isBuffer(bytes) || !bytes.length) throw Object.assign(new Error('小程序码返回格式异常，请稍后重试'), { code: 'STORY_ACCESS_NOT_READY' });
+        return { sceneCode: code, codeBase64: bytes.toString('base64') };
+      }
+      return undefined;
+    }
     if (action === 'inviteCreate' || action === 'inviteManage') {
       // Retained-copy participant view: the copy owner manages their own push/receive
       // prefs and relationship with the source author without exposing full source admin.
@@ -213,10 +429,13 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
         if (!owner) fail();
         await assertSpaceOwner(tx, ctx);
         const chapters = story.currentRevisionId ? await currentChapters(tx, story) : [];
-        const invitations = [];
+        const invitations = [], webRoster = [];
         for (const id of directory.ids) {
           const inv = await tx.get('story_invitations', id);
           if (!inv || inv.familyId !== story.familyId || inv.storyId !== story.id) fail();
+          // 核验网页协作者只认接受方 principal 与邀请 id，这两项都不进给客户端的展示对象。
+          if (includeWebPeople && story.webBook === true && inv.recipientPrincipalId)
+            webRoster.push({ invitationId: id, recipientPrincipalId: inv.recipientPrincipalId });
           const linkedId = inv.targetMemberId || (inv.status === 'approved' ? memberIdFor(id) : '');
           const linked = linkedId ? await tx.get('family_members', `${story.familyId}_${linkedId}`) : undefined;
           const sides = relationshipPrefs(inv);
@@ -226,6 +445,14 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
             inviteeName:linked?.name || inv.inviteeName || DEFAULT_INVITEE, relation:linked?.relation || inv.relation || DEFAULT_RELATION,
             ...(linked && !linked.deletedAt ? {memberId:linkedId} : {}),
             expiresAtMs:inv.expiresAtMs, chapterIds:inv.chapterIds, permissions:inv.permissions,
+            // 网页那一侧有没有跟上，只有主人需要知道（改权是他做的）。
+            // 只回状态词与中文原因，不把服务端错误码之外的任何东西透给客户端。
+            ...(story.webBook && ctx.principalId===inv.ownerPrincipalId && inv.webSync
+              ? { webSync: { state: inv.webSync.state === 'synced' ? 'synced' : 'failed',
+                  ...(inv.webSync.state === 'synced' ? {} : { code: String(inv.webSync.code || 'unavailable'),
+                    reason: String(inv.webSync.reason || '网页协作暂时无法同步') }) } }
+              : {}),
+            ...(inv.requireApproval === true ? { requireApproval:true } : {}),
             applicants:inv.applicants.map(a=>({applicantId:a.id,displayName:a.displayName,verificationCode:story.webBook?'':a.verificationCode,status:a.status})),
             ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(linked ? {name:linked.name} : {})} } : {}),
             ...(story.webBook && ctx.principalId===inv.ownerPrincipalId && inv.status==='approved' &&
@@ -233,15 +460,26 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
               ? {returnedFilm:inv.returnedFilm.id} : {}),
             ...(inv.status === 'approved' && myPrefs ? { myPrefs } : {}) });
         }
-        return { story:{id:story.id,title:story.title}, chapters:chapters.map(c=>({id:c.id,title:c.title})), invitations,
+        const result = { story:{id:story.id,title:story.title}, chapters:chapters.map(c=>({id:c.id,title:c.title})), invitations,
           ...(input.includePeople === true ? {bookPeople:true,familyId:story.familyId,copyAvailable:copyReceiveEnabled === true,
             ...await bookPeople(repo,story,invitations,await repo.all('family_members',story.familyId,
               {familyId:true,memberId:true,id:true,name:true,relation:true,avatarText:true,role:true,accountId:true,deletedAt:true}))} : {}) };
+        // 网页协作只有在有故事引用时才可能对上；把花名册带出去，提交后再核验。
+        // webBook 决定要不要额外列出「本地没有邀请、但网页上已经在协作」的人：
+        // 主人可能是在电脑上直接拉的人，小程序这边一条记录都没有，不列就完全看不见。
+        if (story.webBook === true || webRoster.length) {
+          pending = { kind: 'inspect', familyId: story.familyId, storyId: story.id, webBook: story.webBook === true, roster: webRoster };
+        }
+        return result;
       }
       if (!chapterIds(input.chapterIds) || !input.permissions || input.permissions.read !== true ||
           Object.keys(input.permissions).some(key=>!['read','forward','edit','copy','publish'].includes(key)) ||
           Object.values(input.permissions).some(value=>typeof value!=='boolean')) fail();
       if (input.permissions.publish) fail('STORY_ACCESS_NOT_READY');
+      // 只主人可以开公开审批；公开码必须由主人批准，不允许被邀请方代开。
+      if (input.requireApproval !== undefined && typeof input.requireApproval !== 'boolean') fail();
+      const requireApproval = input.requireApproval === true;
+      if (requireApproval && !owner) fail();
       const permissions = {read:true,forward:input.permissions.forward === true,
         edit:input.permissions.edit === true,copy:input.permissions.copy === true,publish:false};
       let parentGrantVersion;
@@ -323,11 +561,12 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
       const token = crypto.randomBytes(24).toString('hex'), id = digest(token);
       const inv = withPrefs({familyId:story.familyId,storyId:story.id,ownerPrincipalId:space.principalId,creatorPrincipalId:ctx.principalId,
         chapterIds:[...input.chapterIds],permissions,inviteeName:name,relation,status:'pending',expiresAtMs:time+TTL,applicants:[],
+        ...(requireApproval ? {requireApproval:true} : {}),
         ...(target ? {targetMemberId:targetId} : {}), ...(parentGrantVersion ? {parentGrantVersion} : {}),
         ...NEW_INVITE_PREFS});
       await tx.set('story_invitations',id,withPrefs(inv));
       await tx.set('story_invite_indexes',directoryId,{ids:[...activeIds,id]});
-      return {invitationId:id,token,expiresAtMs:inv.expiresAtMs};
+      return {invitationId:id,token,expiresAtMs:inv.expiresAtMs,requireApproval};
     }
     const relationshipCall = action === 'inviteSetPrefs' || action === 'inviteLeave';
     // 阅读页没有邀请票据：只带 (familyId, storyId)，在事务内反查自己的关系。
@@ -367,9 +606,24 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
         delete inv.returnedFilm;
         await tx.set('story_invitations',id,inv);
       }
-      await tx.set('story_grants', gid, { ...grant, version:grant.version + 1, scope:{ type:'chapters', chapterIds:[...scope] },
+      // 本地授权版本每次改权都 +1（旧缓存据此失效）；同一个数同时充当网页侧的
+      // grantVersion 水位，这样「本地第几次改」和「网页第几版」始终是同一件事。
+      const nextVersion = grant.version + 1;
+      await tx.set('story_grants', gid, { ...grant, version:nextVersion, scope:{ type:'chapters', chapterIds:[...scope] },
         permissions:{ read:true, forward:false, edit:next.edit === true, copy:next.copy === true, publish:false } });
-      return { ok:true };
+      // 改权必须在本地事务提交后同步网页，否则网页那一侧还停在旧范围。
+      // 从「可写」降成「只读」在网页侧不是「缩小范围」，而是取消作者资格，
+      // 必须走 revokeCollaboration(reason: "demoted_to_reader")：只传新范围会被判 read_only_grant 拒绝。
+      const demoted = next.copy !== true;
+      pending = { kind: demoted ? 'revoke' : 'sync', demoted: demoted,
+        familyId: inv.familyId, storyId: inv.storyId, invitationId: id,
+        recipientPrincipalId: inv.recipientPrincipalId,
+        chapterKeys: Array.isArray(input.chapterIds) ? [...input.chapterIds] : inv.chapterIds,
+        permissions: { read:true, edit:next.edit === true, copy:next.copy === true },
+        grantVersion: nextVersion,
+        allowScopeUpdate: true,
+        ...(demoted ? { reason: 'demoted_to_reader' } : {}) };
+      return { ok:true, grantVersion: nextVersion };
     }
     // 每个人只能改自己那一份偏好，绝不互相覆盖，也不带任何章节授权。
     if (action === 'inviteSetPrefs') {
@@ -387,14 +641,21 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
     // 被邀请方主动退出：凭邀请通行，走与主人撤销完全相同的一套清理。
     if (action === 'inviteLeave') {
       if (ctx.principalId !== inv.recipientPrincipalId || inv.status !== 'approved') fail();
+      const leftVersion = await grantVersionAfterRevoke(tx, inv, id);
       await revokeRelationship(tx,inv,id);
+      // 从未被接受过的邀请（如公开待审批、被主人撤回）没有协作者，不必通知网页。
+      if (inv.recipientPrincipalId) pending = { kind: 'revoke', familyId: inv.familyId, storyId: inv.storyId, invitationId: id,
+        recipientPrincipalId: inv.recipientPrincipalId, reason: 'left', grantVersion: leftVersion };
       return {ok:true};
     }
     // Revocation remains available after source deletion/expiry; it never reads the manuscript.
     if (action === 'inviteRevoke') {
       await assertSpaceOwner(tx,ctx);
       if (ctx.familyId !== inv.familyId) fail();
+      const revokeVersion = await grantVersionAfterRevoke(tx, inv, id);
       await revokeRelationship(tx,inv,id);
+      if (inv.recipientPrincipalId) pending = { kind: 'revoke', familyId: inv.familyId, storyId: inv.storyId, invitationId: id,
+        recipientPrincipalId: inv.recipientPrincipalId, reason: 'revoked', grantVersion: revokeVersion };
       return {ok:true};
     }
     const {story,space} = await resource(tx,inv.familyId,inv.storyId);
@@ -407,6 +668,9 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
     if (action === 'inviteGet') return ownStatus(inv,ctx.principalId);
     if (action === 'inviteAccept' || (web && action==='inviteDecide')) {
       const confirming=action==='inviteDecide';
+      // 公开邀请（requireApproval）绝不允许被邀请方直接加入变 approved；
+      // 只能先走 inviteApply 进 pending，再由主人 inviteDecide 批准。
+      if (!confirming && inv.requireApproval === true && inv.status !== 'approved') fail('STORY_INVITE_APPROVAL_REQUIRED');
       let principalId=ctx.principalId;
       if(confirming){
         await assertSpaceOwner(tx,ctx);
@@ -492,6 +756,9 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
       }
       await tx.set(ADMISSIONS, recipient.familyId, { familyId:recipient.familyId, principalId,
         status:'active', sourceFamilyId:inv.familyId, invitationId:id, createdAtMs:time });
+      // 直接接受（私发）与主人批准（公开）都可能第一次让关系生效，提交后统一同步网页。
+      pending = { kind: 'sync', familyId: inv.familyId, storyId: inv.storyId, invitationId: id, chapterKeys: inv.chapterIds,
+        permissions: inv.permissions, recipientPrincipalId: principalId };
       return confirming ? {ok:true} : { ...ownStatus(inv, principalId), displayName };
     }
     if (action === 'inviteApply') {
@@ -529,9 +796,19 @@ function createInvitationService(repo, { sharedReadFamilyIds = [], publicRollout
         ownerPrincipalId:inv.ownerPrincipalId,status:'active',version:(previous?.version || 0)+1,scope:{type:'chapters',chapterIds:inv.chapterIds},permissions:inv.permissions,invitationId:id});
       inv.status='approved';inv.recipientPrincipalId=applicant.principalId;
       for (const item of inv.applicants) item.status=item.id===applicant.id?'approved':'rejected';
+      // 这条关系刚在本地生效；提交后按同一范围同步到网页，重复批准走上面的早返回不再同步。
+      pending = { kind: 'sync', familyId: inv.familyId, storyId: inv.storyId, invitationId: id, chapterKeys: inv.chapterIds,
+        permissions: inv.permissions, recipientPrincipalId: applicant.principalId };
     }
     await tx.set('story_invitations',id,withPrefs(inv));
     return {ok:true};
   });
+    if (pending?.kind === 'sync') await syncPendingCollaboration(repo, options, pending);
+    // 核验结果是给列表补显示用的，读得到就带上，读不到就照原样返回。
+    else if (pending?.kind === 'inspect') result = await annotateWebPending(repo, options, pending, result);
+    // 撤权只改网页侧状态，本地回执不受影响；失败原因已写进日志。
+    else if (pending?.kind === 'revoke') await revokePendingCollaboration(repo, options, pending);
+    return result;
+  };
 }
 module.exports = { createInvitationService, recipientInvitation };

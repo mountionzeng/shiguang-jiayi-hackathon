@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 type Def=Record<string,any>;
 let definition:Def;
-const model=()=>({bookPeople:true,familyId:'family_owner',copyAvailable:true,story:{id:'story-a',title:'测试书'},
+const model=():Def=>({bookPeople:true,familyId:'family_owner',copyAvailable:true,story:{id:'story-a',title:'测试书'},
   people:[{id:'person-a',name:'岚',relation:'朋友',isOwner:false}],availablePeople:[{id:'person-b',name:'阿远',relation:'朋友',isOwner:false}],chapters:[{id:'chapter-one',title:'第一章'},{id:'chapter-two',title:'第二章'}],invitations:[] as any[]});
 async function setup(respond:(data:Def)=>any=()=>model()) {
   const calls:Def[]=[];
@@ -84,4 +84,73 @@ test('an inactive approved invitation must be revoked before creating another an
   const data=model();data.invitations=[{invitationId:'i',memberId:'person-a',status:'approved',chapterIds:['chapter-one'],member:{active:false,chapterIds:[],permissions:{read:false}}}];
   const {p,calls}=await setup(()=>data);await p.refresh();p.openPerson(row);assert.equal(p.data.inactive,true);
   p.chooseChapters({detail:{value:['chapter-two']}});await p.saveAccess();assert.equal(calls.length,1);
+});
+
+test('a web collaborator shows as a label on the person, never as a permission',async()=>{
+  const data=model();
+  data.invitations=[{invitationId:'i',memberId:'person-a',status:'approved',webState:'active',
+    chapterIds:['chapter-one'],permissions:{read:true,forward:false,copy:false,edit:false},
+    member:{active:true,chapterIds:['chapter-one'],permissions:{read:true,copy:false,edit:false}}}];
+  const {p,calls}=await setup(input=>input.action==='inviteManage'?data:{ok:true});
+  await p.refresh();
+  const row=p.data.people.find((item:Def)=>item.memberId==='person-a');
+  assert.match(row.label,/网页已协作/);
+  // 只是标注：不带副本权限，也不因此变成作者。
+  assert.equal(row.roleType,'reader');
+  assert.equal(p.data.authorRows.length,0);
+  p.openPerson({currentTarget:{dataset:{key:row.key}}});
+  assert.equal(p.data.webCollaborating,true);
+  // 网页协作一旦中断（再读时已不带该状态），这一行提示必须消失。
+  delete data.invitations[0].webState;
+  await p.refresh();
+  assert.equal(p.data.people.find((item:Def)=>item.memberId==='person-a').label.includes('网页已协作'),false);
+  p.openPerson({currentTarget:{dataset:{key:'person:person-a'}}});
+  assert.equal(p.data.webCollaborating,false);
+  assert.deepEqual(calls.map((c:Def)=>c.action),['inviteManage','inviteManage']);
+});
+
+test('a pending web login is not shown as an active web collaboration',async()=>{
+  const data=model();
+  data.invitations=[{invitationId:'i',memberId:'person-a',status:'approved',webState:'pending_web_login',
+    chapterIds:['chapter-one'],permissions:{read:true,forward:false,copy:false,edit:false},
+    member:{active:true,chapterIds:['chapter-one'],permissions:{read:true,copy:false,edit:false}}}];
+  const {p}=await setup(input=>input.action==='inviteManage'?data:{ok:true});
+  await p.refresh();
+  assert.equal(p.data.people.find((item:Def)=>item.memberId==='person-a').label.includes('网页已协作'),false);
+});
+
+test('web-only collaborators are listed read-only, never as editable people',async()=>{
+  const data=model();
+  data.webCollaborators=[
+    {authorName:'小林',scopeKind:'chapters',grantedChapterIds:[31],grantedFilmExportedAts:null,
+      hasVideoAccess:false,hasRawMaterialAccess:false,pendingWebLogin:false},
+    {authorName:'待登录的人',scopeKind:'full',grantedChapterIds:null,grantedFilmExportedAts:null,
+      hasVideoAccess:true,hasRawMaterialAccess:true,pendingWebLogin:true}];
+  const {p,calls}=await setup(input=>input.action==='inviteManage'?data:{ok:true});
+  await p.refresh();
+  assert.equal(p.data.webRows.length,2);
+  assert.equal(p.data.webRows[0].name,'小林');
+  // 说清开了什么：只开 1 章，且不含原始素材与时间线。
+  assert.match(p.data.webRows[0].label,/1 章/);
+  assert.match(p.data.webRows[0].label,/不含原始素材与时间线/);
+  // 还没登录网页的不能说成「正在一起创作」。
+  assert.match(p.data.webRows[1].label,/待对方登录网页/);
+  assert.match(p.data.webRows[1].label,/含原始素材与时间线/);
+  // 网页上的人不能混进作者/读者分组，也不能被当成能点开改权限的人。
+  assert.equal(p.data.authorRows.some((r:Def)=>r.name==='小林'),false);
+  assert.equal(p.data.readerRows.some((r:Def)=>r.name==='小林'),false);
+  assert.equal(p.data.people.some((r:Def)=>r.name==='小林'),false);
+  // 只读：不发起任何写请求。
+  assert.deepEqual(calls.map((c:Def)=>c.action),['inviteManage']);
+});
+
+test('web-only rows disappear when the web roster no longer lists them',async()=>{
+  const data=model();
+  data.webCollaborators=[{authorName:'小林',scopeKind:'full',grantedChapterIds:null,grantedFilmExportedAts:null,
+    hasVideoAccess:true,hasRawMaterialAccess:true,pendingWebLogin:false}];
+  const {p}=await setup(input=>input.action==='inviteManage'?data:{ok:true});
+  await p.refresh();assert.equal(p.data.webRows.length,1);
+  // 网页侧把关系撤了：这一行必须跟着消失，不能留个幽灵。
+  data.webCollaborators=[];
+  await p.refresh();assert.equal(p.data.webRows.length,0);
 });

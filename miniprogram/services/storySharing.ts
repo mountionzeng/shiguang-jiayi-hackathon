@@ -4,11 +4,27 @@ export interface Applicant { applicantId:string; displayName:string; verificatio
 export interface InvitedMember { name:string; active:boolean; chapterIds:string[]; permissions:{read:boolean;edit?:boolean;copy?:boolean} }
 /** 一份关系里服务端按调用者身份给出的那一侧偏好；客户端不复制六种组合判断。 */
 export interface UpdatePrefs { push:'ask'|'auto'|'off'; receive:boolean }
-export interface Invitation { returnedFilm?:string; invitationId:string; status:string; expiresAtMs:number; chapterIds:string[]; permissions:{read:boolean;forward:boolean;edit?:boolean;copy?:boolean}; applicants:Applicant[]; member?:InvitedMember; memberId?:string; inviteeName?:string; relation?:string; myPrefs?:UpdatePrefs }
+export interface Invitation { returnedFilm?:string; requireApproval?:boolean; invitationId:string; status:string; expiresAtMs:number; chapterIds:string[]; permissions:{read:boolean;forward:boolean;edit?:boolean;copy?:boolean}; applicants:Applicant[]; member?:InvitedMember; memberId?:string; inviteeName?:string; relation?:string; myPrefs?:UpdatePrefs;
+  /** 网页侧已有协作关系时的展示状态；只用于标注，不参与任何权限判断。 */
+  webState?:string }
 export interface ManagedStory { story:{id:string;title:string}; chapters:Array<{id:string;title:string}>; invitations:Invitation[] }
 export interface BookPerson { id:string; name:string; relation:string; avatarText:string; isOwner:boolean; bound?:boolean; roleType?:'author'|'reader' }
-export interface ManagedBookPeople extends ManagedStory { bookPeople?:boolean; isCopyView?:boolean; sourceFamilyId?:string; sourceStoryId?:string; familyId:string; copyAvailable:boolean; people:BookPerson[]; availablePeople:BookPerson[] }
-export interface InviteStatus { status:string; expiresAtMs:number; inviteeName?:string; relation?:string; displayName?:string; applicantId?:string; verificationCode?:string; familyId?:string; storyId?:string }
+/**
+ * 网页侧已经在协作、但本地没有对应邀请的人。
+ *
+ * 主人在电脑上直接拉人协作时，小程序这边一条邀请记录都没有，这些人在「人物」里
+ * 原本完全看不见。这里只给展示需要的几件事，且只读：没有本地授权可改，
+ * 界面上就不能出现能点的权限开关，也不能编一个 invitationId 出来。
+ */
+export interface WebCollaborator { authorName:string; scopeKind:string;
+  grantedChapterIds:number[] | null; grantedFilmExportedAts:number[] | null;
+  hasVideoAccess:boolean; hasRawMaterialAccess:boolean; pendingWebLogin:boolean }
+export interface ManagedBookPeople extends ManagedStory { bookPeople?:boolean; isCopyView?:boolean; sourceFamilyId?:string; sourceStoryId?:string; familyId:string; copyAvailable:boolean; people:BookPerson[]; availablePeople:BookPerson[];
+  /** 只有网页稿才会带上；缺省表示网页读不到，不是「没有协作者」。 */
+  webCollaborators?:WebCollaborator[] }
+export interface InviteStatus { status:string; expiresAtMs:number; inviteeName?:string; relation?:string; displayName?:string; applicantId?:string; verificationCode?:string; familyId?:string; storyId?:string; requireApproval?:boolean }
+/** 扫码落地：短 scene 换回真实邀请引用与审批要求，不含书名或正文。 */
+export interface SceneResolution { invitationId:string; requireApproval:boolean }
 export interface ChapterChange { revisionId:string; by:string; savedAt:string; title?:{before:string;after:string}; blocks:Array<{index:number;before:string;after:string}> }
 export interface SharedChapter { hasFilmCopy?:boolean; id:string; title:string; filmUrl?:string; canKeepFilm?:boolean; content:Array<{text?:string;photoId?:string;blockIndex?:number}>;memoryIds?:string[];backdropKey?:string; textBlocks:Array<{index:number;text:string}> }
 export interface SharedStory { media?:Record<string,string>;coverUrl?:string;memories?:Array<{id:string;title:string;text:string;photoIds:string[]}>; story:{id:string;title:string;version:number}; revisionId:string; draftScope:string; chapters:SharedChapter[]; capabilities?:{requestInvitation?:boolean;sharedEdit?:boolean;copy?:boolean};
@@ -98,9 +114,19 @@ export const storySharing = {
     measurePerformance('invite.create',()=>call<{token:string;invitationId:string}>('inviteCreate',{familyId,storyId,chapterIds,
       permissions:{read:true,forward:false,edit:false,copy},inviteeName:person.name,relation:person.relation || '家人',
       ...(person.memberId?{targetMemberId:person.memberId}:{})})),
+  /** 公开邀请（requireApproval）只能由主人发起；私发沿用原有默认。 */
+  invitePublic:(familyId:string,storyId:string,chapterIds:string[],copy:boolean,person:{name:string;relation:string})=>
+    measurePerformance('invite.create',()=>call<{token:string;invitationId:string;requireApproval:boolean}>('inviteCreate',{familyId,storyId,chapterIds,
+      permissions:{read:true,forward:false,edit:false,copy},inviteeName:person.name,relation:person.relation || '家人',requireApproval:true})),
+  /** 为一条有效邀请签发小程序码短凭据（scene <= 32 字节）。 */
+  inviteQrCode:(invitationId:string)=>measurePerformance('invite.qrcode',()=>call<{sceneCode:string;codeBase64:string}>('inviteQrCode',{invitationId})),
+  /** 扫码落地：把短 scene 换成真实邀请引用，再由本页按 token 走原有流程。 */
+  sceneResolve:(sceneCode:string)=>call<SceneResolution>('inviteSceneResolve',{sceneCode}),
   create:(familyId:string,storyId:string,chapterIds:string[],forward:boolean,edit=false,copy=false,inviteeName?:string,relation?:string)=>measurePerformance('invite.create',()=>call<{token:string;invitationId:string}>('inviteCreate',{renewPending:true,resendAccepted:true,familyId,storyId,chapterIds,permissions:{read:true,forward,edit,copy},...(inviteeName?{inviteeName}:{}),...(relation?{relation}:{})})),
   status:(token:string)=>call<InviteStatus>('inviteGet',{token}),
   accept:(token:string)=>call<InviteStatus>('inviteAccept',{token}),
+  /** 公开邀请：提交申请进入 pending，等主人核对码放行后才拿到授权。 */
+  apply:(token:string,displayName:string)=>call<InviteStatus>('inviteApply',{token,displayName}),
   keepFilm:(familyId:string,storyId:string,filmId:string)=>call<{ref:string}>('keepGrantedFilm',{familyId,storyId,filmId}),
   returnVersions:(familyId:string,storyId:string,filmId:string)=>call<{versions:Array<{createdAt:number;durationSec:number}>}>('filmReturn',{op:'list',familyId,storyId,filmId}),
   sendFilm:(familyId:string,storyId:string,filmId:string,exportedAt:number)=>call<{ok:true}>('filmReturn',{op:'send',familyId,storyId,filmId,exportedAt,confirmed:true}),

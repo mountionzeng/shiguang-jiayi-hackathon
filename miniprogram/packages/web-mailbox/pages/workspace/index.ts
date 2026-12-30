@@ -14,6 +14,11 @@ type Clip = {
   change?: string;
   sourceStart?: number;
   sourceEnd?: number;
+  // 网页侧按事实算好的改动摘要与可执行性；缺省时保持原有显示，不凭空禁用。
+  summary?: string;
+  canPreview?: boolean;
+  canAdopt?: boolean;
+  adoptUnavailableReason?: string;
 };
 type Cue = {
   durationMs?: number;
@@ -29,6 +34,9 @@ type Letter = {
   authorName: string;
   seen: boolean;
   joined: boolean;
+  // 网页侧已经算好「谁改了什么」；缺省时列表回落到加入/修改两句话。
+  summary?: string;
+  contentTypes?: Array<"text" | "video" | "subtitle" | "audio" | "image">;
 };
 type Review = Chapter & {
   before: string;
@@ -85,15 +93,35 @@ const timed = <T extends { startMs?: number }>(item: T) => ({
   time: clock(item.startMs),
 });
 // The update service returns one latest letter and one track per active relationship.
+const contentTypeLabels: Record<string, string> = {
+  text: "正文", video: "视频", subtitle: "字幕", audio: "声音", image: "图片",
+};
+// 网页侧把每段改动算好了摘要（例如「缩短了第 2 镜」）；没给才回落到镜号。
+const clipLabel = (clip: Clip) =>
+  clip.summary || clip.label ||
+  (clip.shot ? "第 " + clip.shot + " 镜" : "");
 function peopleFor(r: Result) {
   const letters = new Map(r.letters.map(letter => [letter.threadId, letter]));
   const tracks = new Map(r.tracks.map(track => [track.id, track]));
   return (r.preferences ?? []).map(person => {
     const track = tracks.get(person.threadId);
+    const letter = letters.get(person.threadId) ?? null;
     return {
       ...person,
-      letter: letters.get(person.threadId) ?? null,
-      clips: track?.clips.map(timed) ?? [],
+      letter: letter && {
+        ...letter,
+        // 「谁改了什么」优先用网页侧的事实摘要，没给才回落到加入/修改两句话。
+        line: letter.summary || (letter.joined ? "加入共创" : "正文修改"),
+        types: (letter.contentTypes || []).map(kind => contentTypeLabels[kind]).filter(Boolean).join("、"),
+      },
+      clips: (track?.clips ?? []).map(clip => ({
+        ...timed(clip),
+        label: clipLabel(clip),
+        // 能不能预览/采用以服务端为准；字段缺省时保持原行为，不凭空禁用。
+        url: clip.canPreview === false ? "" : clip.url,
+        adoptable: clip.canAdopt !== false,
+        adoptNote: clip.canAdopt === false ? (clip.adoptUnavailableReason || "这段暂不能在手机上采用。") : "",
+      })),
       assets: track?.assets ?? [],
     };
   });
