@@ -105,6 +105,12 @@
           <button wx:if="{{item.version >= 0 && !item.removed && item.after !== item.mine}}" class="choice" bindtap="decide" data-index="{{index}}" disabled="{{busy}}">采用这一章</button>
         </view>
         <view class="caption" wx:if="{{!review.length}}">这次没有正文差异。</view>
+        <!-- 好友镜头对照沿用文字回信同一块展开区：只读几句人话，不复制网页的复杂时间线。 -->
+        <block wx:if="{{reviewShots.length}}">
+          <view class="section">{{person.letter.authorName || '好友'}}改了这些镜头</view>
+          <view class="row" wx:for="{{reviewShots}}" wx:key="*this"><text>{{item}}</text></view>
+          <view class="caption">这里只列出算得出来的改动；视频片段仍可在下面预览与采用。</view>
+        </block>
         <button class="choice" bindtap="decide" disabled="{{busy}}">保留我的，标为已读</button>
       </block>
       <view class="caption" wx:if="{{person.clips.length}}">剪辑改动 · 采用后才会更新我的版本</view>

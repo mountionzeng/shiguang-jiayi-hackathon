@@ -172,12 +172,60 @@ const WEB_SYNC_ATTEMPTS = 3;
 const WEB_SYNC_RETRY_MS = 400;
 
 /**
+ * 收到 stale_grant_version 时，先确认「本地最新有效授权」与「用户这次的意图」，
+ * 再决定要不要重发。绝不读一下网页版本号就 +1 把旧请求原样再发一遍：
+ * 本地可能已经撤权、降级或缩小了范围，那样重发等于把已取消的权限恢复回去。
+ *
+ * 同步（sync）与撤权（revoke）意图相反，判据也相反：
+ *   sync   → 本地必须仍是同一条 active 授权、版本没被后来操作超过、范围与本次请求一致；
+ *            任一不满足就整次放弃，并把失败如实留在邀请上。
+ *   revoke → 本地必须确实已撤/降级；网页若已经是 revoked 且水位不低于本次，直接算收敛完成，
+ *            不必再发一次；否则带着不低于网页水位的版本把撤权做完（偏向撤权，不会扩权）。
+ */
+async function staleDecision(repo, options, request, kind, version) {
+  const current = Number.isSafeInteger(version) ? version : 0;
+  const watermark = await webGrantWatermark(repo, options, request);
+  const gid = request.recipientPrincipalId
+    ? grantIdFor(request.familyId, request.storyId, request.recipientPrincipalId) : '';
+  const [grant, inv] = await Promise.all([
+    gid ? repo.get('story_grants', gid) : Promise.resolve(undefined),
+    request.invitationId ? repo.get('story_invitations', request.invitationId) : Promise.resolve(undefined),
+  ]);
+  const localVersion = Number.isSafeInteger(grant?.version) ? grant.version : 0;
+  const webVersion = Number.isSafeInteger(watermark?.version) ? watermark.version : 0;
+
+  if (kind === 'sync') {
+    if (!grant || grant.status !== 'active' || grant.invitationId !== request.invitationId)
+      return { action: 'abort', reason: '本地这条授权已经撤销或换人，旧请求不再重发，避免恢复已取消的权限。' };
+    if (!inv || inv.status !== 'approved')
+      return { action: 'abort', reason: '本地邀请状态已经变了，旧请求不再重发。' };
+    if (Number.isSafeInteger(request.grantVersion) && localVersion > request.grantVersion)
+      return { action: 'abort', reason: '本地已有更新的授权变更，这个旧请求不再重发。' };
+    const localKeys = Array.isArray(grant.scope?.chapterIds) ? [...grant.scope.chapterIds].sort() : [];
+    const wantedKeys = Array.isArray(request.chapterKeys) ? [...request.chapterKeys].sort() : [];
+    if (wantedKeys.length && JSON.stringify(localKeys) !== JSON.stringify(wantedKeys))
+      return { action: 'abort', reason: '本地授权范围已经缩小或改变，旧请求不再重发，避免恢复已取消的章节或成片。' };
+    if (watermark && watermark.state === 'revoked')
+      return { action: 'abort', reason: '网页端这条协作已经撤销，请由用户重新确认后再发起。' };
+    // 确认过本地仍是同一份有效授权、用户意图没变，才把水位抬到两端之上再试一次。
+    const next = Math.max(webVersion, localVersion, current) + 1;
+    return { action: 'retry', version: next };
+  }
+
+  // revoke：本地撤销必须已经生效，且网页还没收敛到 revoked 才需要补发一次。
+  if (!inv || inv.status !== 'revoked')
+    return { action: 'abort', reason: '本地并未完成撤权，不重发这条撤权请求。' };
+  if (watermark && watermark.state === 'revoked' && webVersion >= current)
+    return { action: 'done', version: webVersion };
+  return { action: 'retry', version: Math.max(webVersion, localVersion, current, 1) };
+}
+
+/**
  * 网页同步最多跑几轮、每轮怎么收敛。
  *
  * 三个冲突码各有各的处理方式，绝不能一律当成「网络慢」：
  *   collaboration_busy     对方刚好也在改 → 等一会儿**沿用原版本号**重试（改的是同一件事）。
- *   stale_grant_version    服务端水位比我们高 → 先读一次它的当前版本，把本地抬到它之上再重试。
- *                          绝不能盲目自增：对方可能是从很远的未来版本改过来的，追不上。
+ *   stale_grant_version    先由 staleDecision 核对本地最新授权与用户意图，再决定是否重发。
  *   grant_version_conflict 同版本号却内容不同 → 不重试。这说明两边对「同一版本该是什么」
  *                          理解不一致，自动重来只会反复撞同一堵墙，必须如实报给用户。
  *
@@ -200,14 +248,15 @@ async function runWebAttempt(repo, options, request, kind) {
       continue;
     }
     if (outcome.code === 'stale_grant_version' && attempt < WEB_SYNC_ATTEMPTS - 1) {
-      const watermark = await webGrantWatermark(repo, options, request);
-      if (watermark && watermark.version >= (version || 0)) {
-        version = watermark.version + 1;
-        // 把抬高的水位写回本地授权记录，后续操作才会从同一个数继续往上走，
-        // 否则下一次改权又会带着旧版本号去撞同一堵墙。
-        await persistGrantVersion(repo, request, version);
-        continue;
-      }
+      const decision = await staleDecision(repo, options, request, kind, version);
+      if (decision.action === 'done')
+        return { ok: true, result: { alreadyRevoked: true }, grantVersion: decision.version };
+      if (decision.action === 'abort')
+        return { ok: false, reason: decision.reason, code: 'stale_grant_version', grantVersion: version };
+      version = decision.version;
+      // 把收敛后的水位写回本地授权记录，后续操作才会从同一个数继续往上走。
+      await persistGrantVersion(repo, request, version);
+      continue;
     }
     break;
   }

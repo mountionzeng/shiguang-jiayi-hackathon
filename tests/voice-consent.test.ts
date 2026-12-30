@@ -6,7 +6,7 @@ test('voice consent is separate, session-scoped and fails closed',async context=
   const decisions=[false,true];let modalCalls=0;
   (globalThis as any).wx={showModal:({success}:{success:(result:{confirm:boolean})=>void})=>{success({confirm:decisions[modalCalls++]});}};
   context.after(()=>{(globalThis as any).wx=previous;});
-  const consent=await import('../miniprogram/services/voiceConsent');
+  const consent=await import('../miniprogram/packages/audio/services/voiceConsent');
   consent.clearVoiceConsent();
   assert.equal(await consent.requestVoiceConsent('account-a'),false);
   assert.equal(await consent.requestVoiceConsent('account-a'),false);
@@ -20,7 +20,7 @@ test('voice consent modal failure is denial and can be asked again',async contex
   const previous=(globalThis as any).wx;let calls=0;
   (globalThis as any).wx={showModal:({fail}:{fail:()=>void})=>{calls++;fail();}};
   context.after(()=>{(globalThis as any).wx=previous;});
-  const consent=await import('../miniprogram/services/voiceConsent');
+  const consent=await import('../miniprogram/packages/audio/services/voiceConsent');
   consent.clearVoiceConsent();
   assert.equal(await consent.requestVoiceConsent('account-a'),false);
   assert.equal(await consent.requestVoiceConsent('account-a'),false);
@@ -31,7 +31,7 @@ test('voice consent decisions never cross account scopes',async context=>{
   const previous=(globalThis as any).wx;let calls=0;
   (globalThis as any).wx={showModal:({success}:{success:(result:{confirm:boolean})=>void})=>{calls++;success({confirm:true});}};
   context.after(()=>{(globalThis as any).wx=previous;});
-  const consent=await import('../miniprogram/services/voiceConsent');
+  const consent=await import('../miniprogram/packages/audio/services/voiceConsent');
   consent.clearVoiceConsent();
   assert.equal(await consent.requestVoiceConsent('account-a'),true);
   assert.equal(await consent.requestVoiceConsent('account-a'),true);

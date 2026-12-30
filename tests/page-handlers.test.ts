@@ -5097,7 +5097,7 @@ test("a storyboard-only story generates its first film from the page", async () 
   callPage(page, "clearFilmPoll");
 });
 
-test("a video-only share card opens directly in the book player and can be forwarded again", async () => {
+test("a forwarded video opens in the book player with no separate film-forward channel", async () => {
   installWxMock(createInitialRoomState());
   const proof = "a".repeat(30) + "." + "b".repeat(64);
   const wxMock = (globalThis as any).wx;
@@ -5105,18 +5105,19 @@ test("a video-only share card opens directly in the book player and can be forwa
   wxMock.cloud = { callFunction: async ({ data }: any) => {
     calls.push(data);
     if (data.action === "mailboxBookFilm") return { result: { film: { url: "https://example.test/film.mp4", exportedAt: 125 } } };
-    if (data.action === "mailboxShareBookFilm") return { result: { proof } };
     if (data.action === "mailboxReadSharedFilm") return { result: { film: { url: "https://example.test/forwarded.mp4" } } };
     throw new Error("unexpected bridge action");
   } };
   const author = instantiate(await pageDefinition("book"));
   author.data.storyId = "story-demo";
   await callPage(author, "openBookFilm");
-  await callPage(author, "prepareFilmForward");
-  assert.deepEqual(calls[1], { action: "mailboxShareBookFilm", storyId: "story-demo", exportedAt: 125, withStoryboard: true });
+  // 文章与成片共用右上角「发送」：旧的「准备转发视频」入口与成片分享链都已删除。
+  assert.equal((author as any).prepareFilmForward, undefined);
+  assert.equal(typeof (author as any).openSendCard, "function");
   const shareEvent = { from: "button", target: { dataset: { filmShare: true } } };
-  const card = callPage(author, "onShareAppMessage", shareEvent);
-  assert.deepEqual(card, { title: "好友分享了一部视频", path: "/pages/book/book?filmShare=" + proof });
+  assert.deepEqual(callPage(author, "onShareAppMessage", shareEvent),
+    { title: "拾光家忆｜把重要的故事慢慢写下来", path: "/pages/index/index" });
+  assert.equal(calls.some((call: any) => call.action === "mailboxShareBookFilm"), false);
 
   const friend = instantiate(await pageDefinition("book"));
   callPage(friend, "onLoad", { filmShare: proof });
@@ -5125,8 +5126,7 @@ test("a video-only share card opens directly in the book player and can be forwa
   assert.equal(friend.data.bookFilmOpen, true);
   assert.equal((friend.data.bookFilm as { url: string }).url, "https://example.test/forwarded.mp4");
   assert.equal((friend.data.bookFilm as { storyboard?: unknown }).storyboard, undefined);
-  assert.deepEqual(callPage(friend, "onShareAppMessage", shareEvent), card);
-  assert.deepEqual(calls[2], { action: "mailboxReadSharedFilm", proof });
+  assert.deepEqual(calls[1], { action: "mailboxReadSharedFilm", proof });
 });
 
 test("a forwarded video can show its storyboard without creating shelf rights", async context => {

@@ -13,12 +13,26 @@ export interface BookPerson { id:string; name:string; relation:string; avatarTex
  * 网页侧已经在协作、但本地没有对应邀请的人。
  *
  * 主人在电脑上直接拉人协作时，小程序这边一条邀请记录都没有，这些人在「人物」里
- * 原本完全看不见。这里只给展示需要的几件事，且只读：没有本地授权可改，
- * 界面上就不能出现能点的权限开关，也不能编一个 invitationId 出来。
+ * 原本完全看不见。身份能可靠对上（服务端派生的 peerSubject）时给一个关系句柄，
+ * 就能沿用小程序文字那套详情管理权限、看更新、撤权；对不上时保持只读并说明原因。
+ * 关系句柄不是 invitationId，也不含网页侧身份原文，绝不按姓名猜账号。
  */
 export interface WebCollaborator { authorName:string; scopeKind:string;
   grantedChapterIds:number[] | null; grantedFilmExportedAts:number[] | null;
-  hasVideoAccess:boolean; hasRawMaterialAccess:boolean; pendingWebLogin:boolean }
+  hasVideoAccess:boolean; hasRawMaterialAccess:boolean; pendingWebLogin:boolean;
+  manageable:boolean; relationId?:string; readOnlyReason?:string;
+  role?:'author'|'reader'; grantVersion?:number; grantState?:string }
+/** 网页协作关系的最新状态：只给界面要显示的事实，身份与网页侧 id 都不出云函数。 */
+export interface WebCollaboratorRelation { relationId:string; authorName:string; scopeKind:string;
+  grantedChapterIds:number[]; grantedFilmExportedAts:number[];
+  hasVideoAccess:boolean; hasRawMaterialAccess:boolean; role:'author'|'reader'; state:string;
+  grantVersion:number; grantState:string;
+  preferences:{owner:{push:boolean;receive:boolean}|null; friend:{push:boolean;receive:boolean}|null}|null }
+export interface WebCollaboratorInput { op:'detail'|'setAccess'|'revoke'; storyId:string; relationId:string;
+  expectedVersion?:number; scopeKind?:string; chapterIds?:number[]; filmExportedAts?:number[] }
+export interface WebCollaboratorReply { ok:boolean; code?:string; reason?:string;
+  relation?:WebCollaboratorRelation; grantVersion?:number; alreadyRevoked?:boolean;
+  result?:{state?:string;scopeUpdated?:boolean} }
 export interface ManagedBookPeople extends ManagedStory { bookPeople?:boolean; isCopyView?:boolean; sourceFamilyId?:string; sourceStoryId?:string; familyId:string; copyAvailable:boolean; people:BookPerson[]; availablePeople:BookPerson[];
   /** 只有网页稿才会带上；缺省表示网页读不到，不是「没有协作者」。 */
   webCollaborators?:WebCollaborator[] }
@@ -107,6 +121,7 @@ export const storySharing = {
   capabilities:()=>measurePerformance('invite.capabilities',()=>call<{invitations:boolean;sharedEdit:boolean;copy:boolean;familyId?:string;preparedInvitation?:boolean}>('capabilities')),
   prepare:(selection:import('./bookExport').StoryBookExportSelection,descriptorId:string,expectedAccountScope:string,inviteeName:string)=>
     measurePerformance('invite.create',()=>call<{token:string;invitationId:string;descriptorId:string;imageUrl:string}>('invitePrepare',{selection:{...selection,descriptorId},expectedAccountScope,inviteeName})),
+  webCollaborator:(input:WebCollaboratorInput)=>call<WebCollaboratorReply>('webCollaborator',{...input}),
   manage:(familyId:string,storyId:string)=>call<ManagedStory>('inviteManage',{familyId,storyId}),
   people:(storyId:string,familyId?:string)=>measurePerformance('book.people',()=>call<ManagedBookPeople>('inviteManage',{storyId,familyId,includePeople:true})),
   updatePerson:(memberId:string,name:string,relation:string)=>call<{ok:true}>('memberUpdate',{memberId,name,relation}),

@@ -1,5 +1,5 @@
 import {sharingHome} from '../../../../services/storySharing';
-import {ShareCardBlock,ShareCardDescriptor,ShareCardSelection,storyShareCard} from '../../../../services/storyShareCard';
+import {ShareCardBlock,ShareCardDescriptor,ShareCardSelection,storyShareCard} from '../../services/storyShareCard';
 
 type ChoiceBlock=ShareCardBlock&{checked:boolean};
 type ChoiceChapter={id:string;title:string;blocks:ChoiceBlock[]};

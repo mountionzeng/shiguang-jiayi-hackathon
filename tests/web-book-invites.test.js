@@ -883,3 +883,147 @@ test("a chapters-and-films grant keeps both columns and claims no raw material",
   assert.equal(listed.webCollaborators[0].hasRawMaterialAccess, false);
   assert.deepEqual(listed.webCollaborators[0].grantedChapterIds, [1]);
 });
+
+// —— 乱序授权 / 撤权 / 重试：过期请求绝不能把已撤销或缩小的权限恢复回去 ——
+/** 模拟另一条操作（撤权、缩权、更新版本）已经先在本地提交。 */
+function patchLocal(tables, invitationId, patchGrant, patchInvitation) {
+  for (const [key, row] of tables) {
+    if (key.startsWith("story_grants:") && row.invitationId === invitationId && patchGrant)
+      tables.set(key, { ...row, ...patchGrant(row) });
+    if (key === `story_invitations:${invitationId}` && patchInvitation)
+      tables.set(key, { ...row, ...patchInvitation(row) });
+  }
+}
+function rowOf(harness, invitationId) {
+  return harness.call("owner", "inviteManage", { ...base, includePeople: true })
+    .then(listed => listed.invitations.find(inv => inv.invitationId === invitationId));
+}
+/** 撤销后邀请会从目录索引里摘掉，直接读存储看它身上的 webSync 留痕。 */
+function inviteRow(harness, invitationId) {
+  return harness.tables.get(`story_invitations:${invitationId}`);
+}
+
+test("a stale sync never resends the old grant after a later local revoke", async () => {
+  let armed = false, triggered = false, syncCalls = 0;
+  const harness = syncSetup({
+    syncCollaboration: async (ctx, input) => {
+      syncCalls++;
+      if (armed && !triggered) {
+        triggered = true;
+        // 这条请求到网页时已经过期；本地 meanwhile 已经完成撤权。
+        patchLocal(harness.tables, input.invitationId,
+          row => ({ status: "revoked", version: row.version + 1 }),
+          row => ({ status: "revoked" }));
+        throw Object.assign(new Error("本次授权请求版本已过期"), { code: "stale_grant_version" });
+      }
+      return { status: "ok", state: "active" };
+    },
+    inspectCollaboration: async () => ({ status: "ok", linked: true, grantVersion: 99, grantState: "active" }),
+  });
+  const { invitationId } = await approvedBy(harness, [text]);
+  syncCalls = 0;
+  armed = true;
+  await harness.call("owner", "inviteSetAccess", { ...base, invitationId, chapterIds: [text, video], permissions: { read: true, copy: true } });
+  assert.equal(syncCalls, 1, "本地已撤权，过期请求必须整次放弃");
+  const row = await rowOf(harness, invitationId);
+  assert.equal(row.webSync.state, "failed");
+  assert.equal(row.webSync.code, "stale_grant_version");
+  assert.match(row.webSync.reason, /旧请求不再重发/);
+});
+
+test("a stale sync never restores a narrowed local scope", async () => {
+  let armed = false, triggered = false, syncCalls = 0;
+  const harness = syncSetup({
+    syncCollaboration: async (ctx, input) => {
+      syncCalls++;
+      if (armed && !triggered) {
+        triggered = true;
+        patchLocal(harness.tables, input.invitationId,
+          row => ({ scope: { ...row.scope, chapterIds: [text] } }), null);
+        throw Object.assign(new Error("本次授权请求版本已过期"), { code: "stale_grant_version" });
+      }
+      return { status: "ok", state: "active" };
+    },
+    inspectCollaboration: async () => ({ status: "ok", linked: true, grantVersion: 99, grantState: "active" }),
+  });
+  const { invitationId } = await approvedBy(harness, [text]);
+  syncCalls = 0;
+  armed = true;
+  await harness.call("owner", "inviteSetAccess", { ...base, invitationId, chapterIds: [text, video], permissions: { read: true, copy: true } });
+  assert.equal(syncCalls, 1);
+  assert.match((await rowOf(harness, invitationId)).webSync.reason, /范围已经缩小或改变/);
+});
+
+test("a stale sync is dropped when a newer local grant version already won", async () => {
+  let armed = false, triggered = false, syncCalls = 0;
+  const harness = syncSetup({
+    syncCollaboration: async (ctx, input) => {
+      syncCalls++;
+      if (armed && !triggered) {
+        triggered = true;
+        patchLocal(harness.tables, input.invitationId, row => ({ version: row.version + 5 }), null);
+        throw Object.assign(new Error("本次授权请求版本已过期"), { code: "stale_grant_version" });
+      }
+      return { status: "ok", state: "active" };
+    },
+    inspectCollaboration: async () => ({ status: "ok", linked: true, grantVersion: 99, grantState: "active" }),
+  });
+  const { invitationId } = await approvedBy(harness, [text]);
+  syncCalls = 0;
+  armed = true;
+  await harness.call("owner", "inviteSetAccess", { ...base, invitationId, chapterIds: [text, video], permissions: { read: true, copy: true } });
+  assert.equal(syncCalls, 1);
+  assert.match((await rowOf(harness, invitationId)).webSync.reason, /已有更新的授权变更/);
+});
+
+test("a stale revoke converges without resending when the web is already revoked", async () => {
+  let calls = 0;
+  const harness = syncSetup({
+    revokeCollaboration: async () => {
+      calls++;
+      throw Object.assign(new Error("撤权版本已过期"), { code: "stale_grant_version" });
+    },
+    inspectCollaboration: async () => ({ status: "ok", linked: true, grantVersion: 42, grantState: "revoked" }),
+  });
+  const { invitationId } = await approvedBy(harness, [text]);
+  await harness.call("owner", "inviteRevoke", { ...base, invitationId });
+  assert.equal(calls, 1, "网页端已撤销，不必再发一次");
+  const row = inviteRow(harness, invitationId);
+  assert.equal(row.webSync.state, "synced", "收敛完成要写回成功，不能留一个假失败");
+});
+
+test("a stale revoke is retried above the watermark without ever widening the grant", async () => {
+  const versions = [];
+  const harness = syncSetup({
+    revokeCollaboration: async (ctx, id, peer, invitationId, options = {}) => {
+      versions.push(options.grantVersion);
+      if (versions.length === 1) throw Object.assign(new Error("撤权版本已过期"), { code: "stale_grant_version" });
+      return { status: "ok", alreadyRevoked: false };
+    },
+    inspectCollaboration: async () => ({ status: "ok", linked: true, grantVersion: 42, grantState: "active" }),
+  });
+  const { invitationId } = await approvedBy(harness, [text]);
+  harness.recorded.length = 0;
+  await harness.call("owner", "inviteRevoke", { ...base, invitationId });
+  assert.equal(versions.length, 2, "网页仍是 active 时要把撤权补做完");
+  assert.ok(versions[1] >= 42, "重试版本不能低于网页水位，否则又会被判过期");
+  assert.equal(harness.recorded.filter(r => r.kind === "sync").length, 0, "撤权重试绝不能改走授权同步");
+  assert.equal(inviteRow(harness, invitationId).webSync.state, "synced");
+});
+
+test("collaboration_busy retries still reuse the original version and intent", async () => {
+  const versions = [];
+  const harness = syncSetup({
+    syncCollaboration: async (ctx, input) => {
+      versions.push(input.grantVersion);
+      if (versions.length < 3) throw Object.assign(new Error("对方也在改"), { code: "collaboration_busy" });
+      return { status: "ok", state: "active" };
+    },
+  });
+  const { invitationId } = await approvedBy(harness, [text]);
+  versions.length = 0;
+  await harness.call("owner", "inviteSetAccess", { ...base, invitationId, chapterIds: [text], permissions: { read: true, copy: true } });
+  assert.ok(versions.length >= 2);
+  assert.equal(new Set(versions.map(String)).size, 1, "忙等重试沿用同一个版本号");
+  assert.equal((await rowOf(harness, invitationId)).webSync.state, "synced");
+});

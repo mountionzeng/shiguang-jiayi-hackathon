@@ -133,7 +133,7 @@ test('voice page locks immediately so a double tap opens only one consent flow',
     cloud:{callFunction:async()=>{cloudCalls++;return {result:{}};}},showToast:()=>undefined,
   };
   try{
-    const consent=await import('../miniprogram/services/voiceConsent');consent.clearVoiceConsent();
+    const consent=await import('../miniprogram/packages/audio/services/voiceConsent');consent.clearVoiceConsent();
     const page=instance(voiceDefinition);
     page.data.available=true;page.data.voiceGender=1;page.accountScope='account-a';
     const first=page.beginRecording(),second=page.beginRecording();

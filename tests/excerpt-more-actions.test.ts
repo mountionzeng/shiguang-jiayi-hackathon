@@ -91,7 +91,8 @@ test("顶栏最多三个：多选、发送、⋯；两态都在同一套入口�
   assert.ok(sendAt > 0);
   const sendTag = bookWxml.slice(bookWxml.lastIndexOf("<button", sendAt), bookWxml.indexOf(">", sendAt));
   assert.ok(!sendTag.includes("multiSelect"), "发送在单选和多选态都在");
-  assert.ok(bookWxml.includes('<button bindtap="showMore" aria-label="更多操作">⋯</button>'), "⋯ 在单选和多选态都在");
+  // ⋯ 仍是单选/多选两态共用的常驻入口；只在「看成片」时按语境收起（成片区有自己的编辑入口）。
+  assert.ok(bookWxml.includes('<button wx:if="{{!bookFilmOpen}}" bindtap="showMore" aria-label="更多操作">⋯</button>'), "⋯ 在单选和多选态都在");
   assert.ok(!bookWxml.includes(">操作</button>"), "顶栏「操作」改为 ⋯");
   assert.ok(bookWxml.includes('<button class="article-bird"'), "小忆在两态都常驻");
   assert.ok(!bookWxml.includes('wx:if="{{!multiSelect}}" class="article-bird"'), "不再按多选态收起小忆");

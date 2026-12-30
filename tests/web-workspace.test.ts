@@ -125,7 +125,10 @@ test("enhanced video review fields pass only in the agreed shape", async () => {
   let checked: any;
   // 真实 review 回执给的是这一封回信的逐章对比。
   const chapter = (over: any = {}) => ({ id: 10, localId: 10, title: "周五傍晚", before: "旧", after: "新", ...over });
-  const body = (over: any = {}) => ({ status: "ok", authorName: "小陈", savedAt: "2026-12-30T10:00:00.000Z", chapters: [chapter(over)], timeline: { mine: [], friend: [], removed: [] } });
+  // B 端 describe() 的逐镜事实：number/start/duration 必是有限数，included/change 可选布尔。
+  const shot = (over: any = {}) => ({ number: 2, start: 1.5, duration: 2, included: true, change: true, ...over });
+  const timeline = (over: any = {}) => ({ mine: [shot()], friend: [shot({ duration: 1 })], removed: [3], ...over });
+  const body = (over: any = {}, timelineOver?: any) => ({ status: "ok", authorName: "小陈", savedAt: "2026-12-30T10:00:00.000Z", chapters: [chapter(over)], timeline: timeline(timelineOver) });
   const reviewShape = (result: any) =>
     Array.isArray(result?.chapters) && result.chapters.every((c: any) => c && Number.isSafeInteger(c.id) &&
       (c.before === undefined || typeof c.before === "string") && (c.after === undefined || typeof c.after === "string"));
@@ -137,6 +140,13 @@ test("enhanced video review fields pass only in the agreed shape", async () => {
         badId: check("application/json", { status: "ok", chapters: [chapter({ id: "10" })] }),
         badText: check("application/json", { status: "ok", chapters: [chapter({ after: 7 })] }),
         badShape: check("application/json", { status: "ok", chapters: {} }),
+        // 好友镜头对照：旧服务端可缺省；出现时必须是 B 端 describe() 的逐镜事实。
+        noTimeline: check("application/json", { status: "ok", chapters: [chapter()] }),
+        timelineFacts: check("application/json", body()),
+        badShotNumber: check("application/json", body({}, { mine: [shot({ number: "2" })], friend: [], removed: [] })),
+        badShotDuration: check("application/json", body({}, { mine: [], friend: [shot({ duration: null })], removed: [] })),
+        missingFriendShots: check("application/json", body({}, { mine: [], friend: undefined, removed: [] })),
+        badRemoved: check("application/json", body({}, { mine: [], friend: [], removed: [0] })),
       };
       return { status: "ok" };
     },
@@ -144,8 +154,10 @@ test("enhanced video review fields pass only in the agreed shape", async () => {
   };
   await runMailbox({ action: "mailboxWorkspace", command: { op: "review", ref } }, context, bridge);
   assert.deepEqual(checked, {
-    plain: "", removed: "",
+    plain: "", removed: "", noTimeline: "", timelineFacts: "",
     badId: "invalid_workspace", badText: "invalid_workspace", badShape: "invalid_workspace",
+    badShotNumber: "invalid_workspace", badShotDuration: "invalid_workspace",
+    missingFriendShots: "invalid_workspace", badRemoved: "invalid_workspace",
   });
   // 同一份判据对 clips 的增强字段也成立（与上面 updates 的 tracks 同源）。
   assert.equal(reviewShape({ chapters: [chapter()] }), true);

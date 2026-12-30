@@ -34,7 +34,7 @@
     <checkbox-group wx:if="{{effective === 'chapters'}}" bindchange="chooseChapters">
       <label class="chapter-choice" wx:for="{{chapters}}" wx:key="id">
         <checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{loading || locked}}" color="#4f7f6b" />
-        <view><view>{{item.title}}</view><view class="caption">{{item.characterCount}} 字</view></view>
+        <view><view>{{item.title}}</view><view class="caption">{{item.detail || (item.characterCount + ' 字')}}</view></view>
       </label>
     </checkbox-group>
     <view class="caption" wx:if="{{excerpt}}">
@@ -42,6 +42,10 @@
       <view class="selected-excerpt" wx:if="{{useExcerpt}}">{{excerptTeaser}}{{excerptOverflow ? '…' : ''}}</view>
     </view>
     <view class="caption selection-count">已选 {{selectedCount}} 章 · {{characterCount}} 字</view>
+    <!-- 已有完整共创是网页端确实存在的关系，不是「整本书」的别名，必须用户自己点开。 -->
+    <view wx:if="{{mode === 'invite' && fullAvailable}}" class="caption">这本书在网页端已有完整共创关系（含原始素材与时间线）。默认仍按你勾选的内容开放，不会自动扩到完整共创。</view>
+    <button wx:if="{{mode === 'invite' && fullAvailable}}" class="text-action" bindtap="chooseFull" disabled="{{locked || track === 'public'}}">{{useFull ? '改回按所选内容开放' : '按已有完整共创开放（含原始素材与时间线）'}}</button>
+    <view wx:if="{{useFull}}" class="caption">已选完整共创：这会连原始素材与时间线一起开放，公开发布仍只走小程序码。</view>
 
     <block wx:if="{{mode === 'invite'}}">
       <view class="section-title serif">谁能一起创作</view>
@@ -62,7 +66,7 @@
       <view class="caption" wx:if="{{track === 'public'}}">发到朋友圈或小红书时，扫码者只能提交申请；你在「人物」里核对通过后才会加入，随时可撤销。</view>
       <view class="caption" wx:else>点开卡片或扫码即可加入；这份邀请供一位亲友使用，24 小时内有效。</view>
       <view class="notice" wx:if="{{inviteNotice}}" role="alert">{{inviteNotice}}</view>
-      <button class="primary" bindtap="prepareInvitation" loading="{{inviteBusy}}" disabled="{{locked || !characterCount}}">{{inviteBusy ? '正在准备邀请…' : '生成邀请卡片'}}</button>
+      <button class="primary" bindtap="prepareInvitation" loading="{{inviteBusy}}" disabled="{{locked || !grantKind}}">{{inviteBusy ? '正在准备邀请…' : '生成邀请卡片'}}</button>
       <button wx:if="{{shareReady}}" class="primary" open-type="share">把卡片发给亲友</button>
       <button wx:if="{{shareReady}}" class="secondary" bindtap="saveInvitationImage" loading="{{albumSaving}}" disabled="{{albumSaving}}">保存带码邀请图</button>
       <view class="caption" wx:if="{{shareReady}}">已发出的邀请可在「人物」里调整章节或撤销；撤销后小程序码立即失效。</view>
@@ -73,7 +77,7 @@
       -->
       <block wx:if="{{webLinkAvailable}}">
         <view class="web-link">
-          <view class="caption">也可以给一条电脑上打开的网页链接，对方点开就能一起写；链接按上面选中的范围开放，不含原始素材与时间线。</view>
+          <view class="caption">也可以给一条电脑上打开的网页链接，对方点开就能一起写；链接按上面勾选的章节与成片版本开放{{useFull ? '（完整共创会含原始素材与时间线）' : '，不含原始素材与时间线'}}。</view>
           <button class="secondary" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy || locked || track === 'public'}}">{{webLinkBusy ? '正在生成网页链接…' : webLinkReady ? '换一条新链接' : '生成网页邀请链接'}}</button>
           <view class="caption" wx:if="{{track === 'public'}}">公开发布只走上面带审批的小程序码：网页链接谁点谁进，做不到「先经我确认」。</view>
           <block wx:if="{{webLinkReady}}">

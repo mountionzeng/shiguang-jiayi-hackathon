@@ -44,6 +44,34 @@ type Review = Chapter & {
   mine?: string;
   removed: boolean;
 };
+/** 好友镜头对照：B 端 describe() 逐镜给出的事实字段，不复制网页那套复杂时间线。 */
+type ReviewShot = { number: number; start: number; duration: number; included?: boolean; change?: boolean };
+type ReviewTimeline = { mine: ReviewShot[]; friend: ReviewShot[]; removed: number[] };
+/**
+ * 把镜头变化翻成几句人话，沿用「小程序文字回信」那种逐条读的形式。
+ * 只报事实算得出来的：新增、删除、缩短/加长、移动；算不出来的不猜。
+ */
+function timelineLines(timeline?: ReviewTimeline): string[] {
+  if (!timeline) return [];
+  const mine = Array.isArray(timeline.mine) ? timeline.mine : [];
+  const friend = Array.isArray(timeline.friend) ? timeline.friend : [];
+  const removed = Array.isArray(timeline.removed) ? timeline.removed : [];
+  const byNumber = new Map(mine.map(shot => [shot.number, shot]));
+  const lines: string[] = [];
+  for (const number of [...new Set(removed)].sort((a, b) => a - b))
+    lines.push(`删掉了第 ${number} 镜`);
+  for (const shot of friend) {
+    if (shot?.change !== true) continue;
+    const earlier = byNumber.get(shot.number);
+    if (!earlier) { lines.push(`新增了第 ${shot.number} 镜`); continue; }
+    const shorter = shot.duration < earlier.duration - 0.05;
+    const longer = shot.duration > earlier.duration + 0.05;
+    if (shorter || longer) { lines.push(`${shorter ? '缩短了' : '加长了'}第 ${shot.number} 镜`); continue; }
+    if (Math.abs(shot.start - earlier.start) > 0.05) { lines.push(`移动了第 ${shot.number} 镜`); continue; }
+    lines.push(`调整了第 ${shot.number} 镜`);
+  }
+  return lines.slice(0, 12);
+}
 type Track = { id: string; authorName: string; assets: Clip[]; clips: Clip[] };
 type Preference = {
   threadId: string;
@@ -71,6 +99,8 @@ type Result = {
   cues: Cue[];
   letters: Letter[];
   tracks: Track[];
+  // review 回执里可选的镜头对照；旧服务端没有这一项时界面不显示。
+  timeline?: ReviewTimeline;
 };
 type Tap = {
   currentTarget: {
@@ -212,6 +242,7 @@ Page({
     accessNote: "",
     entryId: "",
     review: [] as Review[],
+    reviewShots: [] as string[],
   },
   ref: "",
   epoch: 0,
@@ -291,6 +322,7 @@ Page({
       accessId: "",
       accessNote: "",
       review: [],
+      reviewShots: [],
       entryId: "",
       notice: "",
     });
@@ -764,11 +796,13 @@ Page({
     const letter = this.data.people.find(p => p.threadId === e.currentTarget.dataset.thread)?.letter;
     if (!letter) return;
     const seq = ++this.epoch;
-    this.setData({ busy: true, notice: "", entryId: "", review: [] });
+    this.setData({ busy: true, notice: "", entryId: "", review: [], reviewShots: [] });
     try {
       const r = await this.request("review", { entryId: letter.entryId });
       if (seq !== this.epoch) return;
-      this.setData({ entryId: letter.entryId, review: r.chapters as Review[] });
+      // 沿用文字回信那一块展开区，把好友镜头的新增/删除/缩短/移动并排读出来。
+      this.setData({ entryId: letter.entryId, review: r.chapters as Review[],
+        reviewShots: timelineLines(r.timeline) });
     } catch {
       if (seq === this.epoch)
         this.setData({ notice: "更新已失效或无法读取，请下拉刷新。" });

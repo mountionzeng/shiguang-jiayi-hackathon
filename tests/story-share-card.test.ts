@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {storyShareCard} from '../miniprogram/services/storyShareCard';
+import {storyShareCard} from '../miniprogram/packages/story-sharing/services/storyShareCard';
 
 type Definition=Record<string,any>;
 let definition:Definition|undefined;

@@ -104,6 +104,11 @@ function createStoryService(repo, options = {}) {
         memoryBookExport: true,
         shareCard: options.shareCardEnabled === true && inRollout, forward: false, publish: false };
     }
+    // 网页上已开始协作、本地没有邀请记录的人，走独立的关系句柄核验，不进邀请事务。
+    if (action === 'webCollaborator') {
+      if (!accessEnabled || options.invitationsEnabled !== true) throw accessError('STORY_ACCESS_DISABLED');
+      return require('./webCollaborator').webCollaboratorService(repo, options)(ctx, event);
+    }
     if (action.startsWith('invite')) {
       if (!accessEnabled || options.invitationsEnabled !== true) throw accessError('STORY_ACCESS_DISABLED');
       // 扫码落地只带短 scene，邀请可能还没进灰度名单，交由邀请服务按 scene 记录核验。

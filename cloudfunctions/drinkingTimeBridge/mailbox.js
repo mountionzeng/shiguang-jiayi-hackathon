@@ -370,6 +370,17 @@ const optionalFlag = value => value === undefined || typeof value === "boolean";
 const CONTENT_TYPES = ["text", "video", "subtitle", "audio", "image"];
 const contentTypes = value => value === undefined ||
   (Array.isArray(value) && value.length <= CONTENT_TYPES.length && value.every(item => CONTENT_TYPES.includes(item)));
+// review.timeline：好友镜头对照。B 端 describe() 每个镜头给
+// {number,start,duration,included,change}，removed 是此前镜头里被删掉的序号（1 起）。
+// 形状不对就整条拒绝，不让界面把「改了什么」显示成错的。
+const reviewShots = value => Array.isArray(value) && value.length <= 300 &&
+  value.every(shot => shot && typeof shot === "object" && !Array.isArray(shot) &&
+    Number.isFinite(shot.number) && Number.isFinite(shot.start) && Number.isFinite(shot.duration) &&
+    optionalFlag(shot.included) && optionalFlag(shot.change));
+const reviewTimeline = value => value && typeof value === "object" &&
+  reviewShots(value.mine) && reviewShots(value.friend) &&
+  Array.isArray(value.removed) && value.removed.length <= 300 &&
+  value.removed.every(number => Number.isSafeInteger(number) && number >= 1);
 
 // 网页邀请链接的四种范围：这四个值必须和服务端 validateScopeRequest 完全一致，
 // 拼错一个就会在服务端被判成非法组合，而不是悄悄放行。
@@ -424,6 +435,9 @@ function inviteCommandOk(cmd) {
   if (films !== undefined && !positiveIntList(films)) return false;
   const hasChapters = Array.isArray(chapters) && chapters.length > 0;
   const hasFilms = Array.isArray(films) && films.length > 0;
+  // B 端 selectionForScope：平台发布草稿 id 0 与正文章节是同一位置的两种形态，
+  // 混传一律判 invalid_chapter_scope（当前故事已有正文章节，请按实际章节选择开放范围）。
+  if (hasChapters && chapters.includes(0) && chapters.length > 1) return false;
   switch (cmd.scopeKind) {
     case "full": return chapters === undefined && films === undefined;
     case "chapters": return hasChapters && films === undefined;
@@ -513,7 +527,9 @@ async function runMailbox(event, context, { post, moderate, origin }) {
         result.chapters.every(chapter => chapter && typeof chapter === "object" && !Array.isArray(chapter) &&
           Number.isSafeInteger(chapter.id) &&
           (chapter.before === undefined || typeof chapter.before === "string") &&
-          (chapter.after === undefined || typeof chapter.after === "string")),
+          (chapter.after === undefined || typeof chapter.after === "string")) &&
+        // timeline 缺省兼容旧服务端；一旦出现就必须是约定形状。
+        (result.timeline === undefined || reviewTimeline(result.timeline)),
       // 网页邀请链接的回执要照原样核对：url 必须是本站的 /collaborate/ 链接、
       // 接口自报的 mode/scopeKind 要落回已知取值。这两项会直接显示给用户去复制，
       // 形状不对宁可不显示，也不要给出一个复制了却打不开的链接。

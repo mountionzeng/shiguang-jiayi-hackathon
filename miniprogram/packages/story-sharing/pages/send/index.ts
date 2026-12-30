@@ -7,7 +7,7 @@ import { renderBookImages, removeImageFiles } from '../../services/bookImageRend
 import { ImageLayoutMode, ImageFontSize } from '../../services/bookImageLayout';
 import { ownedBookVideoPath, readBookFilmState, type BookFilm } from '../../../../services/bookFilm';
 import { sharingHome, storySharing, invitationPath } from '../../../../services/storySharing';
-import { readSendContext, createWebInvite, revokeWebInvite, type SendContext } from '../../../../services/webShelf';
+import { readSendContext, createWebInvite, revokeWebInvite, type SendContext } from '../../services/sendContext';
 import { encodeQrPng } from '../../services/qrcode';
 
 const CANVAS_WIDTH = 750;
@@ -28,8 +28,8 @@ const loadImageInfo = (src: string) => new Promise<WechatMiniprogram.GetImageInf
  * 版本号也进这个号：内容或范围一变就是新的一次请求。服务端按 requestId 存是一次性
  * 交接，同号换了范围会被判冲突；与其拿旧号去撞，不如老老实实签一条新的。
  */
-function webInviteRequestId(storyId: string, version: number, scopeKind: string, chapterIds: number[]): string {
-  const raw = `${storyId}:${version}:${scopeKind}:${chapterIds.join(',')}`;
+function webInviteRequestId(storyId: string, version: number, scopeKind: string, chapterIds: number[], filmExportedAts: number[]): string {
+  const raw = `${storyId}:${version}:${scopeKind}:${chapterIds.join(',')}:${filmExportedAts.join(',')}`;
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
@@ -51,8 +51,11 @@ function webInviteFailureNotice(code?: string): string {
     case 'received_copy_forbidden': return '这是别人分享给你的副本，不能从这里再邀请协作者。';
     case 'web_invite_disabled': return '当前账号暂未开放网页邀请链接，请用上面的小程序码。';
     case 'payload_too_large': return '选中的内容太多，网页链接一次带不下，请少选几章。';
-    case 'invalid_scope_combination': return '这个范围组合服务端不接受，请重新选择要开放的章节。';
-    case 'invalid_chapter_scope': return '按章节开放时只能带章节，请重新选择。';
+    case 'invalid_scope_combination': return '这个范围组合服务端不接受，请重新选择要开放的章节或成片。';
+    case 'invalid_chapter_scope': return '按章节开放时只能带有效章节；平台发布稿不能和单章一起选。';
+    case 'invalid_film_scope': return '按成片开放时只能带指定成片版本，请重新选择。';
+    case 'empty_scope': return '选中的章节或成片暂时没有可分享的内容，请重新选择。';
+    case 'scope_mismatch': return '网页端已有不同范围的协作，请先在那边调整，再重新生成链接。';
     default: return '这次没有生成网页邀请链接，请稍后重试，或改用上面的小程序码。';
   }
 }
@@ -66,6 +69,11 @@ function webInviteFailureNotice(code?: string): string {
  *      `chapterId: 0`；同步落下来的本地编号可能是 `chapter-web-0`，也可能是那串摘要。
  *   2. 本地编号对不上时，用服务端刚给的 `scopes.chapters[].key` 精确匹配——
  *      同一条键才是同一个位置，同名不算。
+ *
+ * 两种真实数据形态，必须分开验（本轮模拟验收里 `[0,11,12]` 是客户端造出来的非法组合）：
+ *   - 只有平台发布草稿的故事：`scopes.chapters` 只有一条 `id: 0`，只能传 `[0]`；
+ *   - 有正文章节的故事：`scopes.chapters` 全是正整数 id，不能带 0。
+ * B 端 selectionForScope 明确拒绝 `chapterIds` 里 0 与正文章节混传（invalid_chapter_scope）。
  * 任何一条算不出来就整次拒绝：把范围猜大是越权，猜小等于白邀请一趟。
  */
 function webChapterIds(
@@ -73,8 +81,12 @@ function webChapterIds(
   scopes?: SendContext['scopes'],
 ): { ok: true; ids: number[] } | { ok: false; reason: string } {
   const byKey = new Map<string, number>();
+  const known = new Set<number>();
   for (const chapter of scopes?.chapters || []) {
-    if (typeof chapter?.key === 'string' && Number.isSafeInteger(chapter.id) && chapter.id >= 0) byKey.set(chapter.key, chapter.id);
+    if (typeof chapter?.key === 'string' && Number.isSafeInteger(chapter.id) && chapter.id >= 0) {
+      byKey.set(chapter.key, chapter.id);
+      known.add(chapter.id);
+    }
   }
   const ids: number[] = [];
   for (const localId of localIds) {
@@ -86,8 +98,52 @@ function webChapterIds(
     if (matched === undefined) return { ok: false, reason: '选中的章节里有网页端对不上号的一条，请重新选择要开放的章节。' };
     ids.push(matched);
   }
-  // 网页侧自己会去重排序，这里先排好，方便幂等号稳定。
-  return { ok: true, ids: [...new Set(ids)].sort((left, right) => left - right) };
+  const unique = [...new Set(ids)].sort((left, right) => left - right);
+  // 服务端只认它自己报过的章节号；本地凭空多出来的号不能送过去碰运气。
+  if (known.size && unique.some(id => !known.has(id)))
+    return { ok: false, reason: '选中的章节里有网页端没有的章节，请刷新后重新选择。' };
+  if (unique.includes(0) && unique.length > 1)
+    return { ok: false, reason: '这类故事只有一篇平台发布稿，不能和单章一起开放，请只选发布稿或改用网页端设置范围。' };
+  return { ok: true, ids: unique };
+}
+
+export interface WebGrantPlan {
+  scopeKind: 'full' | 'chapters' | 'films' | 'chapters_and_films';
+  chapterIds: number[];
+  filmExportedAts: number[];
+}
+/**
+ * 当前勾选的内容 → 服务端四种授权范围之一。
+ *
+ * 只有用户显式选了「按已有完整共创」才用 full；选了整本书也只按 chapters + 全部章节号，
+ * 绝不悄悄升级成 full 把原始素材和时间线一起开放。
+ */
+function webGrantPlan(
+  localIds: string[],
+  scopes: SendContext['scopes'] | undefined,
+  useFull: boolean,
+): { ok: true; plan: WebGrantPlan; description: string } | { ok: false; reason: string } {
+  if (useFull) return { ok: true, plan: { scopeKind: 'full', chapterIds: [], filmExportedAts: [] }, description: '已有的完整共创权限（含原始素材与时间线）' };
+  const chapterKeys: string[] = [], filmKeys: string[] = [];
+  for (const id of localIds) {
+    if (/^chapter-film-[1-9]\d{0,15}$/.test(id)) filmKeys.push(id);
+    else chapterKeys.push(id);
+  }
+  const mapped = chapterKeys.length ? webChapterIds(chapterKeys, scopes) : { ok: true as const, ids: [] as number[] };
+  if (!mapped.ok) return { ok: false, reason: mapped.reason };
+  const chapterIds = mapped.ids;
+  const filmExportedAts = [...new Set(filmKeys.map(key => Number(key.slice('chapter-film-'.length))))].sort((a, b) => a - b);
+  const knownFilms = new Set((scopes?.films || []).map(film => film.createdAt));
+  if (filmExportedAts.some(at => !knownFilms.has(at)))
+    return { ok: false, reason: '选中的成片版本网页端已经读不到，请重新进入再选。' };
+  if (!chapterIds.length && !filmExportedAts.length) return { ok: false, reason: '请先选择要开放的章节或成片版本。' };
+  const scopeKind: WebGrantPlan['scopeKind'] = chapterIds.length && filmExportedAts.length ? 'chapters_and_films'
+    : filmExportedAts.length ? 'films' : 'chapters';
+  const description = [
+    chapterIds.length ? (chapterIds.includes(0) ? '平台发布稿' : `${chapterIds.length} 章`) : '',
+    filmExportedAts.length ? `${filmExportedAts.length} 部成片` : '',
+  ].filter(Boolean).join(' · ');
+  return { ok: true, plan: { scopeKind, chapterIds, filmExportedAts }, description };
 }
 function lines(ctx: WechatMiniprogram.CanvasContext, text: string, maxWidth: number) {
   const result: string[] = [];
@@ -102,6 +158,11 @@ function lines(ctx: WechatMiniprogram.CanvasContext, text: string, maxWidth: num
   return result;
 }
 const scopeLabel = (scope: SendScope) => (scope === 'book' ? '整本书' : scope === 'chapters' ? '选中章节' : '精选摘录');
+const filmVersionLabel = (at: number) => {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? '指定版本'
+    : `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
 
 /**
  * 目录、正文、成片共用的唯一发送卡片页。
@@ -114,12 +175,14 @@ Page({
     loading: false, exportBusy: false, albumSaving: false,
     exportAvailable: false, capabilityKnown: false,
     layout: 'pages' as ImageLayoutMode, fontSize: 32 as ImageFontSize,
-    notice: '', title: '', coverUrl: '', coverNotice: '', sourceView: 'contents' as 'contents' | 'chapter',
+    notice: '', title: '', coverUrl: '', coverNotice: '', sourceView: 'contents' as 'contents' | 'chapter' | 'film',
     mode: 'invite' as 'invite' | 'card',
     scope: 'book' as SendScope, scopeOptions: [] as Array<{ value: SendScope; label: string }>,
     // WXML 不能调用方法，派生状态必须以数据字段暴露给视图。
     effective: 'book' as SendScope, locked: false,
-    chapters: [] as Array<SendChapter & { checked: boolean }>, selectedCount: 0, characterCount: 0,
+    chapters: [] as Array<SendChapter & { checked: boolean; isFilm?: boolean; detail?: string }>, selectedCount: 0, characterCount: 0,
+    // 勾选结果对应的服务端授权范围；整本书只是 chapters + 全部章节号，不会变成 full。
+    grantKind: '', fullAvailable: false, useFull: false,
     excerpt: '', useExcerpt: false, excerptTeaser: '', excerptOverflow: false,
     track: 'private' as 'private' | 'public',
     inviteeName: '', relation: '朋友', relationOptions: ['家人', '朋友'],
@@ -134,6 +197,8 @@ Page({
     filmAvailable: false, filmBusy: false, filmNotice: '', filmReady: false,
   },
   expected: undefined as SendVersion | undefined,
+  /** 书架直接打开的视频没有本地书稿版本，发送页改用网页端核验出的范围。 */
+  filmStoryId: '', exportedAt: 0,
   snapshot: undefined as SendSnapshot | undefined,
   familyId: '', preparedInvitationAvailable: false, invitationId: '',
   /** 刚签发的那条网页邀请链接：撤销要用它自己的 id 与 ref，不靠外面再查一次。 */
@@ -146,13 +211,17 @@ Page({
   descriptor: undefined as BookExportDescriptor | undefined,
   renderTask: undefined as Promise<string[]> | undefined,
   albumSaveTimeoutMs: 15000,
-  onLoad(options: { storyId?: string; revisionId?: string; version?: string; sourceView?: string; chapterId?: string; excerpt?: string; mode?: string } = {}) {
+  onLoad(options: { storyId?: string; revisionId?: string; version?: string; sourceView?: string; chapterId?: string; excerpt?: string; exportedAt?: string; mode?: string } = {}) {
     const version = Number(options.version);
     if (options.storyId && options.revisionId && Number.isSafeInteger(version) && version >= 1) {
       this.expected = { storyId: options.storyId, revisionId: options.revisionId, version };
     }
-    const sourceView = options.sourceView === 'chapter' ? 'chapter' : 'contents';
-    const scope: SendScope = sourceView === 'chapter' ? 'chapters' : 'book';
+    const exportedAt = Number(options.exportedAt);
+    this.filmStoryId = options.sourceView === 'film' && options.storyId ? options.storyId : '';
+    this.exportedAt = Number.isSafeInteger(exportedAt) && exportedAt > 0 ? exportedAt : 0;
+    const sourceView = options.sourceView === 'chapter' ? 'chapter' : options.sourceView === 'film' ? 'film' : 'contents';
+    // 看成片进来默认只勾这一版成片；看目录/正文进来默认按文章章节。
+    const scope: SendScope = sourceView === 'contents' ? 'book' : 'chapters';
     // 从正文带进来的选中文字只作摘录候选，不自动扩大范围。
     const staged = options.excerpt ? decodeURIComponent(options.excerpt) : '';
     const teaser = Array.from(staged).slice(0, 40).join('');
@@ -168,7 +237,8 @@ Page({
     this.film = undefined; this.filmEpoch++; this.sendContext = undefined;
     this.setData({ loading: false, exportBusy: false, albumSaving: false, locked: false, effective: 'book',
       exportAvailable: false, capabilityKnown: false, title: '', coverUrl: '', coverNotice: '',
-      chapters: [], selectedCount: 0, characterCount: 0, inviteBusy: false, inviteNotice: '',
+      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', fullAvailable: false, useFull: false,
+      inviteBusy: false, inviteNotice: '',
       shareReady: false, qrImagePath: '', codeNotice: '', familyShareReady: false, familyCardImageUrl: '',
       webLinkReady: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false,
       webLinkAvailable: false,
@@ -179,12 +249,29 @@ Page({
     const epoch = ++this.epoch;
     const finishDisplay = startPerformanceMeasure('book.send-display');
     this.snapshot = undefined; this.film = undefined; this.resetImages();
-    this.data.scope = this.data.sourceView === 'chapter' ? 'chapters' : 'book';
+    this.data.scope = this.data.sourceView === 'contents' ? 'book' : 'chapters';
     this.setData({ loading: true, locked: true, exportAvailable: false, capabilityKnown: false, notice: '', title: '', coverUrl: '', coverNotice: '',
-      chapters: [], selectedCount: 0, characterCount: 0, inviteNotice: '', shareReady: false, qrImagePath: '', codeNotice: '',
+      chapters: [], selectedCount: 0, characterCount: 0, grantKind: '', fullAvailable: false, useFull: false,
+      inviteNotice: '', shareReady: false, qrImagePath: '', codeNotice: '',
       filmAvailable: false, filmBusy: false, filmNotice: '' });
     try {
-      if (!this.expected) throw new Error('请从书稿的“发送”重新进入');
+      if (!this.expected && !this.filmStoryId) throw new Error('请从书稿的“发送”重新进入');
+      if (!this.expected) {
+        // 书架直接打开的视频没有本地书稿版本：范围和标题都以网页端核验结果为准。
+        const context = await readSendContext(this.filmStoryId, 'film', this.exportedAt ? { exportedAt: this.exportedAt } : {});
+        if (this.hidden || epoch !== this.epoch) return;
+        if (!context?.linked || !context.actions?.webInviteLink) throw new Error('暂时无法核验这个故事在网页端的内容，请重新进入');
+        this.sendContext = context;
+        const snapshot: SendSnapshot = {
+          storyId: this.filmStoryId, revisionId: '', version: 0, accountScope: '',
+          title: context.title || '这段故事', coverImageId: '', chapters: [],
+        };
+        this.snapshot = snapshot;
+        this.setData({ title: snapshot.title, webLinkAvailable: Boolean(context.actions.webInviteLink.available) });
+        this.applyServerScopes(context, epoch);
+        void this.checkInvitationCapability(epoch);
+        return;
+      }
       const staged = takeStagedSendSnapshot(this.expected, cachedAccountScope());
       if (staged) this.setData({ title: staged.title, chapters: staged.chapters.map(chapter => ({ ...chapter, checked: false })) }, () => {
         if (!this.hidden && epoch === this.epoch) finishDisplay('ok', { route: 'local' });
@@ -256,6 +343,17 @@ Page({
     this.setData({ useExcerpt: !this.data.useExcerpt, notice: '', inviteNotice: '', qrImagePath: '' });
     this.updateSelection();
   },
+  /**
+   * 「已有完整共创」是一个显式选择，默认永远关着。
+   * 只有网页端确实报过 full 协作时才出现；勾上会连带开放原始素材与时间线，
+   * 所以必须用户自己点，绝不因为选了「整本书」就默认替他打开。
+   */
+  chooseFull() {
+    if (this.busy() || !this.data.fullAvailable) return;
+    this.resetImages();
+    this.syncView({ useFull: !this.data.useFull, notice: '', codeNotice: '' });
+    this.updateSelection();
+  },
   chooseTrack(event: WechatMiniprogram.TouchEvent) {
     if (this.busy()) return;
     const track = event.currentTarget.dataset.track;
@@ -289,11 +387,24 @@ Page({
     return selectSendText(this.snapshot, { scope, chapterIds: this.data.chapters.filter(chapter => chapter.checked).map(chapter => chapter.id),
       textChapterId: '', text: '' });
   },
+  /**
+   * 真正要授权出去的内容键：文章章节与成片版本共用一份勾选列表。
+   * 「整本书」只代表全部文章章节，成片仍要单独勾，绝不顺带把成片也算进去。
+   */
+  grantedIds(): string[] {
+    if (this.data.useFull) return [];
+    const rows = this.data.chapters;
+    if (this.data.scope === 'book')
+      return [...rows.filter(row => !row.isFilm).map(row => row.id), ...rows.filter(row => row.isFilm && row.checked).map(row => row.id)];
+    if (this.effectiveScope() === 'text') { const chapter = this.selected()[0]; return chapter ? [chapter.id] : []; }
+    return rows.filter(row => row.checked).map(row => row.id);
+  },
   updateSelection() {
     const selected = this.selected();
     const preview = this.previewCopy(selected);
+    const plan = webGrantPlan(this.grantedIds(), this.sendContext?.scopes, this.data.useFull);
     this.syncView({ selectedCount: selected.length, characterCount: selected.reduce((sum, chapter) => sum + chapter.characterCount, 0),
-      ...preview });
+      grantKind: plan.ok ? plan.plan.scopeKind : '', ...preview });
   },
   /** 卡片预览只渲染已授权内容；展示图模式绝不出现码或链接。 */
   previewCopy(selected: SendChapter[]) {
@@ -338,16 +449,48 @@ Page({
   async resolveSendContext(epoch: number) {
     const snapshot = this.snapshot;
     if (!snapshot) return;
-    const view = this.data.sourceView === 'chapter' ? 'chapter' : 'contents';
+    const view = this.data.sourceView === 'chapter' ? 'chapter' : this.data.sourceView === 'film' ? 'film' : 'contents';
     try {
-      const context = await readSendContext(snapshot.storyId, view, {});
+      const context = await readSendContext(snapshot.storyId, view,
+        this.data.sourceView === 'film' && this.exportedAt ? { exportedAt: this.exportedAt } : {});
       if (this.hidden || this.epoch !== epoch) return;
       this.sendContext = context || undefined;
       const link = context?.actions?.webInviteLink;
       this.setData({ webLinkAvailable: Boolean(link?.available), codeNotice: '' });
+      if (context) this.applyServerScopes(context, epoch);
     } catch {
       if (!this.hidden && this.epoch === epoch) this.setData({ webLinkAvailable: false });
     }
+  },
+  /**
+   * 网页端核验出的「文章章节 + 成片版本」补进同一份勾选列表。
+   * 两条来源都以服务端给的 key 为准，绝不用书名、镜号或顺序猜一个位置。
+   */
+  applyServerScopes(context: SendContext, epoch: number) {
+    if (this.hidden || this.epoch !== epoch || !this.snapshot) return;
+    const existing = new Map(this.data.chapters.map(row => [row.id, row]));
+    const chapterRows: Array<SendChapter & { checked: boolean; isFilm: boolean; detail: string }> =
+      (context.scopes?.chapters || []).map(chapter => ({
+        id: chapter.key, title: chapter.title || '未命名章节', text: '', characterCount: 0,
+        checked: existing.get(chapter.key)?.checked ?? (this.data.sourceView === 'contents'),
+        isFilm: false, detail: chapter.id === 0 ? '平台发布稿' : '正文章节',
+      }));
+    const filmRows: Array<SendChapter & { checked: boolean; isFilm: boolean; detail: string }> =
+      (context.scopes?.films || []).map((film, index) => ({
+        id: film.key, title: '成片 · ' + filmVersionLabel(film.createdAt), text: '', characterCount: 0,
+        checked: this.data.sourceView === 'film' && (this.exportedAt ? film.createdAt === this.exportedAt : index === 0),
+        isFilm: true, detail: film.editable ? '指定成片 · 可再剪辑' : '指定成片',
+      }));
+    // 本地已有、网页端这次没报的章节保留可勾选；建链时会按网页端的号再校验一次。
+    for (const row of existing.values())
+      if (!row.isFilm && !chapterRows.some(item => item.id === row.id))
+        chapterRows.push({ id: row.id, title: row.title, text: row.text, characterCount: row.characterCount,
+          checked: row.checked, isFilm: false, detail: row.detail || '正文章节' });
+    const rows = [...chapterRows, ...filmRows];
+    this.snapshot!.chapters = rows.map(row => ({ id: row.id, title: row.title, text: row.text, characterCount: row.characterCount }));
+    const fullAvailable = (context.collaborators || []).some(item => item.scopeKind === 'full');
+    this.setData({ chapters: rows, fullAvailable });
+    this.updateSelection();
   },
   /** 成片：只读当前版本，只用于准备转发；正文改动仍回到书稿成片区。 */
   async resolveFilm(epoch: number) {
@@ -394,8 +537,9 @@ Page({
     if (this.data.mode !== 'invite' || !this.snapshot) return;
     const scope = this.effectiveScope();
     if (scope === 'text') { this.setData({ inviteNotice: '邀请一起创作按整章授权。想分享选段，请改用「分享展示图」。' }); return; }
-    const chapterIds = this.selected().map(chapter => chapter.id);
-    if (!chapterIds.length) { this.setData({ inviteNotice: '请先选择要开放的章节。' }); return; }
+    // 章节与指定成片共用一份勾选：网页书稿里成片也是一条本地章节键，能一起授权。
+    const chapterIds = this.grantedIds();
+    if (!chapterIds.length) { this.setData({ inviteNotice: '请先选择要开放的章节或成片版本。' }); return; }
     const name = this.data.inviteeName.trim();
     if (!name) { this.setData({ inviteNotice: '请写下怎么称呼这位亲友。' }); return; }
     const publicTrack = this.data.track === 'public';
@@ -550,10 +694,12 @@ Page({
    *      一律不发网页链接，只用带审批的小程序码——绝不退回成一条无需审批的链接。
    *      注意 supportsPublicApproval 说的是「这条链接能不能承载审批」，是给公开档
    *      判的；它恒为 false 并不代表链接本身不能用，私发档照样发得出去。
-   *   3. 「整本书」不做成 full。full 在网页侧等于连原始素材和时间线一起开放，
-   *      比用户勾的「整本书」大得多。这里收成 chapters + 全部章节号，开放面与
-   *      小程序里勾的完全一致，不悄悄多给。
-   *   4. 服务端说不可用、或签发失败时如实说明，绝不复制一个打不开的地址。
+   *   3. 章节与成片共用一份勾选列表，四种范围按服务端规则换算：只勾章节 → chapters，
+   *      只勾成片 → films，两者都勾 → chapters_and_films。平台发布稿的 chapterId 0
+   *      不能和正文章节混传（B 端 selectionForScope 会判 invalid_chapter_scope）。
+   *   4. 「整本书」只等于全部文章章节，绝不做成 full。full 会连原始素材和时间线
+   *      一起开放，只有用户看到「已有完整共创」并显式点开时才用，默认永远关着。
+   *   5. 服务端说不可用、或签发失败时如实说明，绝不复制一个打不开的地址。
    */
   async copyWebLink() {
     const link = this.sendContext?.actions?.webInviteLink;
@@ -567,19 +713,13 @@ Page({
       this.setData({ codeNotice: '公开发布需要你确认才能加入，网页链接做不到这一点；请用上面的小程序码发布。' });
       return;
     }
-    const scope = this.effectiveScope();
-    if (scope === 'text') { this.setData({ codeNotice: '网页邀请按章节开放。想分享选段，请改用「分享展示图」。' }); return; }
-    const localIds = this.selected().map(chapter => chapter.id);
-    if (!localIds.length) { this.setData({ codeNotice: '请先选择要开放的章节。' }); return; }
+    if (this.effectiveScope() === 'text') { this.setData({ codeNotice: '网页邀请按章节或成片开放。想分享选段，请改用「分享展示图」。' }); return; }
     const ref = this.sendContext?.ref;
     if (!ref) { this.setData({ codeNotice: '暂时拿不到这个故事在网页端的编号，请重新进入。' }); return; }
-    const mapped = webChapterIds(localIds, this.sendContext?.scopes);
-    if (!mapped.ok) { this.setData({ codeNotice: mapped.reason }); return; }
-    const granted = mapped.ids;
-    if (!granted.length) { this.setData({ codeNotice: '这本书在网页端还没有可开放的章节，请先同步后再试。' }); return; }
-    // 只开 webInviteLink 明确能承载的两种范围：整本 = 全部章节，局部 = 勾中的章节。
-    // films / chapters_and_films 在这里不出现——这页没有成片授权入口，凭空造一个会越权。
-    const scopeKind = 'chapters';
+    const decided = webGrantPlan(this.grantedIds(), this.sendContext?.scopes, this.data.useFull);
+    if (!decided.ok) { this.setData({ codeNotice: decided.reason }); return; }
+    const plan = decided.plan;
+    const scopeKind = plan.scopeKind;
     const epoch = this.epoch, snapshot = this.snapshot;
     const active = () => !this.hidden && this.epoch === epoch && this.snapshot === snapshot;
     this.syncView({ webLinkBusy: true, codeNotice: '正在生成网页邀请链接…' });
@@ -594,8 +734,14 @@ Page({
         if (!active()) return;
         this.webInviteId = ''; this.webInviteRef = '';
       }
-      const result = await createWebInvite(ref, { mode: 'edit', scopeKind, chapterIds: granted,
-        requestId: webInviteRequestId(snapshot.storyId, snapshot.version, scopeKind, granted) });
+      const result = await createWebInvite(ref, {
+        mode: 'edit', scopeKind,
+        ...(scopeKind === 'full' ? {} : {
+          ...(plan.chapterIds.length ? { chapterIds: plan.chapterIds } : {}),
+          ...(plan.filmExportedAts.length ? { filmExportedAts: plan.filmExportedAts } : {}),
+        }),
+        requestId: webInviteRequestId(snapshot.storyId, snapshot.version, scopeKind, plan.chapterIds, plan.filmExportedAts),
+      });
       if (!active()) return;
       if (result.status !== 'ok' || !result.url || !result.id) {
         this.setData({ codeNotice: result.message || webInviteFailureNotice(result.error) });
@@ -607,15 +753,14 @@ Page({
       if (!active()) return;
       await new Promise<void>(resolve => wx.setClipboardData({ data: result.url!, success: () => resolve(), fail: () => resolve() }));
       if (!active()) return;
-      // 说清这条链接到底开了什么：整本还是几章、能不能改、有没有视频素材。
-      const opened = granted.length === (this.sendContext?.scopes?.chapters?.length || 0)
-        ? '整本书' : `选中的 ${granted.length} 章`;
+      // 说清这条链接到底开了什么：几章、几部成片、有没有连原始素材一起开放。
+      const material = scopeKind === 'full' ? '；这会连原始素材与时间线一起开放。' : '；不含原始素材与时间线。';
       this.setData({ webLinkUrl: result.url, webLinkQrPath: qrPath, webLinkReady: true,
         // 新链接签的就是当前这次选择，旧的「范围已改」提示必须同时清掉：
         // 留着会让用户以为手上这条还是旧范围，白撤一条好链接。
         webLinkStale: false,
         codeNotice: (previousLive ? '上一条网页链接没能撤销，可能还在生效，请再撤一次。' : '')
-          + `网页邀请链接已复制，开放${opened}共创。对方在电脑上打开即可一起写，不含原始素材与时间线。` });
+          + `网页邀请链接已复制，开放${decided.description}共创。对方在电脑上打开即可一起写${material}` });
     } catch (error) {
       if (active()) this.setData({ codeNotice: error instanceof Error ? error.message : '暂时无法生成网页邀请链接。' });
     } finally { if (active()) this.syncView({ webLinkBusy: false }); }
@@ -652,8 +797,11 @@ Page({
   },
 });
 
-function scopeOptionsFor(sourceView: 'contents' | 'chapter'): Array<{ value: SendScope; label: string }> {
-  return sourceView === 'chapter'
-    ? [{ value: 'chapters', label: '当前章' }, { value: 'book', label: '整本书' }, { value: 'text', label: '精选摘录' }]
-    : [{ value: 'book', label: '整本书' }, { value: 'chapters', label: '选章节' }];
+function scopeOptionsFor(sourceView: 'contents' | 'chapter' | 'film'): Array<{ value: SendScope; label: string }> {
+  if (sourceView === 'chapter')
+    return [{ value: 'chapters', label: '当前章' }, { value: 'book', label: '整本书' }, { value: 'text', label: '精选摘录' }];
+  if (sourceView === 'film')
+    // 从成片进来：默认只勾这一版成片；想一起给文章章节，切到「选内容」勾即可。
+    return [{ value: 'chapters', label: '选内容' }, { value: 'book', label: '整本书' }];
+  return [{ value: 'book', label: '整本书' }, { value: 'chapters', label: '选章节' }];
 }

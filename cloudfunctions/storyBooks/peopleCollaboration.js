@@ -95,6 +95,141 @@ async function webGrantWatermark(repo, options, input) {
 }
 
 const WEB_STORY_REF = /^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/;
+const WEB_SUBJECT = /^shiguang:[a-f0-9]{64}$/;
+const RELATION_ID = /^[a-f0-9]{64}$/;
+const SCOPE_KINDS = ['full', 'chapters', 'films', 'chapters_and_films'];
+
+/**
+ * 网页协作者的关系键：只由「服务端签发的 storyId + 可信派生的 peerSubject」算出来。
+ * 不含姓名、头像、书名或邮箱，也绝不是按这些猜出来的账号。它只是给小程序端一个
+ * 稳定的句柄，网页侧身份本身永远不离开云函数。
+ */
+function relationIdFor(storyId, peerSubject) {
+  return crypto.createHash('sha256').update(`web-collab-relation:${storyId}:${peerSubject}`).digest('hex');
+}
+
+/** 把整书核验结果折算成一条可管理的关系；只认可信 subject 派生出的关系键。 */
+async function webRelationFor(options, storyId, relationId, ownerOpenid) {
+  if (!RELATION_ID.test(relationId || '') || !WEB_STORY_REF.test(storyId || '')) return null;
+  const list = await webStoryCollaborators(options, storyId, ownerOpenid);
+  for (const item of list) {
+    if (!WEB_SUBJECT.test(item?.peerSubject || '') || item.state === 'pending_web_login') continue;
+    if (relationIdFor(storyId, item.peerSubject) === relationId)
+      return { peerSubject: item.peerSubject, item };
+  }
+  return null;
+}
+
+/** 只把展示需要的字段投给小程序；threadId / handoffId / copyRef / peerSubject 一概不出云函数。 */
+function webCollaboratorView(item, relationId) {
+  const prefs = item?.preferences;
+  const side = value => ({ push: value?.push === true, receive: value?.receive === true });
+  return {
+    relationId,
+    authorName: typeof item?.authorName === 'string' && item.authorName ? item.authorName : '朋友',
+    scopeKind: SCOPE_KINDS.includes(item?.scopeKind) ? item.scopeKind : '',
+    grantedChapterIds: Array.isArray(item?.grantedChapterIds) ? item.grantedChapterIds : [],
+    grantedFilmExportedAts: Array.isArray(item?.grantedFilmExportedAts) ? item.grantedFilmExportedAts : [],
+    hasVideoAccess: item?.hasVideoAccess === true,
+    hasRawMaterialAccess: item?.hasRawMaterialAccess === true,
+    role: item?.role === 'author' ? 'author' : 'reader',
+    state: typeof item?.state === 'string' ? item.state : '',
+    grantVersion: Number.isSafeInteger(item?.grantVersion) && item.grantVersion > 0 ? item.grantVersion : 0,
+    grantState: item?.grantState === 'revoked' ? 'revoked' : item?.grantState === 'active' ? 'active' : '',
+    preferences: prefs && typeof prefs === 'object'
+      ? { owner: side(prefs.owner), friend: side(prefs.friend || prefs.peer) } : null,
+  };
+}
+
+/** 与 B 端 validateScopeRequest 同口径：四种范围，组合不对就地拒绝，不猜一个近似范围。 */
+function validateWebScope(input) {
+  const scopeKind = input?.scopeKind;
+  if (!SCOPE_KINDS.includes(scopeKind)) return { ok: false, code: 'invalid_scope_combination', reason: '请选择要开放的章节或成片。' };
+  const ids = value => Array.isArray(value) && value.every(n => Number.isSafeInteger(n) && n >= 0);
+  const chapters = input?.chapterIds, films = input?.filmExportedAts;
+  if (chapters !== undefined && !ids(chapters)) return { ok: false, code: 'invalid_chapter_scope', reason: '章节编号不对，请刷新后重新选择。' };
+  if (films !== undefined && !ids(films)) return { ok: false, code: 'invalid_film_scope', reason: '成片编号不对，请刷新后重新选择。' };
+  const hasChapters = Array.isArray(chapters) && chapters.length > 0, hasFilms = Array.isArray(films) && films.length > 0;
+  if (scopeKind === 'full' && (chapters !== undefined || films !== undefined))
+    return { ok: false, code: 'invalid_scope_combination', reason: '整本共创不用再单独选章节或成片。' };
+  if (scopeKind === 'chapters' && (!hasChapters || films !== undefined))
+    return { ok: false, code: 'invalid_chapter_scope', reason: '只开放章节时请只选章节。' };
+  if (scopeKind === 'films' && (!hasFilms || chapters !== undefined))
+    return { ok: false, code: 'invalid_film_scope', reason: '只开放成片时请只选成片。' };
+  if (scopeKind === 'chapters_and_films' && (!hasChapters || !hasFilms))
+    return { ok: false, code: 'invalid_scope_combination', reason: '章节和成片都要选到。' };
+  if (Array.isArray(chapters) && chapters.includes(0) && chapters.length > 1)
+    return { ok: false, code: 'invalid_chapter_scope', reason: '平台发布草稿不能和正文章节一起开放。' };
+  return { ok: true, scopeKind, chapterIds: chapters, filmExportedAts: films };
+}
+
+/**
+ * 确认「本地最新有效授权及用户意图」：客户端必须把它打开详情时看到的网页水位带回来。
+ * 对不上就说明这期间对方或网页端改过，旧意图不能再拿去改权，避免恢复已撤销或缩小的范围。
+ */
+function webIntentMatches(view, expectedVersion) {
+  if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion !== view.grantVersion)
+    return { ok: false, code: 'stale_grant_version', reason: '这期间网页上的权限已经变过了，请刷新后再改。' };
+  return { ok: true };
+}
+
+function webCallError(error) {
+  const code = typeof error?.code === 'string' ? error.code : 'unavailable';
+  return { ok: false, code, reason: error instanceof Error ? error.message : '网页协作暂时无法同步，请稍后重试。' };
+}
+
+function webCallContext(options, ownerOpenid) {
+  return { APPID: options.bootstrapAppId, OPENID: ownerOpenid };
+}
+
+/** 查这条网页协作关系的最新状态（小程序「查看更新」用）。 */
+async function webCollaboratorDetail(options, storyId, relationId, ownerOpenid) {
+  const found = await webRelationFor(options, storyId, relationId, ownerOpenid);
+  if (!found) return { ok: false, code: 'relation_unavailable', reason: '这条协作关系已经对不上了，请刷新人物名单。' };
+  return { ok: true, relation: webCollaboratorView(found.item, relationId) };
+}
+
+/** 改权/缩权：只改用户刚选的范围，版本号在已确认的当前水位之上递增。 */
+async function webCollaboratorSetAccess(options, storyId, relationId, ownerOpenid, input) {
+  const scope = validateWebScope(input);
+  if (!scope.ok) return scope;
+  const found = await webRelationFor(options, storyId, relationId, ownerOpenid);
+  if (!found) return { ok: false, code: 'relation_unavailable', reason: '这条协作关系已经对不上了，请刷新人物名单。' };
+  const view = webCollaboratorView(found.item, relationId);
+  const intent = webIntentMatches(view, input.expectedVersion);
+  if (!intent.ok) return intent;
+  if (view.state !== 'active' || view.role !== 'author' || view.grantState === 'revoked')
+    return { ok: false, code: 'read_only_grant', reason: '这条协作已经不是可编辑的作者关系，只能移除。' };
+  const grantVersion = view.grantVersion + 1;
+  try {
+    const result = await options.syncCollaboration(webCallContext(options, ownerOpenid), {
+      storyId, peerSubject: found.peerSubject, invitationId: relationId,
+      invitationStatus: 'approved', role: 'author', scopeKind: scope.scopeKind,
+      ...(scope.chapterIds !== undefined ? { chapterIds: scope.chapterIds } : {}),
+      ...(scope.filmExportedAts !== undefined ? { filmExportedAts: scope.filmExportedAts } : {}),
+      allowScopeUpdate: true, grantVersion,
+    });
+    return { ok: true, grantVersion, relation: { ...view, scopeKind: scope.scopeKind,
+      grantedChapterIds: Array.isArray(scope.chapterIds) ? scope.chapterIds : [],
+      grantedFilmExportedAts: Array.isArray(scope.filmExportedAts) ? scope.filmExportedAts : [],
+      grantState: 'active' }, result: { state: result?.state, scopeUpdated: result?.scopeUpdated } };
+  } catch (error) { return webCallError(error); }
+}
+
+/** 撤权：同样先验身份与意图，再用同一个关系键精准撤，不误伤共用二维码的其他协作者。 */
+async function webCollaboratorRevoke(options, storyId, relationId, ownerOpenid, input) {
+  const found = await webRelationFor(options, storyId, relationId, ownerOpenid);
+  if (!found) return { ok: false, code: 'relation_unavailable', reason: '这条协作关系已经对不上了，请刷新人物名单。' };
+  const view = webCollaboratorView(found.item, relationId);
+  const intent = webIntentMatches(view, input?.expectedVersion);
+  if (!intent.ok) return intent;
+  const grantVersion = view.grantVersion + 1;
+  try {
+    const result = await options.revokeCollaboration(webCallContext(options, ownerOpenid),
+      storyId, found.peerSubject, relationId, { reason: 'revoked', grantVersion });
+    return { ok: true, grantVersion, alreadyRevoked: result?.alreadyRevoked === true };
+  } catch (error) { return webCallError(error); }
+}
 
 /**
  * 读一次这个故事在网页端的全部协作者。读不到就返回空数组。
@@ -176,6 +311,9 @@ async function listWebOnlyCollaborators(repo, options, storyId, roster, ownerOpe
     const peerSubject = typeof item.peerSubject === 'string' ? item.peerSubject : '';
     // 能对到本地邀请的交给 annotateWebPending 标「网页已协作」，这里不重复报一遍。
     if (peerSubject && localSubjects.has(peerSubject)) continue;
+    // 身份可靠才给关系键：peerSubject 必须是可信派生的 shiguang:<64hex>，且不是待登录状态。
+    // 关系键只是句柄，网页侧身份原文仍不出云函数；对不上的人保持只读并说清原因。
+    const canManage = WEB_SUBJECT.test(peerSubject) && item.state !== 'pending_web_login';
     rows.push({
       authorName: typeof item.authorName === 'string' && item.authorName ? item.authorName : '朋友',
       scopeKind: typeof item.scopeKind === 'string' ? item.scopeKind : '',
@@ -185,6 +323,14 @@ async function listWebOnlyCollaborators(repo, options, storyId, roster, ownerOpe
       hasRawMaterialAccess: item.hasRawMaterialAccess === true,
       // 「还没登录网页」是待确认状态，界面要能说清，不能当成正常协作者。
       pendingWebLogin: item.state === 'pending_web_login' || !peerSubject,
+      manageable: canManage,
+      ...(canManage ? { relationId: relationIdFor(storyId, peerSubject) } : {
+        readOnlyReason: peerSubject ? '对方还在等待登录网页，暂时不能在这里改权限。'
+          : '对方还没登录网页，身份暂时对不上；等他登录后就能在这里管理。',
+      }),
+      role: item.role === 'author' ? 'author' : 'reader',
+      grantVersion: Number.isSafeInteger(item.grantVersion) && item.grantVersion > 0 ? item.grantVersion : 0,
+      grantState: item.grantState === 'revoked' ? 'revoked' : item.grantState === 'active' ? 'active' : '',
     });
   }
   return rows.slice(0, 50);
@@ -217,4 +363,7 @@ async function webRevokeRequest(repo, options, input) {
   }
 }
 
-module.exports = { peerSubjectFor, subjectFor, webCollaborationRequest, webRevokeRequest, webGrantWatermark, inspectWebCollaborators, listWebOnlyCollaborators, webStoryCollaborators };
+module.exports = { peerSubjectFor, subjectFor, webCollaborationRequest, webRevokeRequest, webGrantWatermark,
+  inspectWebCollaborators, listWebOnlyCollaborators, webStoryCollaborators,
+  relationIdFor, webRelationFor, webCollaboratorView, validateWebScope,
+  webCollaboratorDetail, webCollaboratorSetAccess, webCollaboratorRevoke };

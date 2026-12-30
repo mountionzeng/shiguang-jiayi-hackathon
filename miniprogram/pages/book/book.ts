@@ -1,6 +1,6 @@
 import { friendlyWebError, isWebWork, webRefOf, workPath } from "../../services/webShelf";
 import { ensureWebWorkSynced, pullWebWorkUpdates, pushChapterToWeb } from "../../services/webWorkSync";
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage, requestArticleDraft } from "../../services/articleConversation";
@@ -114,7 +114,7 @@ Page({
   data: {
     mailboxBookMode: false, mailboxBook: null as MailboxBook | null, mailboxBookError: "",
     mailboxChapterIndex: -1, bookFilmOpen: false, bookFilmLoading: false, bookFilmError: "",
-    bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "", forwardedFilm: false, directVideo: false,
+    bookFilmShareProof: "", forwardedFilm: false, directVideo: false,
     mailboxCover: null as { title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
     mailboxScrollTarget: "",
     filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
@@ -575,25 +575,42 @@ Page({
       else await this.openChapterDeliveryClaimLink();
     } finally { if (!this.unloaded) this.setData({ articleSending: false }); }
   },
-  /** 目录页与章节页共用的入口：先保存与同步，再带上下文跳发送卡片。 */
+  /**
+   * 目录页、章节页与成片页共用的唯一入口：先保存与同步，再带上下文跳发送卡片。
+   * 成片是这本书的另一个版本，所以看的是哪一版只决定发送页的默认范围，
+   * 绝不因为「在看视频」就另开一条转发通道。书架直接打开的视频也走这里。
+   */
   async openSendCard() {
-    if (this.data.protectedCopy || this.data.preparingSend || !this.data.draft || !['contents', 'chapter'].includes(this.data.view) || this.data.panel) return;
-    const view = this.data.view, chapterId = this.activeChapterId;
+    if (this.data.preparingSend || this.data.panel) return;
+    // 收到的成片是别人的独立副本，不能从这里再发起共创（网页侧同样会拒）。
+    if (this.data.forwardedFilm) { this.setData({ saveNotice: '这是好友分享的视频，不能从这里发起共创邀请。' }); return; }
+    const filmMode = this.data.bookFilmOpen;
+    if (!filmMode && (this.data.protectedCopy || !this.data.draft || !['contents', 'chapter'].includes(this.data.view))) return;
+    const view = filmMode ? 'film' : this.data.view, chapterId = this.activeChapterId;
     const epoch = ++this.sendEpoch;
     this.setData({ preparingSend: true, moreOpen: false, moreSection: '' });
     try {
-      if (!await this.finishEditing() || this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
-      if (!await this.allArticlesSynced()) return;
-      if (this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
-      const story = this.story;
-      if (!story || story.sourcePolicyRequired || !this.data.savedRevisionId || !Number.isSafeInteger(story.version) || (story.version || 0) < 1) {
-        this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return;
+      // 成片是已经导出的版本，不牵涉正在编辑的正文，不需要先收尾正文草稿。
+      if (!filmMode) {
+        if (!await this.finishEditing() || this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
+        if (!await this.allArticlesSynced()) return;
+        if (this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
       }
-      // 正文里选中的文字只作摘录候选；正文默认当前章，目录默认整书。
-      const excerpt = view === 'chapter' ? (this.data.excerptText || '').trim() : '';
-      const url = '/packages/story-sharing/pages/send/index?storyId=' + encodeURIComponent(story.id)
-        + '&revisionId=' + encodeURIComponent(this.data.savedRevisionId) + '&version=' + story.version
-        + '&sourceView=' + view + (view === 'chapter' && chapterId ? '&chapterId=' + encodeURIComponent(chapterId) : '')
+      const story = this.story;
+      const hasManuscript = !!story && !story.sourcePolicyRequired && !!this.data.savedRevisionId &&
+        Number.isSafeInteger(story.version) && (story.version || 0) >= 1;
+      if (!filmMode && !hasManuscript) { this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return; }
+      // 书架直接打开的视频只有 storyId，没有当前书稿版本；发送页改用网页端核验出的范围。
+      const storyId = filmMode ? this.data.storyId : story!.id;
+      if (!storyId) { this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return; }
+      // 正文里选中的文字只作摘录候选；正文默认当前章，目录默认整书，成片默认该版成片。
+      const excerpt = !filmMode && view === 'chapter' ? (this.data.excerptText || '').trim() : '';
+      const exportedAt = filmMode && Number.isSafeInteger(this.data.bookFilm?.exportedAt) ? this.data.bookFilm!.exportedAt : undefined;
+      const url = '/packages/story-sharing/pages/send/index?storyId=' + encodeURIComponent(storyId)
+        + (hasManuscript ? '&revisionId=' + encodeURIComponent(this.data.savedRevisionId) + '&version=' + story!.version : '')
+        + '&sourceView=' + view
+        + (!filmMode && view === 'chapter' && chapterId ? '&chapterId=' + encodeURIComponent(chapterId) : '')
+        + (exportedAt ? '&exportedAt=' + exportedAt : '')
         + (excerpt ? '&excerpt=' + encodeURIComponent(excerpt) : '');
       stageSendSnapshot(this.sendSnapshot);
       await new Promise<void>((resolve, reject) => wx.navigateTo({ url, success: () => resolve(), fail: reject }));
@@ -689,7 +706,7 @@ Page({
   async openBookFilm() {
     if (this.data.editing || this.data.saving || this.data.generating || this.data.bookFilmLoading) return;
     const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
-    this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, bookFilmShareBusy: false, bookFilmShareNotice: "", filmSaveSource: "",
+    this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, filmSaveSource: "",
       bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
       ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
@@ -931,7 +948,7 @@ Page({
   },
   closeBookFilm() {
     ++this.bookFilmEpoch;
-    this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "",
+    this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "",
       bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "" });
     this.clearFilmPoll();
@@ -943,23 +960,6 @@ Page({
   },
   onBookFilmError() {
     if (this.data.bookFilmOpen) this.setData({ bookFilm: null, bookFilmShot: null, bookFilmError: "成片暂时无法播放，请重新读取。" });
-  },
-
-  async prepareFilmForward() {
-    const film = this.data.bookFilm;
-    if (!film || this.data.bookFilmShareBusy || this.data.bookFilmShareProof) return;
-    const epoch = this.bookFilmEpoch;
-    this.setData({ bookFilmShareBusy: true, bookFilmShareNotice: "" });
-    try {
-      const proof = await prepareBookFilmShare(this.data.mailboxBookMode && !this.data.directVideo
-        ? { id: this.mailboxBookId, token: this.mailboxBookToken }
-        : { storyId: this.data.storyId, exportedAt: film.exportedAt ?? 0 });
-      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareProof: proof });
-    } catch {
-      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareNotice: "暂时无法准备视频卡片，请重试。" });
-    } finally {
-      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareBusy: false });
-    }
   },
 
   onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; blockId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
@@ -5431,10 +5431,6 @@ Page({
     } else wx.reLaunch({ url: "/pages/index/index" });
   },
   onShareAppMessage(event: WechatMiniprogram.Page.IShareAppMessageOption): { title: string; path: string } {
-    if (event?.from === "button" && event.target?.dataset?.filmShare &&
-        this.data.bookFilmOpen && this.data.bookFilm && bookFilmProof(this.data.bookFilmShareProof)) {
-      return { title: "好友分享了一部视频", path: "/pages/book/book?filmShare=" + encodeURIComponent(this.data.bookFilmShareProof) };
-    }
     return { title: "拾光家忆｜把重要的故事慢慢写下来", path: "/pages/index/index" };
   },
   onShareTimeline() { return { title: "拾光家忆｜把重要的故事慢慢写下来" }; },

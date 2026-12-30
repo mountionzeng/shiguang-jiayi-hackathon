@@ -1,4 +1,4 @@
-import {AudioCue,currentCue} from '../domain/audioTimeline';
+import {AudioCue,currentCue} from '../../../domain/audioTimeline';
 
 export interface NativeStoryAudio {
   src:string;currentTime:number;duration:number;

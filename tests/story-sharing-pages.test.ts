@@ -232,7 +232,7 @@ test('send context keeps the server-issued web ref instead of dropping it',async
   (globalThis as any).wx={cloud:{callFunction:async()=>({result:{status:'ok',linked:true,sourceKind:'web',
     ref:'story-web-12-'+'b'.repeat(32),title:'周末'}})}};
   try{
-    const { readSendContext }=await import('../miniprogram/services/webShelf');
+    const { readSendContext }=await import('../miniprogram/packages/story-sharing/services/sendContext');
     const context=await readSendContext('story-websync-12-'+'b'.repeat(32),'contents',{});
     assert.equal(context?.ref,'story-web-12-'+'b'.repeat(32));
     // 服务端回的 ref 形状不对时宁可不带，也不把不该信的东西透给界面。

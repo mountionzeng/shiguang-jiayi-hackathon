@@ -157,3 +157,52 @@ if (this.data.track === 'public' || link.supportsPublicApproval !== true) { ...r
 装上假云端 → 进发送卡片 → 点「生成网页邀请链接」。
 第 1 处表现为按钮点了没反应（提示要小程序码）；第 2 处表现为提示「拿不到网页端编号」；
 第 3 处表现为换了范围后提示不消失。三处修复后，同一脚本 19 项全过。
+
+---
+
+## 九、本轮继续完成（用户反馈「本轮还不能收口」后的九点）
+
+### 9.1 逐项落地
+
+| 用户要求 | 落地 |
+| --- | --- |
+| 视频与文章共用右上角发送（含普通成片、书架直接打开的视频） | `book.wxml` 删掉旧「转发给微信好友 / 准备转发视频」两个按钮；`book.ts` 删 `prepareFilmForward` 与 `onShareAppMessage` 的 `filmShare` 分支；主导航栏条件从 `!panel && !bookFilmOpen` 改为 `!panel`，发送按钮条件含 `bookFilmOpen || draft`；`mailboxBookMode` 导航栏补一个「发送」。三者都走同一个 `openSendCard()` 路由到分包发送页 |
+| 统一发送页支持视频 | `send/index.ts` 从固定 `chapters` 扩到四种 `scopeKind`：`full`（仅显式 `chooseFull`）、`chapters`、`films`、`chapters_and_films`；整本书只代表全部文章章节，不默认 `full`、不带成片、不开放原始素材。成片与章节合进同一份勾选列表，来源都认服务端给的 key |
+| 人物管理真正互通 | 新增 `cloudfunctions/storyBooks/webCollaborator.js` + `peopleCollaboration.js` 的关系通道：身份可靠（`peerSubject` 为可信派生的 `shiguang:<64hex>` 且非待登录）才给稳定 `relationId`（由 `storyId + peerSubject` 哈希，不含身份原文），可按小程序文字已有的详情面板查看更新、缩小范围、撤权；身份不可靠保持只读行并写出原因。**不按姓名猜账号**：服务端每次按 `relationId` 反查当前网页名单，同名不同 subject 各走各的关系 |
+| 好友视频修改对照 `review.timeline` | 桥接 `mailbox.js` 允许并校验 `review.timeline`（`mine`/`friend` 逐镜事实 + `removed`）；`workspace` 页 `timelineLines()` 翻成「删掉/新增/缩短/加长/移动/调整第 N 镜」短句，沿用文字回信同一块展开区，无新增按钮 |
+| 修正过期授权重试 | `invitations.js` 的 `staleDecision()`：不再读网页版本号 +1 重发旧请求，先确认本地 `story_grants`/`story_invitations` 的最新有效授权、邀请状态、范围、版本与网页 `grantState`，再决定 `abort`/`done`/`retry`；新增乱序授权、缩权、撤权、重试回归 |
+| 模拟器与真实服务契约差异 | 上一轮 `[0,11,12]` 在 B 端非法；本轮造两本独立虚构书分别验 `chapterIds:[0]` 与 `[11,12]`（含成片组合），本地与桥接都拒绝混传，并直接读 B-web `wechatPeopleCollaboration.ts` 断言真实规则 |
+| 主包瘦身至净减少 | 把只被分包用到的代码搬进分包：`webShelf.ts` 的 sendContext/createWebInvite 段 → `story-sharing/services/sendContext.ts`；`storyAudioPlayer`/`voiceRecorder`/`voiceConsent` → `audio/services/`；`storyShareCard` → `story-sharing/services/`。主包源码与编译后体积双双净减 |
+| 围绕「一个故事、一套人物、一套发送、文章和视频两种版本」验收 | 见 9.2，不只用测试结果收口 |
+| 提交本地分支，保留工作树，不合并/推送/部署 | 见 9.4 |
+
+### 9.2 验收结果
+
+| 项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **2394 通过，0 失败，0 跳过** |
+| `npm run test:regressions` | **670 通过，0 失败** |
+| 模拟器实点（发送页两种真实形态） | `evidence/drive-final.js` **18 项全 PASS**：`draft` 形态建链 `chapters/[0]`；`chapters` 形态建链 `chapters/[11,12]`、组合授权 `chapters_and_films` 两列非空、换链接先撤后签、公开档禁用、已有 `full` 权限可见但不默认开放 |
+| 模拟器实跑（人物页 + 好友镜头回信） | `evidence/drive-pages.js` **10 项全 PASS**：只读行点不开、可管理行点开读网页最新状态、缩权带原版本、撤权带同一关系键、`review.timeline` 翻成四句人话 |
+| 主包体积（微信工具 CLI preview 实测） | **1,890,794 字节**；基线同法 1,893,897 字节 → **净减 3,103 字节**（上轮为 +1,802）。`story-sharing` 分包 181,873 字节承接主要增量 |
+| 主包源码字节和 | 3,187,190（基线 3,189,240）→ 净减 2,050 字节 |
+| 主包 `<button>` | 333（基线 341）→ **净减 8** |
+| 视觉 | 截图：`final-draft-link-ready.png`、`final-chapters-combined.png`、`final-people-list.png`、`final-people-detail.png`、`final-review-timeline.png` |
+
+电脑端已验：以上全部。仍需真机：真机 8 项门禁、真实 AI 与真实云端写入、正式云部署——本轮未做，也不以内部体验冒充上线通过。
+
+### 9.3 需 B 确认 / 可能要 B 改的接口问题（统一整理）
+
+1. **`inspectCollaboration` 整书列表的身份稳定性**：待登录协作者登录后 `peerSubject` 是否保持不变？A 侧 `relationId` 由 `storyId + peerSubject` 哈希，若登录前后 subject 变化，小程序里这条关系的句柄会换，需要 B 明确。
+2. **`syncCollaboration` 的 `invitationId` 语义**：A 侧对网页侧已有的协作者（本地无邀请记录）传的是从可信 subject 派生的稳定关系键，B 端目前不校验它对应 A 侧 `story_invitations`；但 `needsScopeUpdate` 会先不带 `invitationId` 撤掉该 peer 的全部单人协作再重建 handoff，`peopleInvitationId` 会被改写。请确认网页端后续若按原 `invitationId` 撤权不会因此失配，以及这条路径下 `grantVersion` 水位与 `grantFingerprint` 的收敛符合预期。
+3. **`revokeCollaboration` 的 `invitationId` 可选**：A 侧靠传同一个关系键做精准撤权（不误伤共用二维码的其他协作者）。若 B 端后续把它改成必填或改判据，请同步告知。
+4. **整书 `inspectCollaboration` 的 `grantVersion`/`grantState`**：已核对 B 端 `wechatPeopleCollaboration.ts` 在整书与单人两种模式都会条件透出（591/637/663 行），A 侧 `webCollaboratorView()` 依赖它做意图校验；若某些 `state` 下不透出，A 侧会按 0 处理并可能拒绝改权，请确认覆盖全部状态。
+5. 上一轮 7 节里的 5 条仍有效，其中第 5 条（`review.timeline` 字段级契约）本轮已按 `storyMailboxCollaborationReview.ts` 的实际形状落地，可视为已闭环；`supportsPublicApproval` 语义、`sendContext.ref` 必填性、`requestId` 幂等判据、`revokeWebInvite` 返回体仍待 B 答复。
+
+### 9.4 交付状态
+
+- 分支 `feat/unified-send-card-1230`，基线仍为 `c21bb5f`；本轮提交后保留工作树。
+- 未合并、未推送、未部署；云函数配置清单 `deploy/wechat-cloud.manifest.json` 本轮**未改动**（无新增环境变量名，无密钥值）。
+- B-web 只读核对，未修改；未重新创建 worktree。
+- 模拟器验收产物在 `/Users/yuandai/WorkBuddy/2026-12-30-13-03-12/evidence/`，虚构数据用后已还原存储与假云端。

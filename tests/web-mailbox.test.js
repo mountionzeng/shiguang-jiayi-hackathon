@@ -331,6 +331,10 @@ test("web invite scope combinations must match the server's own rules", () => {
   ok({ mode: "view", scopeKind: "chapters", chapterIds: [31] });
   ok({ mode: "edit", scopeKind: "films", filmExportedAts: [1767000000000] });
   ok({ mode: "edit", scopeKind: "chapters_and_films", chapterIds: [0], filmExportedAts: [1767000000000] });
+  // 平台发布稿 id 0 只能单独出现：B 端 selectionForScope 会判 invalid_chapter_scope。
+  ok({ mode: "edit", scopeKind: "chapters", chapterIds: [0] });
+  bad({ mode: "edit", scopeKind: "chapters", chapterIds: [0, 11, 12] });
+  bad({ mode: "edit", scopeKind: "chapters_and_films", chapterIds: [0, 11], filmExportedAts: [1767000000000] });
   // 非法组合：full 不能带列表，chapters 不能带成片，films 不能带章节，chapters_and_films 两边都要有
   bad({ mode: "edit", scopeKind: "full", chapterIds: [31] });
   bad({ mode: "edit", scopeKind: "full", filmExportedAts: [1] });
