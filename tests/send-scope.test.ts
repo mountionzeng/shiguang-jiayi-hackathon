@@ -215,10 +215,14 @@ test('[0,11,12] 是客户端造出来的非法组合，必须本地就挡住，�
     [{ id: draftChapter().key }, { id: 'chapter-web-11' }, { id: 'chapter-web-12' }]);
   assert.equal(created, undefined, '平台草稿 0 不能与正常章节混传');
   assert.match(page.data.codeNotice, /不能和单章一起开放/);
-  // 与 B 端真实实现对齐：selectionForScope 里 0 与正文章节/其它章节混传一律拒绝。
-  const b = readFileSync('/Users/yuandai/Documents/New project/story-send-20261230/B-web/server/services/wechatPeopleCollaboration.ts', 'utf8');
-  assert.match(b, /requested\.chapterIds\.includes\(0\)/);
-  assert.match(b, /invalid_chapter_scope/);
+  // 与云端范围换算和错误映射对齐：草稿 0 与正文章节混传必须被拒绝，并映射 invalid_chapter_scope。
+  const { scopeForKeys } = require('../cloudfunctions/storyBooks/collaborationScope.js');
+  assert.throws(
+    () => scopeForKeys([draftChapter().key, 'chapter-web-11', 'chapter-web-12']),
+    (err: any) => err?.reason === 'draft_with_chapters',
+  );
+  const webBookClient = readFileSync('cloudfunctions/storyBooks/webBookClient.js', 'utf8');
+  assert.match(webBookClient, /invalid_chapter_scope/);
 });
 
 test('网页端没报过的章节号不能送过去碰运气', async () => {
