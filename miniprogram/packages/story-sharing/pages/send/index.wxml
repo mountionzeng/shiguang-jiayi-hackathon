@@ -1,97 +1,101 @@
 <view class="sharing-page send-page">
-  <view class="eyebrow">发送</view>
   <view class="heading serif">{{title || '这段故事'}}</view>
 
   <view class="mode-switch" wx:if="{{!watchOnly}}">
-    <button wx:if="{{filmAvailable}}" class="mode {{mode === 'watch' ? 'mode-on' : ''}}" data-mode="watch" bindtap="chooseMode" disabled="{{locked}}">仅观看成片</button>
-    <button class="mode {{mode === 'invite' ? 'mode-on' : ''}}" data-mode="invite" bindtap="chooseMode" disabled="{{locked}}">邀请一起创作</button>
-    <button class="mode {{mode === 'card' ? 'mode-on' : ''}}" data-mode="card" bindtap="chooseMode" disabled="{{locked}}">分享展示图</button>
+    <button wx:if="{{filmAvailable}}" class="mode {{mode === 'watch' ? 'mode-on' : ''}}" data-mode="watch" bindtap="chooseMode" disabled="{{locked}}">仅观看</button>
+    <button class="mode {{mode === 'invite' ? 'mode-on' : ''}}" data-mode="invite" bindtap="chooseMode" disabled="{{locked}}">邀请共创</button>
+    <button class="mode {{mode === 'card' ? 'mode-on' : ''}}" data-mode="card" bindtap="chooseMode" disabled="{{locked}}">展示图</button>
   </view>
 
   <view class="intro" wx:if="{{loading}}">{{title ? '正在核对最新保存版本…' : '正在读取已保存的书稿…'}}</view>
   <view class="notice" wx:if="{{notice}}">{{notice}}</view>
 
   <block wx:if="{{mode === 'watch' && filmAvailable}}">
-    <view class="caption">只发送当前这版成片{{watchVersion ? '（' + watchVersion + '）' : ''}}。对方打开卡片即可播放，不会加入共创。</view>
+    <view class="caption">发送当前成片{{watchVersion ? '（' + watchVersion + '）' : ''}}，打开即可观看。</view>
     <view class="notice" wx:if="{{filmNotice}}" role="alert">{{filmNotice}}</view>
-    <button wx:if="{{filmReady}}" class="primary" open-type="share">把成片发给亲友</button>
-    <button wx:else class="primary" bindtap="prepareWatch" loading="{{filmBusy}}" disabled="{{locked}}">准备视频卡片</button>
+    <button wx:if="{{filmReady}}" class="primary" open-type="share">发给微信好友</button>
+    <button wx:else class="primary" bindtap="prepareWatch" loading="{{filmBusy}}" disabled="{{locked}}">{{filmBusy ? '正在准备…' : '重试准备'}}</button>
   </block>
   <block wx:elif="{{title && !watchOnly}}">
-    <view class="invite-card">
-      <image class="invite-cover" src="{{coverUrl || '/assets/illustrations/story-book-cover.png'}}" mode="{{coverUrl ? 'aspectFill' : 'aspectFit'}}" />
-      <view class="invite-copy">
-        <view class="serif invite-card-title">{{title}}</view>
-        <view class="caption" wx:if="{{previewLine}}">{{previewLine}}</view>
-        <view class="caption">{{previewCaption}}</view>
-        <view class="invite-sign" wx:if="{{mode === 'invite'}}">来自 {{inviteeName || '你'}} 的创作邀请</view>
-        <view class="invite-code" wx:if="{{mode === 'invite'}}">
-          <image wx:if="{{qrImagePath}}" class="invite-qr" src="{{qrImagePath}}" mode="aspectFit" />
-          <view class="code-placeholder" wx:else>扫码一起创作</view>
-        </view>
-        <view class="invite-foot serif" wx:else>拾光家忆 · 记下值得留住的时光</view>
+    <view class="compact-row" bindtap="toggleScopePicker">
+      <view class="compact-main">
+        <text class="compact-label">范围</text>
+        <text class="compact-value">{{useFull ? '完整共创（含素材与时间线）' : (selectionSummary || '未选择')}}</text>
       </view>
+      <text class="compact-action">{{scopeExpanded ? '收起' : '更改 ›'}}</text>
     </view>
 
-    <view class="section-title serif">分享哪些内容</view>
-    <view class="scope-options">
-      <button wx:for="{{scopeOptions}}" wx:key="value" class="scope {{effective === item.value ? 'selected' : ''}}"
-        data-scope="{{item.value}}" bindtap="chooseScope" disabled="{{loading || locked}}">{{item.label}}</button>
+    <view class="compact-drawer" wx:if="{{scopeExpanded || !selectionSummary}}">
+      <view class="scope-options">
+        <button wx:for="{{scopeOptions}}" wx:key="value" class="scope {{effective === item.value ? 'selected' : ''}}"
+          data-scope="{{item.value}}" bindtap="chooseScope" disabled="{{loading || locked}}">{{item.label}}</button>
+      </view>
+      <checkbox-group wx:if="{{effective === 'chapters'}}" bindchange="chooseChapters">
+        <label class="chapter-choice" wx:for="{{chapters}}" wx:key="id" wx:if="{{mode !== 'card' || !item.isFilm}}">
+          <checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{loading || locked}}" color="#4f7f6b" />
+          <view><view>{{item.title}}</view><view class="caption">{{item.detail || (item.characterCount + ' 字')}}</view></view>
+        </label>
+      </checkbox-group>
+      <view class="caption" wx:if="{{excerpt}}">
+        <checkbox class="excerpt-toggle" checked="{{useExcerpt}}" disabled="{{locked}}" bindtap="toggleExcerpt" color="#4f7f6b" />把选中的文字作卡片摘录
+        <view class="selected-excerpt" wx:if="{{useExcerpt}}">{{excerptTeaser}}{{excerptOverflow ? '…' : ''}}</view>
+      </view>
+      <button wx:if="{{mode === 'invite' && fullAvailable}}" class="text-action" bindtap="chooseFull" disabled="{{locked || track === 'public'}}">{{useFull ? '改回按所选内容开放' : '按已有完整共创开放（含原始素材与时间线）'}}</button>
     </view>
-    <checkbox-group wx:if="{{effective === 'chapters'}}" bindchange="chooseChapters">
-      <label class="chapter-choice" wx:for="{{chapters}}" wx:key="id" wx:if="{{mode !== 'card' || !item.isFilm}}">
-        <checkbox value="{{item.id}}" checked="{{item.checked}}" disabled="{{loading || locked}}" color="#4f7f6b" />
-        <view><view>{{item.title}}</view><view class="caption">{{item.detail || (item.characterCount + ' 字')}}</view></view>
-      </label>
-    </checkbox-group>
-    <view class="caption" wx:if="{{excerpt}}">
-      <checkbox class="excerpt-toggle" checked="{{useExcerpt}}" disabled="{{locked}}" bindtap="toggleExcerpt" color="#4f7f6b" />把选中的文字作卡片摘录
-      <view class="selected-excerpt" wx:if="{{useExcerpt}}">{{excerptTeaser}}{{excerptOverflow ? '…' : ''}}</view>
-    </view>
-    <view class="caption selection-count" wx:if="{{!useFull}}">{{selectionSummary ? '已选 ' + selectionSummary : '尚未选择内容'}}</view>
-    <!-- 已有完整共创是网页端确实存在的关系，不是「整本书」的别名，必须用户自己点开。 -->
-    <view wx:if="{{mode === 'invite' && fullAvailable}}" class="caption">这本书在网页端已有完整共创关系（含原始素材与时间线）。默认仍按你勾选的内容开放，不会自动扩到完整共创。</view>
-    <button wx:if="{{mode === 'invite' && fullAvailable}}" class="text-action" bindtap="chooseFull" disabled="{{locked || track === 'public'}}">{{useFull ? '改回按所选内容开放' : '按已有完整共创开放（含原始素材与时间线）'}}</button>
-    <view wx:if="{{useFull}}" class="caption">已选完整共创：这会连原始素材与时间线一起开放，公开发布仍只走小程序码。</view>
 
     <block wx:if="{{mode === 'invite'}}">
-      <view class="section-title serif">谁能一起创作</view>
-      <input class="name-input" maxlength="30" value="{{inviteeName}}" bindinput="enterInviteeName" disabled="{{inviteBusy}}" placeholder="怎么称呼这位亲友，例如：小陈" aria-label="亲友的称呼" />
-      <view class="relation-row">
-        <button class="relation-chip {{relation === item ? 'relation-on' : ''}}" wx:for="{{relationOptions}}" wx:key="*this" data-value="{{item}}" bindtap="chooseRelation" disabled="{{inviteBusy}}">{{item}}</button>
-        <input class="name-input relation-input" maxlength="12" value="{{relation}}" bindinput="enterRelation" disabled="{{inviteBusy}}" placeholder="或者自己写" aria-label="你们的关系" />
+      <view class="compact-row" bindtap="toggleMoreOptions">
+        <view class="compact-main">
+          <text class="compact-label">方式</text>
+          <text class="compact-value">{{track === 'public' ? '公开发布（需确认）' : '私发给' + (inviteeName || relation || '朋友')}}</text>
+        </view>
+        <text class="compact-action">{{moreOptionsOpen ? '收起' : '设置 ›'}}</text>
       </view>
-      <view class="track-options">
-        <button class="track {{track === 'private' ? 'track-on' : ''}}" data-track="private" bindtap="chooseTrack" disabled="{{inviteBusy}}">私发给亲友</button>
-        <button class="track {{track === 'public' ? 'track-on' : ''}}" data-track="public" bindtap="chooseTrack" disabled="{{inviteBusy}}">公开发布（需我确认加入）</button>
-      </view>
-      <view class="caption" wx:if="{{track === 'public'}}">发到朋友圈或小红书时，扫码者只能提交申请；你在「人物」里核对通过后才会加入，随时可撤销。</view>
-      <view class="caption" wx:else>点开卡片或扫码即可加入；这份邀请供一位亲友使用，24 小时内有效。</view>
-      <view class="notice" wx:if="{{inviteNotice}}" role="alert">{{inviteNotice}}</view>
-      <button class="primary" bindtap="prepareInvitation" loading="{{inviteBusy}}" disabled="{{locked || !inviteSelectionReady}}">{{inviteBusy ? '正在准备邀请…' : '生成邀请卡片'}}</button>
-      <button wx:if="{{shareReady}}" class="primary" open-type="share">把卡片发给亲友</button>
-      <button wx:if="{{shareReady}}" class="secondary" bindtap="saveInvitationImage" loading="{{albumSaving}}" disabled="{{albumSaving}}">保存带码邀请图</button>
-      <view class="caption" wx:if="{{shareReady}}">已发出的邀请可在「人物」里调整章节或撤销；撤销后小程序码立即失效。</view>
 
-      <!--
-        网页邀请是「另开一路」：同一次选择不止一种发法，所以它挂在已经选好的内容下面，
-        不另起一屏确认。公开档不给网页链接（链接没有审批这一步），这里也如实说清。
-      -->
-      <block wx:if="{{webLinkAvailable}}">
+      <view class="compact-drawer" wx:if="{{moreOptionsOpen}}">
+        <input class="name-input" maxlength="30" value="{{inviteeName}}" bindinput="enterInviteeName" disabled="{{inviteBusy}}" placeholder="亲友称呼（选填，默认“朋友”）" aria-label="亲友的称呼" />
+        <view class="relation-row">
+          <button class="relation-chip {{relation === item ? 'relation-on' : ''}}" wx:for="{{relationOptions}}" wx:key="*this" data-value="{{item}}" bindtap="chooseRelation" disabled="{{inviteBusy}}">{{item}}</button>
+          <input class="name-input relation-input" maxlength="12" value="{{relation}}" bindinput="enterRelation" disabled="{{inviteBusy}}" placeholder="关系（选填）" aria-label="你们的关系" />
+        </view>
+        <view class="track-options">
+          <button class="track {{track === 'private' ? 'track-on' : ''}}" data-track="private" bindtap="chooseTrack" disabled="{{inviteBusy}}">私发给亲友</button>
+          <button class="track {{track === 'public' ? 'track-on' : ''}}" data-track="public" bindtap="chooseTrack" disabled="{{inviteBusy}}">公开发布（需确认）</button>
+        </view>
+        <view class="caption" wx:if="{{track === 'public'}}">扫码者只能提交申请，你在「人物」核对通过后才会加入。</view>
+      </view>
+
+      <view class="invite-card" wx:if="{{shareReady}}">
+        <image class="invite-cover" src="{{coverUrl || '/assets/illustrations/story-book-cover.png'}}" mode="{{coverUrl ? 'aspectFill' : 'aspectFit'}}" />
+        <view class="invite-copy">
+          <view class="serif invite-card-title">{{title}}</view>
+          <view class="caption" wx:if="{{previewLine}}">{{previewLine}}</view>
+          <view class="invite-sign">来自 {{inviteeName || relation || '朋友'}} 的创作邀请</view>
+          <view class="invite-code" wx:if="{{qrImagePath}}">
+            <image class="invite-qr" src="{{qrImagePath}}" mode="aspectFit" />
+          </view>
+        </view>
+      </view>
+
+      <view class="notice" wx:if="{{inviteNotice}}" role="alert">{{inviteNotice}}</view>
+      <button wx:if="{{!shareReady}}" class="primary" bindtap="prepareInvitation" loading="{{inviteBusy}}" disabled="{{locked || !inviteSelectionReady}}">{{inviteBusy ? '正在生成…' : '生成微信邀请'}}</button>
+      <block wx:else>
+        <button class="primary" open-type="share">发给微信好友</button>
+        <button class="secondary" bindtap="saveInvitationImage" loading="{{albumSaving}}" disabled="{{albumSaving}}">保存邀请码图</button>
+      </block>
+
+      <block wx:if="{{webLinkAvailable && track !== 'public'}}">
         <view class="web-link" id="web-invite">
-          <view class="caption">对方可以在电脑上打开网页链接一起创作。{{useFull ? '完整共创包含原始素材与时间线。' : '只开放所选章节与成片版本，不含原始素材与时间线。'}}</view>
           <view class="notice" wx:if="{{codeNotice}}" role="alert">{{codeNotice}}</view>
-          <button class="secondary" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy || locked || track === 'public'}}">{{webLinkBusy ? '处理中…' : webLinkReady ? '换一条新链接' : '生成网页邀请链接'}}</button>
-          <view class="caption" wx:if="{{track === 'public'}}">公开发布只走上面带审批的小程序码：网页链接谁点谁进，做不到「先经我确认」。</view>
+          <button class="text-action" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy || locked}}">{{webLinkBusy ? '生成中…' : webLinkReady ? '换一条电脑链接' : '或复制电脑网页剪辑链接'}}</button>
           <block wx:if="{{webLinkReady}}">
-            <view class="caption" wx:if="{{webLinkStale}}">内容选择已改，这条链接仍是上面那次选择的旧范围，还可以用；想按新范围分享请点上面的按钮重新生成，不需要了直接撤销。</view>
+            <view class="caption" wx:if="{{webLinkStale}}">范围已改，这条链接仍是旧范围；重新生成或撤销即可。</view>
             <image wx:if="{{webLinkQrPath}}" class="invite-qr web-link-qr" src="{{webLinkQrPath}}" mode="aspectFit" show-menu-by-longpress="true" />
             <view class="web-link-url"><text user-select="true">{{webLinkUrl}}</text></view>
-            <button class="text-action" bindtap="revokeWebLink" disabled="{{webLinkBusy}}">撤销这条网页链接</button>
+            <button class="text-action" bindtap="revokeWebLink" disabled="{{webLinkBusy}}">撤销链接</button>
           </block>
         </view>
       </block>
-      <view class="notice" wx:else>网页邀请尚未接通，暂不提供网页二维码与链接。</view>
     </block>
 
     <block wx:else>
@@ -99,15 +103,13 @@
       <view class="notice" wx:if="{{capabilityKnown && !exportAvailable}}">图片导出服务暂时没有打开，请稍后重新进入。</view>
       <generation-status wx:if="{{exportBusy}}" kind="image" text="{{renderProgress || '正在排版图片…'}}" />
       <block wx:if="{{imagePaths.length}}">
-        <view class="caption">对方会收到这 {{imagePaths.length}} 张图片，里面没有邀请码或链接。</view>
+        <view class="caption">共 {{imagePaths.length}} 张图片，不含邀请码或链接。</view>
         <view class="export-image" wx:for="{{imagePaths}}" wx:key="*this"><image src="{{item}}" mode="widthFix" /></view>
         <button class="primary" bindtap="saveImages" loading="{{albumSaving}}" disabled="{{albumSaving || exportBusy || savedIndices.length === imagePaths.length}}">{{savedIndices.length === imagePaths.length ? '已全部保存' : savedIndices.length ? '继续保存剩余图片' : '保存到相册'}}</button>
       </block>
-      <button class="secondary" bindtap="backToSelection" disabled="{{locked}}">重新选择内容</button>
     </block>
   </block>
 
   <button class="secondary" wx:if="{{!loading && !title}}" bindtap="refresh">重新加载</button>
-  <button class="secondary" bindtap="goBack" disabled="{{locked}}">回到书稿</button>
 </view>
 <canvas canvas-id="inviteCard" class="invite-canvas"></canvas>

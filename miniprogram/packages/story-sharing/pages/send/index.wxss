@@ -1,7 +1,14 @@
 @import "../../shared.wxss";
 
 /* 发送卡片：一个页面承载两档模式，正文与操作区优先，不铺常驻入口。 */
-.send-page { padding-bottom: 140rpx; }
+.send-page { padding-bottom: 96rpx; }
+
+.compact-row { display: flex; align-items: center; justify-content: space-between; gap: 20rpx; padding: 26rpx 0; border-bottom: 2rpx solid var(--line); }
+.compact-main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 20rpx; }
+.compact-label { flex-shrink: 0; font-size: 27rpx; color: var(--ink-soft); }
+.compact-value { font-size: 30rpx; color: var(--ink); overflow-wrap: break-word; }
+.compact-action { flex-shrink: 0; font-size: 27rpx; color: var(--jade); }
+.compact-drawer { padding: 16rpx 0 8rpx; border-bottom: 2rpx solid var(--line); }
 
 .mode-switch { display: flex; gap: 16rpx; margin: 28rpx 0 8rpx; }
 .mode-switch .mode { flex: 1; min-height: 88rpx; border-radius: 14rpx; font-size: 30rpx; color: var(--ink-soft); background: var(--paper-sunk); }
@@ -14,8 +21,6 @@
 .invite-sign { color: var(--jade); font-size: 26rpx; margin-top: 8rpx; overflow-wrap: break-word; }
 .invite-code { display: flex; align-items: center; justify-content: center; margin-top: 16rpx; }
 .invite-qr { width: 200rpx; height: 200rpx; }
-.code-placeholder { color: var(--ink-soft); font-size: 24rpx; padding: 40rpx 0; }
-.invite-foot { color: var(--ink-soft); font-size: 24rpx; margin-top: 12rpx; }
 
 .scope-options, .track-options { display: flex; gap: 16rpx; margin: 16rpx 0; flex-wrap: wrap; }
 .scope-options .scope, .track-options .track { flex: 1; min-width: 180rpx; min-height: 84rpx; border-radius: 14rpx; font-size: 28rpx; color: var(--ink-soft); background: var(--paper-sunk); }
@@ -36,11 +41,8 @@
 /* 画布只用于导出，不占版面。 */
 .invite-canvas { position: fixed; left: -10000px; top: -10000px; width: 750px; height: 1080px; pointer-events: none; }
 
-.film-row { padding: 24rpx; margin: 20rpx 0; border-radius: 16rpx; background: var(--paper-sunk); }
-.film-row .secondary { margin-top: 8rpx; }
-
 /* 网页链接：二维码与地址都摆在明面上，撤销入口跟着它走，不另开一屏。 */
-.web-link { padding: 24rpx 0 8rpx; border-top: 2rpx solid var(--line); margin-top: 12rpx; }
+.web-link { padding: 20rpx 0 8rpx; margin-top: 16rpx; text-align: center; }
 .web-link-qr { display: block; margin: 20rpx auto 12rpx; }
 .web-link-url { color: var(--ink-soft); font-size: 24rpx; line-height: 1.7; overflow-wrap: anywhere; text-align: center; }
 .text-action { width: auto; min-height: 80rpx; margin: 12rpx auto 0; padding: 12rpx 8rpx; background: transparent; color: var(--jade); font-size: 27rpx; line-height: 1.7; }
