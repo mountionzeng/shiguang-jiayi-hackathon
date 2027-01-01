@@ -14,7 +14,7 @@
   <view wx:if="{{section !== 'media'}}" class="eyebrow">拾光家忆</view>
   <view class="heading serif">
     <text>{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '人物' : '我的故事')}}</text>
-    <button wx:if="{{section === 'media' && loaded && canSendFilm && filmUrl && !player && !editing}}" class="choice" disabled="{{busy}}" bindtap="sendFilm">发送</button>
+    <button wx:if="{{section === 'media' && loaded && canSendFilm && filmUrl && !activePeerClipId && !player && !editing}}" class="choice" disabled="{{busy}}" bindtap="sendFilm">发送</button>
   </view>
   <view wx:if="{{notice}}" role="alert" class="notice">{{notice}}</view>
   <view wx:if="{{player}}">
@@ -52,7 +52,11 @@
       bindpause="filmPaused" bindended="filmEnded" binderror="filmFailed"/>
     <view wx:if="{{filmNotice}}" class="caption">{{filmNotice}}</view>
     <view class="byline"><text class="stamp">{{filmUrl && lines.length ? '镜头与字幕' : '成片'}}{{filmLength ? ' · ' + filmLength : ''}}</text><button class="choice" bindtap="film">成片与分镜版本　›</button></view>
-    <scroll-view wx:if="{{filmUrl && lines.length && !player}}" scroll-y scroll-with-animation scroll-into-view="{{followId}}" class="transcript">
+    <view wx:if="{{peerFilms.length && !player}}" class="chapters">
+      <button class="{{!activePeerClipId ? 'current' : ''}}" data-clip-id="" bindtap="selectFilmPeer">原片</button>
+      <button wx:for="{{peerFilms}}" wx:key="clipId" class="{{activePeerClipId === item.clipId ? 'current' : ''}}" data-clip-id="{{item.clipId}}" bindtap="selectFilmPeer">{{item.authorName}} · {{item.durationLabel}}</button>
+    </view>
+    <scroll-view wx:if="{{filmUrl && lines.length && !player && !activePeerClipId}}" scroll-y scroll-with-animation scroll-into-view="{{followId}}" class="transcript">
       <view wx:for="{{lines}}" wx:key="key" id="line-{{index}}" class="line {{item.cue === -1 ? 'scene' : 'spoken'}} {{activeCue === index || activeShot === index ? 'current-line' : ''}}">
         <button class="jump" data-index="{{index}}" bindtap="seekLine">
           <text class="line-clock">{{item.time}}</text>

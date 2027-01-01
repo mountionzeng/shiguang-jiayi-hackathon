@@ -1,6 +1,18 @@
 // 网页作品书架：首页书架与「人生之书」读取同一份列表，按最近修改时间混排。
 import { loadCurrentAccount } from "./accountService";
-export interface WebShelfBook { ref: string; title: string; updatedAt: string }
+export interface WebShelfPeerUpdate {
+  authorName: string;
+  summary: string;
+  savedAt: string;
+  filmSec?: number;
+}
+export interface WebShelfBook {
+  ref: string;
+  title: string;
+  updatedAt: string;
+  nativeStoryId?: string;
+  peerUpdates?: WebShelfPeerUpdate[];
+}
 
 const REF = /^story-web-[1-9]\d*-[a-f0-9]{32}$/;
 const SYNCED_REF = /^story-websync-([1-9]\d*-[a-f0-9]{32})$/;
@@ -71,12 +83,30 @@ export function parseWebShelfPage(page: unknown): { unlinked: boolean; books: We
   if (value?.status === "unlinked") return { unlinked: true, books: [], next: null };
   if (value?.status !== "ok" || !Array.isArray(value.books)) throw new Error("shelf_unavailable");
   const books: WebShelfBook[] = [];
-  for (const item of value.books as Array<{ ref?: unknown; title?: unknown; updatedAt?: unknown }>) {
+  for (const item of value.books as Array<{ ref?: unknown; title?: unknown; updatedAt?: unknown; nativeStoryId?: unknown; peerUpdates?: unknown }>) {
     if (typeof item?.ref !== "string" || !REF.test(item.ref)) continue;
+    const nativeStoryId = typeof item.nativeStoryId === "string" && /^story-[a-z0-9-]{1,100}$/.test(item.nativeStoryId)
+      ? item.nativeStoryId : undefined;
+    const peerUpdates: WebShelfPeerUpdate[] = Array.isArray(item.peerUpdates)
+      ? item.peerUpdates.slice(0, 5).flatMap(raw => {
+          if (!raw || typeof raw !== "object") return [];
+          const entry = raw as { authorName?: unknown; summary?: unknown; savedAt?: unknown; filmSec?: unknown };
+          const summary = typeof entry.summary === "string" ? entry.summary.trim().slice(0, 200) : "";
+          const savedAt = typeof entry.savedAt === "string" ? entry.savedAt : "";
+          if (!summary || !savedAt) return [];
+          const authorName = typeof entry.authorName === "string" && entry.authorName.trim()
+            ? entry.authorName.trim().slice(0, 80) : "共同创作者";
+          const filmSec = typeof entry.filmSec === "number" && Number.isFinite(entry.filmSec) && entry.filmSec > 0
+            ? Math.round(entry.filmSec * 10) / 10 : undefined;
+          return [{ authorName, summary, savedAt, ...(filmSec !== undefined ? { filmSec } : {}) }];
+        })
+      : [];
     books.push({
       ref: item.ref,
       title: typeof item.title === "string" && item.title ? item.title : "未命名故事",
       updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : "",
+      ...(nativeStoryId ? { nativeStoryId } : {}),
+      ...(peerUpdates.length ? { peerUpdates } : {}),
     });
   }
   return { unlinked: false, books, next: typeof value.nextOffset === "number" ? value.nextOffset : null };

@@ -366,7 +366,10 @@ async function annotateWebPending(repo, options, pending, result) {
 }
 
 function createInvitationService(repo, options = {}) {
-  const { sharedReadFamilyIds = [], publicRollout = false, peoplePilot = false, sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now, inviteCode, envVersion } = options;
+  const { sharedReadFamilyIds = [], publicRollout = false, peoplePilot = false, webBookFamilyIds = [], webBookPublicRollout = false, sharedEditEnabled = false, copyReceiveEnabled = false, now = Date.now, inviteCode, envVersion } = options;
+  const hasScopedWebBook =
+    (Array.isArray(webBookFamilyIds) && webBookFamilyIds.length > 0) ||
+    webBookPublicRollout === true;
   const canary = createCanaryGate(sharedReadFamilyIds, publicRollout === true);
   // 有没有接入网页核验只看调用入口是否注入；读不读得到由运行时决定，不在这里拦。
   const includeWebPeople = typeof options.inspectCollaboration === 'function' && Boolean(options.bootstrapAppId);
@@ -759,7 +762,10 @@ function createInvitationService(repo, options = {}) {
       if (inv.status === 'approved' && inv.recipientPrincipalId !== ctx.principalId) fail();
       if (inv.status === 'approved') return { ...ownStatus(inv, ctx.principalId), displayName: previous?.displayName || inv.inviteeName || DEFAULT_INVITEE };
       const recipient = await tx.get('story_principals', principalId);
-      if (recipient?.status !== 'active' || (peoplePilot && !sharedReadFamilyIds.includes(recipient.familyId))) fail();
+      const allowedByPilot = !peoplePilot || (hasScopedWebBook
+        ? (!web || webBookPublicRollout || webBookFamilyIds.includes(recipient?.familyId))
+        : sharedReadFamilyIds.includes(recipient?.familyId));
+      if (recipient?.status !== 'active' || !allowedByPilot) fail();
       const recipientAccount = await tx.get('user_accounts', recipient.accountId);
       const rawAccountName = typeof recipientAccount?.displayName === 'string' ? recipientAccount.displayName.trim() : '';
       const accountName = rawAccountName && rawAccountName.length <= 30 && !NAME_BAD.test(rawAccountName) ? rawAccountName : '';

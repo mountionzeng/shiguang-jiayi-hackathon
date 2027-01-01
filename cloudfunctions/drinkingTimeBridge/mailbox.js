@@ -329,7 +329,7 @@ function shape(action) {
         (httpsUrl(data.film?.url) && validShotRanges(data.film?.shotRanges) &&
           validStoryboard(data.film?.storyboard))) &&
         validFilmVersions(data.versions) && validFilmDraft(data.draft) &&
-        validFilmCapabilities(data.capabilities),
+        validFilmCapabilities(data.capabilities) && validPeerFilms(data.peerFilms),
       startBookFilmUpdate: () => validFilmUpdateStart(data),
       startBookFilmExport: () => validFilmUpdateStart(data),
       bookFilmUpdateStatus: () => data.job === null || validFilmUpdateJob(data.job),
@@ -370,6 +370,17 @@ const optionalFlag = value => value === undefined || typeof value === "boolean";
 const CONTENT_TYPES = ["text", "video", "subtitle", "audio", "image"];
 const contentTypes = value => value === undefined ||
   (Array.isArray(value) && value.length <= CONTENT_TYPES.length && value.every(item => CONTENT_TYPES.includes(item)));
+const validPeerFilms = value => value === undefined ||
+  (Array.isArray(value) && value.length <= 50 && value.every(item =>
+    item && typeof item === "object" && !Array.isArray(item) &&
+    uuid(item.threadId) &&
+    typeof item.clipId === "string" && item.clipId.length > 0 && item.clipId.length <= 200 &&
+    revision(item.revision) &&
+    typeof item.authorName === "string" && item.authorName.length <= 80 &&
+    typeof item.durationSec === "number" && Number.isFinite(item.durationSec) && item.durationSec > 0 &&
+    Number.isSafeInteger(item.createdAt) && item.createdAt > 0 &&
+    (item.note === undefined || (typeof item.note === "string" && item.note.length <= 300)) &&
+    httpsUrl(item.url)));
 // review.timeline：好友镜头对照。B 端 describe() 每个镜头给
 // {number,start,duration,included,change}，removed 是此前镜头里被删掉的序号（1 起）。
 // 形状不对就整条拒绝，不让界面把「改了什么」显示成错的。
@@ -585,7 +596,19 @@ async function runMailbox(event, context, { post, moderate, origin }) {
     return { proof: result.proof };
   }
   if (body.action === "bookFilm") {
-    const { film, versions, draft, capabilities } = result;
+    const { film, versions, draft, capabilities, peerFilms } = result;
+    const sanitizedPeers = Array.isArray(peerFilms)
+      ? peerFilms.map(item => ({
+          threadId: item.threadId,
+          clipId: item.clipId,
+          revision: item.revision,
+          authorName: item.authorName,
+          durationSec: item.durationSec,
+          createdAt: item.createdAt,
+          ...(item.note ? { note: item.note } : {}),
+          url: item.url,
+        }))
+      : undefined;
     return {
       film: film
         ? { url: film.url,
@@ -596,6 +619,7 @@ async function runMailbox(event, context, { post, moderate, origin }) {
       ...(versions ? { versions } : {}),
       ...(draft ? { draft } : {}),
       ...(capabilities ? { capabilities } : {}),
+      ...(sanitizedPeers?.length ? { peerFilms: sanitizedPeers } : {}),
     };
   }
   if (body.action === "readSharedFilm") {

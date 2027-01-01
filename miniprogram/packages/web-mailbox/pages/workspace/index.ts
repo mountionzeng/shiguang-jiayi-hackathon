@@ -1,4 +1,4 @@
-import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
+import { ownedBookVideoPath, readBookFilmState, type FilmShot, type PeerFilm } from "../../../../services/bookFilm";
 import { sendCardPath } from "../../../../services/bookSend";
 import { storySharing } from "../../../../services/storySharing";
 import { friendlyWebError } from "../../../../services/webShelf";
@@ -234,6 +234,10 @@ Page({
     cues: [] as Cue[],
     timelineVersion: 0,
     filmUrl: "",
+    authorFilmUrl: "",
+    authorFilmNotice: "",
+    peerFilms: [] as PeerFilm[],
+    activePeerClipId: "",
     canSendFilm: false,
     lines: [] as ReturnType<typeof filmLines>,
     ...positionAt([], 0),
@@ -419,17 +423,28 @@ Page({
         if (!current?.exportedAt || this.exportTime !== current.exportedAt) this.filmPosition = 0;
         this.exportTime = current?.exportedAt ?? 0;
         if (!keep) this.urlTime = Date.now();
+        const nextFilmUrl = keep ? this.data.filmUrl : current?.url ?? "";
+        const nextFilmNotice = !state ? "成片读取失败，请下拉重试。" : current ? "" : "还没有可播放的成片。";
+        const peerFilms = state?.peerFilms ?? [];
+        const activePeer = this.data.activePeerClipId
+          ? peerFilms.find(item => item.clipId === this.data.activePeerClipId) : undefined;
         const lines = current ? filmLines(r, current.shotRanges, duration) : [];
         this.setData({
           lines,
           ...positionAt(lines, this.filmPosition),
           loaded: true,
           title: story?.title || this.data.title,
-          filmUrl: keep ? this.data.filmUrl : current?.url ?? "",
+          authorFilmUrl: nextFilmUrl,
+          authorFilmNotice: nextFilmNotice,
+          peerFilms,
+          activePeerClipId: activePeer ? activePeer.clipId : "",
+          filmUrl: activePeer ? activePeer.url : nextFilmUrl,
           canSendFilm: Boolean(current?.exportedAt && state?.capabilities.canShare),
-          resumeAt: this.filmPosition,
+          resumeAt: activePeer ? 0 : this.filmPosition,
           filmEndMs: duration && r.cues.some(c => c.startMs >= duration * 1000) ? duration * 1000 : 0,
-          filmNotice: !state ? "成片读取失败，请下拉重试。" : current ? "" : "还没有可播放的成片。",
+          filmNotice: activePeer
+            ? `${activePeer.authorName} · ${activePeer.durationLabel}${activePeer.note ? " · " + activePeer.note : ""} · 好友回传 · 未采用前原片与原稿不变`
+            : nextFilmNotice,
           filmPages: current?.storyboard ?? [],
           filmLength: duration ? clock(duration * 1000) : "",
           shots: r.shots ?? [],
@@ -751,9 +766,31 @@ Page({
   film() {
     wx.navigateTo({ url: ownedBookVideoPath(this.ref) });
   },
+  selectFilmPeer(e: { currentTarget: { dataset: { clipId?: string } } }) {
+    const clipId = String(e.currentTarget.dataset.clipId || "");
+    if (!clipId) {
+      this.playingFilm = false;
+      this.setData({
+        activePeerClipId: "",
+        filmUrl: this.data.authorFilmUrl,
+        filmNotice: this.data.authorFilmNotice,
+        resumeAt: this.filmPosition,
+      });
+      return;
+    }
+    const peer = (this.data.peerFilms as PeerFilm[]).find(item => item.clipId === clipId);
+    if (!peer) return;
+    this.playingFilm = false;
+    this.setData({
+      activePeerClipId: peer.clipId,
+      filmUrl: peer.url,
+      resumeAt: 0,
+      filmNotice: `${peer.authorName} · ${peer.durationLabel}${peer.note ? " · " + peer.note : ""} · 好友回传 · 未采用前原片与原稿不变`,
+    });
+  },
   sendFilm() {
-    const { section, loaded, canSendFilm, filmUrl, player, editing, busy } = this.data;
-    if (section !== "media" || !loaded || !canSendFilm || !filmUrl || !this.exportTime ||
+    const { section, loaded, canSendFilm, filmUrl, activePeerClipId, player, editing, busy } = this.data;
+    if (section !== "media" || !loaded || !canSendFilm || !filmUrl || activePeerClipId || !this.exportTime ||
         player || editing || busy || !this.ref) return;
     wx.navigateTo({ url: sendCardPath(this.ref, "film", this.exportTime) });
   },

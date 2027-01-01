@@ -488,6 +488,21 @@ Page({
     const books = snapshot.books;
     this.webSlides = books.map(({ref,title,updatedAt}): BookSlideView => ({web:true,key:ref,title,subtitle:"",storyTitle:"",storyKey:"",storyId:ref,
       manuscriptMemberId:"",coverImageId:"",coverUrl:"",updatedAt,memoryCount:0,chapterCount:0,peopleCount:0}));
+    this.webPeerLetters = sortByRecent(
+      books.flatMap(book => (book.peerUpdates ?? []).map((upd, idx) => ({
+        id: `web-peer:${book.ref}:${idx}`,
+        familyId: "",
+        storyId: book.nativeStoryId || book.ref,
+        chapterId: "",
+        editorName: upd.authorName,
+        storyTitle: book.title,
+        chapterTitle: "好友回传",
+        summary: upd.summary,
+        savedAt: upd.savedAt,
+        webTargetUrl: book.nativeStoryId ? ownedBookVideoPath(book.nativeStoryId) : workPath(book.ref, "media"),
+      }))),
+      item => item.savedAt
+    );
     if(!this.webSlides.some(book=>book.key===this.webKey))this.webKey="";
     this.applyBooksAndLetters(this.webKey || undefined);
   },
@@ -499,6 +514,10 @@ Page({
     return true;
   },
   allFriendLetters: [] as FriendLetter[],
+  webPeerLetters: [] as Array<FriendLetter & { savedAt: string; webTargetUrl: string }>,
+  mergedFriendLetters(): FriendLetter[] {
+    return [...this.webPeerLetters, ...this.allFriendLetters];
+  },
   sharesSequence: 0,
   friendLettersSequence: 0,
   activeSharedSlide(): BookSlideView | undefined {
@@ -518,7 +537,7 @@ Page({
       : Math.max(0, currentKey ? merged.findIndex(slide => slide.key === currentKey) : 0);
     const active = merged[targetIndex] ?? merged[0];
     const patch: Record<string, unknown> = {
-      friendLetters: prioritizeFriendLetters(this.allFriendLetters, active, this.roomSnapshot?.stories),
+      friendLetters: prioritizeFriendLetters(this.mergedFriendLetters(), active, this.roomSnapshot?.stories),
     };
     if (filteredShared.length || webSlides.length || (this.data.bookSlides as BookSlideView[]).some(slide => slide.sharedFamilyId || slide.web)) {
       patch.bookSlides = merged;
@@ -556,7 +575,11 @@ Page({
     }
   },
   openFriendLetter(event: { currentTarget: { dataset: { id: string } } }) {
-    const letter = this.data.friendLetters.find(item => item.id === event.currentTarget.dataset.id);
+    const letter = this.data.friendLetters.find(item => item.id === event.currentTarget.dataset.id) as (FriendLetter & { webTargetUrl?: string }) | undefined;
+    if (letter?.webTargetUrl) {
+      wx.navigateTo({ url: letter.webTargetUrl });
+      return;
+    }
     if (letter) {
       wx.navigateTo({
         url: sharedReadPath(letter.familyId, letter.storyId, letter.chapterId, {
@@ -710,7 +733,7 @@ Page({
       storyManuscriptMemberId: activeBook?.manuscriptMemberId ?? "",
       activeBookIndex,
       bookSlides: mergedSlides,
-      friendLetters: prioritizeFriendLetters(this.allFriendLetters, activeBook, currentState.stories),
+      friendLetters: prioritizeFriendLetters(this.mergedFriendLetters(), activeBook, currentState.stories),
       storyOptions: storyOptionsFor(shelf, currentStoryTitle),
       currentStoryTitle,
       currentStoryLabel: activeBook?.title || "先随便聊聊",
@@ -854,7 +877,7 @@ Page({
     const recommended = recommendedQuestionFor(latestContribution(memories.filter(memory => !isProtectedMemory(memory))), this.recommendationOffset);
     this.setData({
       activeBookIndex: index,
-      friendLetters: prioritizeFriendLetters(this.allFriendLetters, slide, this.roomSnapshot?.stories),
+      friendLetters: prioritizeFriendLetters(this.mergedFriendLetters(), slide, this.roomSnapshot?.stories),
       storyChooserOpen: false,
       coverTitle: slide.title,
       coverSubtitle: slide.subtitle,

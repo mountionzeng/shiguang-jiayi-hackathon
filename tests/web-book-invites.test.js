@@ -1034,3 +1034,36 @@ test("collaboration_busy retries still reuse the original version and intent", a
   assert.equal(new Set(versions.map(String)).size, 1, "忙等重试沿用同一个版本号");
   assert.equal((await rowOf(harness, invitationId)).webSync.state, "synced");
 });
+
+test("scoped webBookFamilyIds decouples native invites from story-web-* pilot gating", async () => {
+  const { call, create, tables } = setup({
+    peoplePilot: true,
+    publicRollout: true,
+    webBookFamilyIds: ["family_owner", "family_friend"],
+  });
+  const { token } = await create([video]);
+  // Allowed friend can apply to story-web-* invite
+  assert.equal((await call("friend", "inviteAccept", { token })).status, "pending");
+  // Out-of-scope family is rejected on story-web-* invite even when publicRollout is true
+  await assert.rejects(call("other", "inviteAccept", { token }), { code: "STORY_ACCESS_DISABLED" });
+  await assert.rejects(call("other", "inviteManage", { storyId, includePeople: true }), { code: "STORY_ACCESS_DISABLED" });
+  // Native story invites stay open for other accounts
+  const nativeId = "story-native-open-1";
+  tables.set(`stories:family_other_${nativeId}`, {
+    familyId: "family_other", id: nativeId, currentRevisionId: "revision-native-1",
+    memoryIds: [], writingMode: "objective",
+  });
+  tables.set("biography_drafts:family_other_revision-native-1", {
+    familyId: "family_other", id: "revision-native-1", storyId: nativeId,
+    revision: {
+      id: "revision-native-1", storyId: nativeId,
+      draft: { title: "原生故事", chapters: [{ id: "chapter-1", title: "一", content: [{ text: "正文" }] }] },
+    },
+  });
+  const nativeCreated = await call("other", "inviteCreate", {
+    familyId: "family_other", storyId: nativeId, chapterIds: ["chapter-1"], permissions: { read: true },
+  });
+  assert.ok(nativeCreated.token);
+  const nativeAccepted = await call("friend", "inviteAccept", { token: nativeCreated.token });
+  assert.equal(nativeAccepted.status, "approved");
+});
