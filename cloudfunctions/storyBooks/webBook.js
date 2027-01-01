@@ -46,6 +46,14 @@ async function webBook(repo, ctx, input, options, canary) {
   )
     return repo;
   if (
+    options.peoplePilot &&
+    ((Array.isArray(options.webBookFamilyIds) && options.webBookFamilyIds.length > 0) ||
+      options.webBookPublicRollout === true) &&
+    !options.webBookPublicRollout &&
+    !options.webBookFamilyIds.includes(ctx.familyId)
+  )
+    throw identityError("STORY_ACCESS_DISABLED");
+  if (
     typeof options.webRead !== "function" ||
     typeof options.webFilm !== "function"
   )

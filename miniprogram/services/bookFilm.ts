@@ -28,11 +28,23 @@ export type BookFilm = {
   shotRanges?: FilmShot[];
   storyboard?: Array<{ title: string; text: string }>;
 };
+export type PeerFilm = {
+  threadId: string;
+  clipId: string;
+  revision: string;
+  authorName: string;
+  durationSec: number;
+  durationLabel: string;
+  createdAt: number;
+  note?: string;
+  url: string;
+};
 export type BookFilmState = {
   film: BookFilm | null;
   versions: FilmVersion[];
   draft: FilmDraft | null;
   capabilities: FilmCapabilities;
+  peerFilms?: PeerFilm[];
 };
 export type FilmEdit = { shotId: string; field: string; value: string | number };
 export type FilmUpdatePlan = {
@@ -370,11 +382,36 @@ export function filmUpdateStageLabel(job: FilmUpdateJob): string {
   return "正在更新";
 }
 
+export function readPeerFilms(value: unknown): PeerFilm[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 50).flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const raw = item as Record<string, unknown>;
+    const url = sharedBookCoverUrl(raw.url);
+    const threadId = typeof raw.threadId === "string" && /^[a-f0-9-]{36}$/.test(raw.threadId) ? raw.threadId : "";
+    const clipId = typeof raw.clipId === "string" && raw.clipId.length > 0 && raw.clipId.length <= 200 ? raw.clipId : "";
+    const revision = typeof raw.revision === "string" && /^[a-f0-9]{64}$/.test(raw.revision) ? raw.revision : "";
+    const authorName = safeText(raw.authorName, 80).trim() || "共同创作者";
+    const durationSec = typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) && raw.durationSec > 0
+      ? Math.round(raw.durationSec * 10) / 10 : undefined;
+    const createdAt = safeInt(raw.createdAt, 1);
+    if (!url || !threadId || !clipId || !revision || durationSec === undefined || createdAt === undefined) return [];
+    const note = safeText(raw.note, 300).trim();
+    return [{
+      threadId, clipId, revision, authorName, durationSec,
+      durationLabel: `${durationSec.toFixed(1)}s`,
+      createdAt,
+      ...(note ? { note } : {}),
+      url,
+    }];
+  });
+}
+
 async function readBridge(action: string, input: Record<string, unknown>) {
   const response = await wx.cloud.callFunction({ name: "drinkingTimeBridge", data: { action, ...input } });
   const result = response.result as {
     error?: unknown; document?: MailboxBook; film?: unknown; proof?: string; saveSource?: string;
-    versions?: unknown; draft?: unknown; capabilities?: unknown;
+    versions?: unknown; draft?: unknown; capabilities?: unknown; peerFilms?: unknown;
   } | undefined;
   if (!result || result.error) throw new Error("暂时无法读取视频，请重试。");
   return result;
@@ -423,11 +460,13 @@ export async function readBookFilmState(storyId: string, exportedAt?: number): P
     storyId,
     ...(Number.isSafeInteger(exportedAt) && (exportedAt as number) > 0 ? { exportedAt } : {}),
   });
+  const peerFilms = readPeerFilms(result.peerFilms);
   return {
     film: readFilm(result.film),
     versions: readFilmVersions(result.versions),
     draft: readFilmDraft(result.draft),
     capabilities: readFilmCapabilities(result.capabilities),
+    ...(peerFilms.length ? { peerFilms } : {}),
   };
 }
 

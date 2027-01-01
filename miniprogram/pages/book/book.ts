@@ -1,6 +1,6 @@
 import { friendlyWebError, isWebWork, webRefOf, workPath } from "../../services/webShelf";
 import { ensureWebWorkSynced, pullWebWorkUpdates, pushChapterToWeb } from "../../services/webWorkSync";
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook, type PeerFilm } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage, requestArticleDraft } from "../../services/articleConversation";
@@ -119,7 +119,8 @@ Page({
     mailboxScrollTarget: "",
     filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
     bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
-    bookFilmVersions: [] as Array<{ createdAt: number; label: string; latest: boolean; current: boolean }>,
+    bookFilmVersions: [] as Array<{ key: string; createdAt?: number; clipId?: string; label: string; latest: boolean; current: boolean; peer?: boolean }>,
+    bookFilmPeerFilms: [] as PeerFilm[], activeBookPeerFilm: null as PeerFilm | null,
     bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false, bookFilmCanGenerate: false,
     filmEditShotId: "", filmEditValues: {} as Record<string, string>,
     filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
@@ -690,15 +691,28 @@ Page({
     return this.openBookFilm();
   },
   applyBookFilm(film: BookFilm | null, state?: BookFilmState | null) {
-    const versions = (state?.versions ?? []).map((version, index) => ({
-      createdAt: version.createdAt,
-      label: filmVersionLabel(version.createdAt),
-      latest: index === 0,
-      current: version.createdAt === film?.exportedAt,
-    }));
+    const peerFilms = state?.peerFilms ?? [];
+    const versions = [
+      ...(state?.versions ?? []).map((version, index) => ({
+        key: `v:${version.createdAt}`,
+        createdAt: version.createdAt,
+        label: filmVersionLabel(version.createdAt),
+        latest: index === 0,
+        current: version.createdAt === film?.exportedAt,
+      })),
+      ...peerFilms.map(peer => ({
+        key: `p:${peer.clipId}`,
+        clipId: peer.clipId,
+        label: `${peer.authorName} · ${peer.durationLabel} · 好友回传`,
+        latest: false,
+        current: false,
+        peer: true,
+      })),
+    ];
     this.setData({
       bookFilm: film, bookFilmShot: filmShotAt(film?.shotRanges ?? [], 0),
       bookFilmVersions: versions, bookFilmDraft: state?.draft ?? null,
+      bookFilmPeerFilms: peerFilms, activeBookPeerFilm: null,
       bookFilmCanEdit: Boolean(state?.capabilities.canEdit && state.draft),
       bookFilmCanGenerate: Boolean(state?.capabilities.canGenerate && state.draft),
       filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
@@ -708,7 +722,7 @@ Page({
     if (this.data.editing || this.data.saving || this.data.generating || this.data.bookFilmLoading) return;
     const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
     this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, filmSaveSource: "",
-      bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
+      bookFilmVersions: [], bookFilmPeerFilms: [], activeBookPeerFilm: null, bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
       ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
     this.clearFilmPoll();
@@ -755,9 +769,21 @@ Page({
       if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmLoading: false });
     }
   },
-  async selectBookFilmVersion(event: { currentTarget: { dataset: { exportedAt?: number } } }) {
+  async selectBookFilmVersion(event: { currentTarget: { dataset: { exportedAt?: number; clipId?: string } } }) {
+    const clipId = String(event.currentTarget.dataset.clipId || "");
+    if (clipId) {
+      if (this.data.bookFilmLoading) return;
+      const found = (this.data.bookFilmPeerFilms as PeerFilm[]).find(item => item.clipId === clipId);
+      if (!found) return;
+      this.setData({ activeBookPeerFilm: found, filmEditShotId: "", filmEditDirty: false, filmEditNotice: "" });
+      return;
+    }
     const exportedAt = Number(event.currentTarget.dataset.exportedAt);
     if (!Number.isSafeInteger(exportedAt) || exportedAt < 1 || this.data.bookFilmLoading) return;
+    if (this.data.activeBookPeerFilm) {
+      this.setData({ activeBookPeerFilm: null });
+      if (exportedAt === this.data.bookFilm?.exportedAt) return;
+    }
     if (exportedAt === this.data.bookFilm?.exportedAt) return;
     await this.reloadBookFilm(exportedAt);
   },
