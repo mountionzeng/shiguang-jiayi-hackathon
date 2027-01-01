@@ -251,7 +251,7 @@ Page({
       chapters: [], selectionSummary: '', characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
       inviteBusy: false, inviteNotice: '',
       shareReady: false, qrImagePath: '', codeNotice: '', familyShareReady: false, familyCardImageUrl: '',
-      webLinkReady: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false,
+      webLinkReady: false, webLinkBusy: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false,
       webLinkAvailable: false,
       previewLine: '', previewCaption: '', filmBusy: false, filmNotice: '', filmReady: false });
   },
@@ -443,11 +443,11 @@ Page({
         : this.data.track === 'public' ? '扫码者须经我确认后才能加入' : '点开卡片即可加入共创';
     return { previewLine: line, previewCaption: caption };
   },
-  busy(): boolean { return this.data.exportBusy || this.data.albumSaving || this.data.inviteBusy || this.data.filmBusy; },
+  busy(): boolean { return this.data.exportBusy || this.data.albumSaving || this.data.inviteBusy || this.data.filmBusy || this.data.webLinkBusy; },
   /** 视图只读这两个派生字段：加载/导出/邀请进行中一律锁交互，范围切换随时同步给按钮高亮。 */
   syncView(extra: Record<string, unknown> = {}) {
     const next = { ...this.data, ...extra };
-    this.setData({ locked: next.loading || next.exportBusy || next.albumSaving || next.inviteBusy || next.filmBusy,
+    this.setData({ locked: next.loading || next.exportBusy || next.albumSaving || next.inviteBusy || next.filmBusy || next.webLinkBusy,
       effective: this.effectiveScope(), ...extra });
   },
   async checkExportCapability(epoch: number) {
@@ -744,7 +744,7 @@ Page({
       this.setData({ codeNotice: link?.reason || '网页邀请尚未接通，暂不能复制网页链接。' });
       return;
     }
-    if (!this.snapshot || this.data.mode !== 'invite' || this.busy() || this.data.webLinkBusy) return;
+    if (!this.snapshot || this.data.mode !== 'invite' || this.busy()) return;
     // 只挡公开档。网页链接不支持审批，公开档必须走小程序码；私发档不受这个字段影响。
     if (this.data.track === 'public') {
       this.setData({ codeNotice: '公开发布需要你确认才能加入，网页链接做不到这一点；请用上面的小程序码发布。' });
@@ -761,15 +761,16 @@ Page({
     const active = () => !this.hidden && this.epoch === epoch && this.snapshot === snapshot;
     this.syncView({ webLinkBusy: true, codeNotice: '正在生成网页邀请链接…' });
     try {
-      // 链接是持链生效的：改了范围再签一条，旧的还在外面流通。先进后出会越攒越多条
-      // 活链接，所以先把上一条收掉。收不掉也不拦着签新的——但会如实说明旧的还活着，
-      // 让用户自己在「撤销」里再处理一次，绝不假装它已经失效。
-      let previousLive = false;
+      // 撤销未确认时保留原来的撤销入口，避免同时流通多条有效链接。
       if (this.webInviteId && this.webInviteRef) {
         const retired = await revokeWebInvite(this.webInviteRef, this.webInviteId).catch(() => ({ status: 'unavailable' as const }));
-        previousLive = retired.status !== 'ok';
         if (!active()) return;
+        if (retired.status !== 'ok') {
+          this.setData({ codeNotice: '旧链接可能仍有效，请先撤销旧链接再生成。' });
+          return;
+        }
         this.webInviteId = ''; this.webInviteRef = '';
+        this.setData({ webLinkReady: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false });
       }
       const result = await createWebInvite(ref, {
         mode: 'edit', scopeKind,
@@ -786,18 +787,24 @@ Page({
       }
       this.webInviteId = result.id;
       this.webInviteRef = ref;
-      const qrPath = await this.writeWebLinkQr(result.url);
-      if (!active()) return;
-      await new Promise<void>(resolve => wx.setClipboardData({ data: result.url!, success: () => resolve(), fail: () => resolve() }));
+      const url = result.url;
+      this.setData({ webLinkUrl: url, webLinkReady: true, webLinkStale: false,
+        codeNotice: '网页邀请已生成，可长按下方链接复制。' }, () => {
+        if (active()) wx.pageScrollTo?.({ selector: '#web-invite', duration: 180 });
+      });
+      const [qrPath, copied] = await Promise.all([
+        this.writeWebLinkQr(url).catch(() => ''),
+        new Promise<boolean>(resolve => wx.setClipboardData({
+          data: url, success: () => resolve(true), fail: () => resolve(false),
+        })).catch(() => false),
+      ]);
       if (!active()) return;
       // 说清这条链接到底开了什么：几章、几部成片、有没有连原始素材一起开放。
       const material = scopeKind === 'full' ? '；这会连原始素材与时间线一起开放。' : '；不含原始素材与时间线。';
-      this.setData({ webLinkUrl: result.url, webLinkQrPath: qrPath, webLinkReady: true,
-        // 新链接签的就是当前这次选择，旧的「范围已改」提示必须同时清掉：
-        // 留着会让用户以为手上这条还是旧范围，白撤一条好链接。
-        webLinkStale: false,
-        codeNotice: (previousLive ? '上一条网页链接没能撤销，可能还在生效，请再撤一次。' : '')
-          + `网页邀请链接已复制，开放${decided.description}共创。对方在电脑上打开即可一起创作${material}` });
+      this.setData({ webLinkQrPath: qrPath,
+        codeNotice: (copied ? '网页邀请链接已复制。' : '链接已生成，请长按下方链接复制。')
+          + (qrPath ? '' : '二维码生成失败，链接仍可使用。')
+          + `开放${decided.description}共创${material}` });
     } catch (error) {
       if (active()) this.setData({ codeNotice: error instanceof Error ? error.message : '暂时无法生成网页邀请链接。' });
     } finally { if (active()) this.syncView({ webLinkBusy: false }); }

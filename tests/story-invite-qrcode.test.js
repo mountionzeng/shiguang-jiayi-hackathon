@@ -150,3 +150,14 @@ test('非主人不能代开公开审批，伪造的 requireApproval 会被拒绝
     chapterIds: ['chapter-one'], permissions: { read: true, forward: false, copy: false }, inviteeName: '某人', requireApproval: 'yes' }),
   /不可访问|暂未开放/);
 });
+
+test('签发、解析和撤销邀请小程序码前均惰性确保 story_invite_scenes 集合存在', async () => {
+  const f = await setup();
+  const ensured = [];
+  f.repo.ensureCollection = async name => { ensured.push(name); };
+  const created = await createInvite(f, { requireApproval: true });
+  const qr = await f.call('owner', 'inviteQrCode', { invitationId: created.invitationId });
+  await f.call('friend', 'inviteSceneResolve', { sceneCode: qr.sceneCode });
+  await f.call('owner', 'inviteRevoke', { familyId: 'family_owner', storyId: 'story-a', invitationId: created.invitationId });
+  assert.deepEqual(ensured, ['story_invite_scenes', 'story_invite_scenes', 'story_invite_scenes']);
+});

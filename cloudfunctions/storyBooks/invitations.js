@@ -372,6 +372,9 @@ function createInvitationService(repo, options = {}) {
   const includeWebPeople = typeof options.inspectCollaboration === 'function' && Boolean(options.bootstrapAppId);
   // 跨端同步只能在本地事务提交之后跑：本地授权已经生效，网页失败只记原因，绝不回滚。
   return async (ctx, input, verifyCreate) => {
+    if (['inviteQrCode', 'inviteSceneResolve', 'inviteRevoke'].includes(input.action)) {
+      await repo.ensureCollection?.('story_invite_scenes');
+    }
     let pending = null;
     let result = await repo.transaction(async tx => {
     await assertCurrentIdentity(tx, ctx);

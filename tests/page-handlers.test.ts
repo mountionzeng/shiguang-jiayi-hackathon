@@ -209,7 +209,29 @@ test('普通页面首屏只读取当前内容，回忆正文与人物不等待�
   }
 });
 
-test("every registered page enables WeChat friend sharing without exposing story text", () => {
+test("login opens directly from the main package and home preloads the two capture entry packages", () => {
+  const app = JSON.parse(readFileSync("miniprogram/app.json", "utf8"));
+  const login = "packages/web-login/pages/confirm/index";
+  assert.equal(app.pages[0], "pages/index/index");
+  assert.ok(app.pages.includes(login));
+  assert.ok(!app.subPackages.some((group: { root: string }) => login.startsWith(group.root + "/")));
+  const preload = app.preloadRule["pages/index/index"];
+  assert.equal(preload.network, "all");
+  for (const name of ["me", "interview"]) {
+    assert.ok(preload.packages.includes(name));
+    assert.ok(app.subPackages.some((group: { name: string; root: string }) => group.name === name && group.root === "pages/" + name));
+  }
+  assert.ok(!app.usingComponents?.["story-switcher"]);
+  for (const route of app.pages) {
+    const base = "miniprogram/" + route;
+    const config = JSON.parse(readFileSync(base + ".json", "utf8"));
+    assert.equal(config.usingComponents?.["story-switcher"],
+      readFileSync(base + ".wxml", "utf8").includes("<story-switcher") ? "/components/story-switcher/story-switcher" : undefined);
+  }
+  assert.match(readFileSync("miniprogram/pages/interview/interview.wxml", "utf8"), /stage === 'loading'[\s\S]*正在读取回忆/);
+});
+
+test("login stays private and story pages enable WeChat friend sharing without exposing story text", () => {
   const app = JSON.parse(readFileSync("miniprogram/app.json", "utf8")) as {
     pages: string[];
     subPackages: Array<{ root: string; pages: string[] }>;
@@ -224,6 +246,10 @@ test("every registered page enables WeChat friend sharing without exposing story
   }
   all.forEach((pagePath) => {
     const source = readFileSync(`miniprogram/${pagePath}.ts`, "utf8");
+    if (pagePath === "packages/web-login/pages/confirm/index") {
+      assert.doesNotMatch(source, /onShareAppMessage|onShareTimeline|showShareMenu/);
+      return;
+    }
     assert.match(source, /onShareAppMessage\s*\(/, `${pagePath} must implement onShareAppMessage`);
     if (pagePath !== "pages/invite/invite") {
       assert.match(source, /path:\s*["']\/pages\/index\/index["']/, `${pagePath} must share the safe home path`);
@@ -2666,7 +2692,9 @@ test("更新当前和另存日期版本都保留可重新打开的旧版本", as
   const dated = storage.roomState().contributions.find(item => item.id === memory.id)!;
   const revisions = memoryAiRevisions(dated);
   assert.equal(dated.text, "我和外婆坐在旧屋檐下，听雨落在青瓦上。");
-  assert.ok(revisions.some(revision => revision.versionLabel?.startsWith("2026年")), "日期版本有可见标签");
+  const savedOn = new Date();
+  const datePrefix = `${savedOn.getFullYear()}年${savedOn.getMonth()+1}月${savedOn.getDate()}日版本`;
+  assert.ok(revisions.some(revision => revision.versionLabel?.startsWith(datePrefix)), "日期版本有可见标签");
   assert.equal(revisions[0].text, "屋檐下听雨。", "最初原版仍保留");
 
   const reopened = instantiate(await pageDefinition("archive"));

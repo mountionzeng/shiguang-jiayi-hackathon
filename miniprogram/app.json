@@ -5,7 +5,8 @@
     "pages/stories/stories",
     "pages/recall/recall",
     "pages/room/room",
-    "pages/book/book"
+    "pages/book/book",
+    "packages/web-login/pages/confirm/index"
   ],
   "subPackages": [
     {
@@ -81,13 +82,6 @@
       ]
     },
     {
-      "root": "packages/web-login",
-      "name": "web-login",
-      "pages": [
-        "pages/confirm/index"
-      ]
-    },
-    {
       "root": "packages/web-mailbox",
       "name": "web-mailbox",
       "pages": [
@@ -104,8 +98,11 @@
     "navigationBarTitleText": "拾光家忆"
   },
   "style": "v2",
-  "usingComponents": {
-    "story-switcher": "/components/story-switcher/story-switcher"
+  "preloadRule": {
+    "pages/index/index": {
+      "network": "all",
+      "packages": ["me", "interview"]
+    }
   },
   "sitemapLocation": "sitemap.json",
   "lazyCodeLoading": "requiredComponents"

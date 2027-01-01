@@ -34,6 +34,7 @@ Component({
     memoirOpen: false,
     recent: [] as RecentMemoryView[],
     recentLoaded: false,
+    recentRequest: 0,
     recentError: "",
   },
 
@@ -76,13 +77,16 @@ Component({
 
     /** 回忆录：先想起哪一段，再接着聊。 */
     async openMemoir() {
-      this.setData({ memoirOpen: true, recentError: "" });
+      const recentRequest = this.data.recentRequest + 1;
+      this.setData({ memoirOpen: true, recentRequest, recent: [], recentLoaded: false, recentError: "" });
       try {
-        const state = await loadRoomStateRemoteFirst();
+        const state = await loadRoomStateRemoteFirst({ view: "home" });
+        if (this.data.recentRequest !== recentRequest) return;
         this.setData({ recent: recentMemories(state.contributions), recentLoaded: true });
       } catch (error) {
+        if (this.data.recentRequest !== recentRequest) return;
         logLoadError("story-switcher", error);
-        this.setData({ recentLoaded: true, recentError: "回忆暂时没加载出来，可以先随手记一段。" });
+        this.setData({ recentError: "最近的回忆暂时没加载出来，请稍后重试。" });
       }
     },
 

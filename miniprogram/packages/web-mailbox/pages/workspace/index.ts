@@ -75,6 +75,7 @@ function timelineLines(timeline?: ReviewTimeline): string[] {
 }
 type Track = { id: string; authorName: string; assets: Clip[]; clips: Clip[] };
 type Preference = {
+  scopeKind?: string;
   threadId: string;
   authorName: string;
   push: boolean;
@@ -143,7 +144,8 @@ function peopleFor(r: Result) {
         ...letter,
         // 「谁改了什么」优先用网页侧的事实摘要，没给才回落到加入/修改两句话。
         line: letter.summary || (letter.joined ? "加入共创" : "正文修改"),
-        types: (letter.contentTypes || []).map(kind => contentTypeLabels[kind]).filter(Boolean).join("、"),
+        types: person.scopeKind === "films" ? "" :
+          (letter.contentTypes || []).map(kind => contentTypeLabels[kind]).filter(Boolean).join("、"),
       },
       clips: (track?.clips ?? []).map(clip => ({
         ...timed(clip),
@@ -480,6 +482,12 @@ Page({
   },
   openPeople() {
     if (this.data.section !== "updates" || !this.data.accessId || this.data.accessId !== this.ref) return;
+    const pages = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+    const previous = pages[pages.length - 2];
+    if (previous?.route === "pages/room/room" && previous.data.accessStoryId === this.ref) {
+      wx.navigateBack();
+      return;
+    }
     wx.navigateTo({ url: "/pages/room/room?storyId=" + encodeURIComponent(this.data.accessId) });
   },
   select(e: Tap) {

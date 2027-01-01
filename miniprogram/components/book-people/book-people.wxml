@@ -2,7 +2,8 @@
   <view class="eyebrow">{{title}}</view>
   <block wx:if="{{!detail}}">
     <view class="heading serif">这本书的人物</view>
-    <view class="intro">管理一起创作的作者和可以阅读的读者。</view>
+    <navigator wx:if="{{web && ready && (webRows.length || authorRows.length)}}" class="intro text-action" url="/packages/web-mailbox/pages/workspace/index?ref={{storyId}}&section=updates">查看共创回信与成片 ›</navigator>
+    <view wx:else class="intro">管理一起创作的作者和可以阅读的读者。</view>
     <view class="caption" wx:if="{{loading}}">正在核对人物与权限…</view>
     <view class="notice" wx:if="{{notice}}">{{notice}}</view>
     <view class="people-list" wx:if="{{authorRows.length}}">
@@ -48,7 +49,7 @@
         <text class="chevron">›</text>
       </button>
     </view>
-    <view class="empty intro" wx:if="{{ready && !people.length}}">这本书还没有关联的人物。可以先邀请一位家人或朋友。</view>
+    <view class="empty intro" wx:if="{{ready && !people.length && !webRows.length}}">这本书还没有关联的人物。可以先邀请一位家人或朋友。</view>
     <button wx:if="{{!isCopyView}}" class="primary" bindtap="addPerson" disabled="{{!ready || loading || busy}}">邀请一位亲友</button>
     <view class="caption">{{isCopyView ? '点原作者可调整你们之间的推送与接收提醒，或退出这本书的协作。' : '出现在故事里，不代表能读原稿。只有本人接受邀请后，选中的章节才会开放。'}}</view>
     <button class="text-action" bindtap="refresh" disabled="{{loading || busy}}">刷新加入状态</button>

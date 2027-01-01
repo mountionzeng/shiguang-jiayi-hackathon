@@ -108,8 +108,7 @@ function fitsInVersion(byteLength: number, version: number): boolean {
 }
 
 /** 字节模式：4 位模式指示 + 字符计数（版本 1–9 用 8 位）+ 数据 + 终止符 + 填充。 */
-function dataCodewords(text: string, version: number): number[] {
-  const bytes = Array.from(new TextEncoder().encode(text));
+function dataCodewords(bytes: number[], version: number): number[] {
   const bits: number[] = [];
   const push = (value: number, length: number) => {
     for (let i = length - 1; i >= 0; i--) bits.push((value >>> i) & 1);
@@ -359,14 +358,17 @@ export const MAX_QR_TEXT_BYTES = Math.floor((capacityBytes(MAX_VERSION) * 8 - 4 
  */
 export function encodeQr(text: string, forcedMask?: number): QrMatrix {
   if (typeof text !== 'string' || !text) throw new Error('二维码内容不能为空。');
-  const byteLength = new TextEncoder().encode(text).length;
+  // 小程序运行时不一定提供 TextEncoder。按 UTF-8 字节计量和编码，复用同一份结果。
+  const encoded = encodeURIComponent(text).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const bytes = Array.from(encoded, char => char.charCodeAt(0));
+  const byteLength = bytes.length;
   let version = 0;
   for (let candidate = 1; candidate <= MAX_VERSION; candidate++) {
     if (fitsInVersion(byteLength, candidate)) { version = candidate; break; }
   }
   if (!version)
     throw new Error('这段内容太长，暂时生成不了二维码，请改用复制链接。');
-  const words = interleave(dataCodewords(text, version), version);
+  const words = interleave(dataCodewords(bytes, version), version);
   const base = buildGrid(version);
   placeData(base, words, version);
   const draw = (mask: number): Grid => {

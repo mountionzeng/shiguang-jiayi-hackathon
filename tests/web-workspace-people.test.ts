@@ -2,6 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+test("网页故事人物页以当前作品进入共创回信，不另开人物管理", () => {
+  const template = readFileSync("miniprogram/components/book-people/book-people.wxml", "utf8");
+  assert.ok(template.includes('url="/packages/web-mailbox/pages/workspace/index?ref={{storyId}}&section=updates"'));
+  assert.ok(template.includes("查看共创回信与成片"));
+  assert.ok(template.includes("!people.length && !webRows.length"));
+});
+
 test("书和视频按协作关系归入人物，不凭同名授权或自动采用", async () => {
   const ref = "story-web-1-" + "a".repeat(32);
   let page: any;
@@ -11,6 +18,7 @@ test("书和视频按协作关系归入人物，不凭同名授权或自动采�
   // B 端 review.timeline：describe() 逐镜给出的事实，friend 的 change 才代表这一版改过。
   const shot = (over: any = {}) => ({ number: 2, start: 1.5, duration: 2, included: true, change: true, ...over });
   let reviewTimeline: any = undefined;
+  let scopeKind = "chapters";
   (globalThis as any).Page = (p: any) => {
     page = p;
     p.setData = (d: any) => Object.assign(p.data, d);
@@ -36,7 +44,7 @@ test("书和视频按协作关系归入人物，不凭同名授权或自动采�
       // 真实 updates 回执的形状：根上是 preferences / letters / tracks。
       // 网页侧算好的摘要与可执行性由这里带回，界面优先采用它。
       return {result:{status:"ok",version:8,
-        preferences:["a","b"].map(threadId=>({threadId,authorName:"小李",push:true,receive:true,scopeKind:"chapters",hasVideoAccess:true,hasRawMaterialAccess:false})),
+        preferences:["a","b"].map(threadId=>({threadId,authorName:"小李",push:true,receive:true,scopeKind,hasVideoAccess:true,hasRawMaterialAccess:false})),
         letters:[{threadId:"b",entryId:"entry-b",seen:false,joined:false,
           summary:"只改了正文",contentTypes:["text"]}],
         tracks:[{id:"b",clips:[
@@ -65,6 +73,11 @@ test("书和视频按协作关系归入人物，不凭同名授权或自动采�
   // 回信那行也用网页侧的摘要与内容类型，不再只说「正文修改」。
   assert.equal(page.data.people[1].letter.line,"只改了正文");
   assert.equal(page.data.people[1].letter.types,"正文");
+  scopeKind="films";
+  await page.refresh();
+  assert.equal(page.data.people[1].letter.types,"");
+  scopeKind="chapters";
+  await page.refresh();
   assert.match(page.data.accessNote,/未开放/);
   page.openPeople();
   grant="different-book";

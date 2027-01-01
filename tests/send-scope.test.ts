@@ -55,6 +55,7 @@ async function issue(context: any, rows: Array<{ id: string; checked?: boolean; 
     arrayBufferToBase64: () => '',
     getFileSystemManager: () => ({ writeFile: ({ success }: any) => success && success() }),
     hideShareMenu: () => {}, setStorageSync: () => {}, getStorageSync: () => '',
+    ...extra.wx,
   };
   try {
     const def = await definition();
@@ -73,10 +74,56 @@ async function issue(context: any, rows: Array<{ id: string; checked?: boolean; 
     if (extra.useFull !== undefined) p.data.useFull = extra.useFull;
     if (extra.fullAvailable !== undefined) p.data.fullAvailable = extra.fullAvailable;
     if (extra.callApplyServerScopes) p.applyServerScopes(context, 1);
+    if (extra.previous) {
+      p.webInviteId = 'previous';
+      p.webInviteRef = context.ref;
+      p.data.webLinkReady = true;
+    }
     await p.copyWebLink();
     return { calls, page: p, created: calls.find(c => c.command?.op === 'createWebInvite')?.command };
   } finally { (globalThis as any).wx = prior; }
 }
+
+test('换链撤销失败时保留旧链接的管理入口，不重复建链', async () => {
+  const operations: string[] = [];
+  const { page } = await issue(contextFor([chapter(11)]), [{ id: chapter(11).key }], { previous: true, wx: {
+    cloud: { callFunction: async ({ data }: any) => {
+      operations.push(data.command.op);
+      return { result: { status: 'unavailable' } };
+    } },
+  } });
+  assert.deepEqual(operations, ['revokeWebInvite']);
+  assert.equal(page.webInviteId, 'previous');
+  assert.equal(page.data.webLinkReady, true);
+  assert.match(page.data.codeNotice, /旧链接/);
+});
+
+test('网页邀请在缺少 TextEncoder 的小程序里也能显示二维码和复制结果', async () => {
+  const prior = globalThis.TextEncoder;
+  try {
+    (globalThis as any).TextEncoder = undefined;
+    const { page } = await issue(contextFor([], [film(AT1)]), [{ id: film(AT1).key, isFilm: true }]);
+    assert.equal(page.data.webLinkReady, true);
+    assert.ok(page.data.webLinkQrPath);
+    assert.match(page.data.codeNotice, /已复制/);
+  } finally { globalThis.TextEncoder = prior; }
+});
+
+test('二维码写入及剪贴板失败仍显示可选择的链接和撤销入口', async () => {
+  const { page } = await issue(contextFor([chapter(11)]), [{ id: chapter(11).key }], { wx: {
+    setClipboardData: ({ fail }: any) => fail(),
+    getFileSystemManager: () => ({ writeFile: ({ fail }: any) => fail() }),
+  } });
+  assert.equal(page.data.webLinkReady, true);
+  assert.match(page.data.webLinkUrl, /^https:/);
+  assert.equal(page.data.webLinkQrPath, '');
+  assert.match(page.data.codeNotice, /长按/);
+  assert.doesNotMatch(page.data.codeNotice, /已复制/);
+  assert.ok(page.webInviteId);
+  const template = readFileSync('miniprogram/packages/story-sharing/pages/send/index.wxml', 'utf8');
+  assert.match(template, /{{codeNotice}}/);
+  assert.match(template, /user-select="true"[^>]*>{{webLinkUrl}}/);
+});
 
 test('整本书只按 chapters + 全部章节号开放，绝不变成 full', async () => {
   const context = contextFor([chapter(11), chapter(12), chapter(13)], [film(AT1)]);

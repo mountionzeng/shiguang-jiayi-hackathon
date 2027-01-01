@@ -452,6 +452,7 @@
     "story_invitations": [
       "family_story_status: familyId, storyId, status"
     ],
+    "story_invite_scenes": [],
     "story_invite_indexes": [],
     "story_invite_rates": [],
     "story_rollout_admissions": [],

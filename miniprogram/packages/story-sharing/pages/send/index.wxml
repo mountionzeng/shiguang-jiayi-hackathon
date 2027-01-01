@@ -78,14 +78,15 @@
         不另起一屏确认。公开档不给网页链接（链接没有审批这一步），这里也如实说清。
       -->
       <block wx:if="{{webLinkAvailable}}">
-        <view class="web-link">
+        <view class="web-link" id="web-invite">
           <view class="caption">对方可以在电脑上打开网页链接一起创作。{{useFull ? '完整共创包含原始素材与时间线。' : '只开放所选章节与成片版本，不含原始素材与时间线。'}}</view>
-          <button class="secondary" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy || locked || track === 'public'}}">{{webLinkBusy ? '正在生成网页链接…' : webLinkReady ? '换一条新链接' : '生成网页邀请链接'}}</button>
+          <view class="notice" wx:if="{{codeNotice}}" role="alert">{{codeNotice}}</view>
+          <button class="secondary" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy || locked || track === 'public'}}">{{webLinkBusy ? '处理中…' : webLinkReady ? '换一条新链接' : '生成网页邀请链接'}}</button>
           <view class="caption" wx:if="{{track === 'public'}}">公开发布只走上面带审批的小程序码：网页链接谁点谁进，做不到「先经我确认」。</view>
           <block wx:if="{{webLinkReady}}">
             <view class="caption" wx:if="{{webLinkStale}}">内容选择已改，这条链接仍是上面那次选择的旧范围，还可以用；想按新范围分享请点上面的按钮重新生成，不需要了直接撤销。</view>
-            <image class="invite-qr web-link-qr" src="{{webLinkQrPath}}" mode="aspectFit" show-menu-by-longpress="true" />
-            <view class="web-link-url">{{webLinkUrl}}</view>
+            <image wx:if="{{webLinkQrPath}}" class="invite-qr web-link-qr" src="{{webLinkQrPath}}" mode="aspectFit" show-menu-by-longpress="true" />
+            <view class="web-link-url"><text user-select="true">{{webLinkUrl}}</text></view>
             <button class="text-action" bindtap="revokeWebLink" disabled="{{webLinkBusy}}">撤销这条网页链接</button>
           </block>
         </view>

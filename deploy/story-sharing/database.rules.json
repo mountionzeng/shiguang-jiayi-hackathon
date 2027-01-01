@@ -20,6 +20,7 @@
     "story_copy_media": { "read": false, "write": false },
     "story_copy_assets": { "read": false, "write": false },
     "story_invitations": { "read": false, "write": false },
+    "story_invite_scenes": { "read": false, "write": false },
     "story_invite_indexes": { "read": false, "write": false },
     "story_invite_rates": { "read": false, "write": false },
     "story_rollout_admissions": { "read": false, "write": false },

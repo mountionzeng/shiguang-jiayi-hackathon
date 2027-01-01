@@ -98,7 +98,7 @@
       <label class="row">接收对方更新<switch color="#346244" checked="{{person.receive}}" disabled="{{busy}}" data-thread="{{person.threadId}}" data-field="receive" bindchange="preference"/></label>
       <button wx:if="{{person.letter}}" class="row" bindtap="review" data-thread="{{person.threadId}}" disabled="{{busy}}">
         <text>{{person.letter.line}}</text>
-        <text class="stamp">{{person.letter.types ? '改了' + person.letter.types + ' · ' : ''}}{{person.letter.seen ? '已读 · ' : ''}}查看对比 ›</text>
+        <text class="stamp">{{person.letter.types ? '改了' + person.letter.types + ' · ' : ''}}{{person.letter.seen ? '已读 · ' : ''}}{{person.scopeKind === 'films' ? '查看回信' : '查看对比'}} ›</text>
       </button>
       <block wx:if="{{person.letter && entryId === person.letter.entryId}}">
         <view wx:for="{{review}}" wx:key="id">
@@ -107,7 +107,7 @@
           <view class="caption">对方的修改</view><text class="paragraph" user-select>{{item.removed ? '已移除' : item.after}}</text>
           <button wx:if="{{item.version >= 0 && !item.removed && item.after !== item.mine}}" class="choice" bindtap="decide" data-index="{{index}}" disabled="{{busy}}">采用这一章</button>
         </view>
-        <view class="caption" wx:if="{{!review.length}}">这次没有正文差异。</view>
+        <view class="caption" wx:if="{{!review.length && person.scopeKind !== 'films'}}">这次没有正文差异。</view>
         <!-- 好友镜头对照沿用文字回信同一块展开区：只读几句人话，不复制网页的复杂时间线。 -->
         <block wx:if="{{reviewShots.length}}">
           <view class="section">{{person.letter.authorName || '好友'}}改了这些镜头</view>

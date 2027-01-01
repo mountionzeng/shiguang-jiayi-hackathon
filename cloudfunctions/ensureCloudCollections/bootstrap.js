@@ -30,6 +30,7 @@ const CORE_COLLECTIONS = [
   "story_copy_media",
   "story_copy_assets",
   "story_invitations",
+  "story_invite_scenes",
   "story_invite_indexes",
   "story_invite_rates",
   "story_rollout_admissions",
