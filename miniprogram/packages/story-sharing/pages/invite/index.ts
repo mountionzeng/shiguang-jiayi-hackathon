@@ -4,21 +4,26 @@ const statusLabel=(status:string)=>({pending:'等待主人确认',approved:'已�
 Page({
   data:{recipient:false,available:false,loading:false,busy:false,title:'',notice:'',displayName:'',inviteeName:'',relation:'',relationOptions:['家人','朋友'],forward:false,edit:false,editAvailable:false,copy:false,copyAvailable:false,shareReady:false,
     chapters:[] as Array<{id:string;title:string;checked:boolean}>,invitations:[] as Array<Invitation & {label:string}>,returns:[] as StoryReturn[],status:null as InviteStatus|null,statusText:''},
-  storyId:'',familyId:'',token:'',shareToken:'',epoch:0,hidden:false,
-  onLoad(options:{storyId?:string;token?:string}={}) {
+  storyId:'',familyId:'',token:'',sceneCode:'',shareToken:'',epoch:0,hidden:false,
+  onLoad(options:{storyId?:string;token?:string;scene?:string}={}) {
     this.storyId=options.storyId || '';this.token=options.token || '';
-    this.setData({recipient:Boolean(this.token)});wx.hideShareMenu();
+    let decoded='';
+    if(typeof options.scene==='string' && options.scene) {
+      try { decoded=decodeURIComponent(options.scene); } catch { decoded=options.scene; }
+    }
+    this.sceneCode=/^i_[a-f0-9]{20}$/.test(decoded)?decoded:'';
+    this.setData({recipient:Boolean(this.token || this.sceneCode)});wx.hideShareMenu();
   },
   onShow(){this.hidden=false;void this.refresh();},
   onHide(){this.hidden=true;this.epoch++;this.shareToken='';this.familyId='';this.setData({title:'',chapters:[],invitations:[],returns:[],status:null,statusText:'',displayName:'',forward:false,edit:false,editAvailable:false,copy:false,copyAvailable:false,shareReady:false,available:false,busy:false});},
-  onUnload(){this.onHide();this.token='';},
+  onUnload(){this.onHide();this.token='';this.sceneCode='';},
   async refresh() {
     const epoch=++this.epoch;this.shareToken='';
     this.setData({loading:true,notice:'',available:false,title:'',chapters:[],invitations:[],returns:[],status:null,statusText:'',forward:false,edit:false,editAvailable:false,copy:false,copyAvailable:false,shareReady:false});
     try {
       // 朋友这一侧只凭邀请本身通行，不依赖主人才有的“亲友邀请已开放”能力。
       if(this.data.recipient) {
-        const status=await storySharing.status(this.token);if(this.hidden || epoch!==this.epoch)return;
+        const status=await storySharing.status(this.token,this.sceneCode || undefined);if(this.hidden || epoch!==this.epoch)return;
         this.setData({status,statusText:statusLabel(status.status),available:true});
         return;
       }
@@ -58,8 +63,8 @@ Page({
     if(this.data.busy || !this.data.available || !this.data.recipient)return;
     const epoch=this.epoch;this.setData({busy:true,notice:''});
     try {const status=this.data.status?.requireApproval === true
-      ? await storySharing.apply(this.token, this.data.status.displayName || this.data.status.inviteeName || '亲友')
-      : await storySharing.accept(this.token);if(this.hidden || epoch!==this.epoch)return;
+      ? await storySharing.apply(this.token, this.data.status.displayName || this.data.status.inviteeName || '亲友', this.sceneCode || undefined)
+      : await storySharing.accept(this.token, this.sceneCode || undefined);if(this.hidden || epoch!==this.epoch)return;
       this.setData({status,statusText:statusLabel(status.status)});
       if(status.status==='approved' && status.familyId && status.storyId)wx.redirectTo({url:sharedReadPath(status.familyId,status.storyId)});}
     catch(error){if(!this.hidden && epoch===this.epoch)this.setData({notice:error instanceof Error?error.message:'暂时没能加入，请稍后重试'});}
@@ -104,7 +109,7 @@ Page({
     try {
       const confirmed=await new Promise<boolean>((resolve,reject)=>wx.showModal({title:'退出这本书的协作？',content:'你将不再收到这本书的更新提醒，也不能继续读取授权的章节；你们各自的故事与已保留的副本都不受影响。',success:r=>resolve(r.confirm),fail:reject}));
       if(!confirmed || this.hidden || epoch!==this.epoch)return;
-      const result=await storySharing.leave(this.token);
+      const result=await storySharing.leave(this.token, this.sceneCode || undefined);
       if(this.hidden || epoch!==this.epoch)return;
       if(result.ok!==true)throw new Error('暂未确认退出结果，请刷新核对。');
       this.setData({notice:'已退出这本书的协作。'});await this.refresh();

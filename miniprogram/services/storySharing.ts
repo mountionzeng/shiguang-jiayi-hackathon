@@ -116,6 +116,7 @@ export const sharedReadPath = (
   return '/packages/story-sharing/pages/read/index?'+parts.join('&');
 };
 const call = createStoryCaller('当前版本暂不支持故事共享', '故事共享暂不可用，请稍后重试');
+const inviteCred = (token:string, sceneCode?:string) => sceneCode ? {sceneCode} : {token};
 
 export const storySharing = {
   capabilities:()=>measurePerformance('invite.capabilities',()=>call<{invitations:boolean;sharedEdit:boolean;copy:boolean;familyId?:string;preparedInvitation?:boolean}>('capabilities')),
@@ -138,10 +139,10 @@ export const storySharing = {
   /** 扫码落地：把短 scene 换成真实邀请引用，再由本页按 token 走原有流程。 */
   sceneResolve:(sceneCode:string)=>call<SceneResolution>('inviteSceneResolve',{sceneCode}),
   create:(familyId:string,storyId:string,chapterIds:string[],forward:boolean,edit=false,copy=false,inviteeName?:string,relation?:string)=>measurePerformance('invite.create',()=>call<{token:string;invitationId:string}>('inviteCreate',{renewPending:true,resendAccepted:true,familyId,storyId,chapterIds,permissions:{read:true,forward,edit,copy},...(inviteeName?{inviteeName}:{}),...(relation?{relation}:{})})),
-  status:(token:string)=>call<InviteStatus>('inviteGet',{token}),
-  accept:(token:string)=>call<InviteStatus>('inviteAccept',{token}),
+  status:(token:string,sceneCode?:string)=>call<InviteStatus>('inviteGet',inviteCred(token,sceneCode)),
+  accept:(token:string,sceneCode?:string)=>call<InviteStatus>('inviteAccept',inviteCred(token,sceneCode)),
   /** 公开邀请：提交申请进入 pending，等主人核对码放行后才拿到授权。 */
-  apply:(token:string,displayName:string)=>call<InviteStatus>('inviteApply',{token,displayName}),
+  apply:(token:string,displayName:string,sceneCode?:string)=>call<InviteStatus>('inviteApply',{...inviteCred(token,sceneCode),displayName}),
   keepFilm:(familyId:string,storyId:string,filmId:string)=>call<{ref:string}>('keepGrantedFilm',{familyId,storyId,filmId}),
   returnVersions:(familyId:string,storyId:string,filmId:string)=>call<{versions:Array<{createdAt:number;durationSec:number}>}>('filmReturn',{op:'list',familyId,storyId,filmId}),
   sendFilm:(familyId:string,storyId:string,filmId:string,exportedAt:number)=>call<{ok:true}>('filmReturn',{op:'send',familyId,storyId,filmId,exportedAt,confirmed:true}),
@@ -155,7 +156,7 @@ export const storySharing = {
   /** 选完即保存自己的偏好；服务端只允许改自己那一份，绝不顺带提交章节授权。 */
   setPrefs:(familyId:string,storyId:string,invitationId:string,prefs:Partial<UpdatePrefs>)=>call<{ok:true;prefs:UpdatePrefs}>('inviteSetPrefs',{familyId,storyId,invitationId,prefs}),
   /** 被邀请方主动退出本书协作，走与主人撤销完全相同的一套清理。 */
-  leave:(token:string)=>call<{ok:true}>('inviteLeave',{token}),
+  leave:(token:string,sceneCode?:string)=>call<{ok:true}>('inviteLeave',inviteCred(token,sceneCode)),
   /** 阅读页没有邀请票据：只带 (familyId,storyId)，服务端凭本人有效授权反查关系。 */
   setReadPrefs:(familyId:string,storyId:string,prefs:Partial<UpdatePrefs>)=>call<{ok:true;prefs:UpdatePrefs}>('inviteSetPrefs',{familyId,storyId,prefs}),
   leaveStory:(familyId:string,storyId:string)=>call<{ok:true}>('inviteLeave',{familyId,storyId}),

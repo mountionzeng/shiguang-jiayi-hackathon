@@ -161,3 +161,90 @@ test('签发、解析和撤销邀请小程序码前均惰性确保 story_invite_
   await f.call('owner', 'inviteRevoke', { familyId: 'family_owner', storyId: 'story-a', invitationId: created.invitationId });
   assert.deepEqual(ensured, ['story_invite_scenes', 'story_invite_scenes', 'story_invite_scenes']);
 });
+
+test('受邀方持小程序码 sceneCode 可查看、接受私发邀请、申请公开审批并退出；撤销后立即失效', async () => {
+  const f = await setup();
+  const created = await createInvite(f);
+  const qr = await f.call('owner', 'inviteQrCode', { invitationId: created.invitationId });
+  const status = await f.call('friend', 'inviteGet', { sceneCode: qr.sceneCode });
+  assert.equal(status.status, 'unrequested');
+  const joined = await f.call('friend', 'inviteAccept', { sceneCode: qr.sceneCode });
+  assert.equal(joined.status, 'approved');
+  await f.call('friend', 'inviteLeave', { sceneCode: qr.sceneCode });
+  await assert.rejects(() => f.call('friend', 'inviteGet', { sceneCode: qr.sceneCode }), /已经失效|不可访问/);
+
+  const pub = await createInvite(f, { requireApproval: true, inviteeName: '公开好友' });
+  const pubQr = await f.call('owner', 'inviteQrCode', { invitationId: pub.invitationId });
+  const applied = await f.call('gatecrasher', 'inviteApply', { sceneCode: pubQr.sceneCode, displayName: '陌生人' });
+  assert.equal(applied.status, 'pending');
+  await f.call('owner', 'inviteRevoke', { familyId: 'family_owner', storyId: 'story-a', invitationId: pub.invitationId });
+  await assert.rejects(() => f.call('gatecrasher', 'inviteGet', { sceneCode: pubQr.sceneCode }), /已经失效|不可访问/);
+});
+
+test('webBook 支持通过小程序码 sceneCode 解析网页故事邀请，且撤销后拒绝装载', async () => {
+  const { webBook } = require('../cloudfunctions/storyBooks/webBook');
+  const f = await setup();
+  const storyRef = 'story-web-7-' + 'a'.repeat(32);
+  const invId = 'b'.repeat(64);
+  const sceneCode = 'i_' + 'c'.repeat(20);
+  const ownerSpace = f.tables.get('story_principal_spaces:family_owner');
+  f.tables.set(`story_invitations:${invId}`, {
+    familyId: 'family_owner', storyId: storyRef, status: 'pending', expiresAtMs: Date.now() + 60_000,
+    ownerPrincipalId: ownerSpace.principalId, creatorPrincipalId: ownerSpace.principalId,
+    chapterIds: ['chapter-film-1000'], permissions: { read: true, forward: false, copy: true }, applicants: [],
+  });
+  f.tables.set(`story_invite_scenes:${sceneCode}`, {
+    invitationId: invId, familyId: 'family_owner', storyId: storyRef, revoked: false, expiresAtMs: Date.now() + 60_000,
+  });
+  const loaded = await webBook(f.repo, { principalId: 'principal_friend', familyId: 'family_friend' },
+    { action: 'inviteGet', sceneCode },
+    {
+      bootstrapAppId: 'wx-original',
+      webRead: async (_ctx, cmd) => cmd.op === 'sendContext'
+        ? { status: 'ok', linked: true, ref: storyRef, scopes: { films: [{ createdAt: 1000, durationSec: 6 }] } }
+        : { status: 'ok', title: '网页故事', chapters: [] },
+      webFilm: async () => ({ versions: [] }),
+    },
+    new Set(['family_owner']));
+  assert.ok(await loaded.get('stories', `family_owner_${storyRef}`));
+
+  f.tables.set(`story_invite_scenes:${sceneCode}`, {
+    ...f.tables.get(`story_invite_scenes:${sceneCode}`), revoked: true,
+  });
+  const revokedView = await webBook(f.repo, { principalId: 'principal_friend', familyId: 'family_friend' },
+    { action: 'inviteGet', sceneCode },
+    { bootstrapAppId: 'wx-original', webRead: async () => { throw new Error('should not be called'); }, webFilm: async () => ({ versions: [] }) },
+    new Set(['family_owner']));
+  assert.equal(revokedView, f.repo);
+});
+
+test('邀请落地页收到 options.scene 时按受邀方模式读取 inviteGet', async () => {
+  const prevPage = global.Page;
+  const prevWx = global.wx;
+  let pageDef;
+  global.Page = def => { pageDef = def; };
+  global.wx = { hideShareMenu() {}, cloud: { async callFunction({ data }) {
+    calls.push(data);
+    return { result: { status: 'unrequested', inviteeName: '朋友', requireApproval: false } };
+  } } };
+  const calls = [];
+  const p = require.resolve('../miniprogram/packages/story-sharing/pages/invite/index.ts');
+  delete require.cache[p];
+  try {
+    require(p);
+    const scene = 'i_' + 'd'.repeat(20);
+    const inst = {
+      ...pageDef,
+      data: { ...pageDef.data },
+      setData(patch) { Object.assign(this.data, patch); },
+    };
+    inst.onLoad({ scene: encodeURIComponent(scene) });
+    assert.equal(inst.data.recipient, true);
+    await inst.refresh();
+    assert.equal(calls[0].action, 'inviteGet');
+    assert.equal(calls[0].sceneCode, scene);
+  } finally {
+    global.Page = prevPage;
+    global.wx = prevWx;
+  }
+});

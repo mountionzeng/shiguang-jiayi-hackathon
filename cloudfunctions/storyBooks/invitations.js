@@ -372,7 +372,7 @@ function createInvitationService(repo, options = {}) {
   const includeWebPeople = typeof options.inspectCollaboration === 'function' && Boolean(options.bootstrapAppId);
   // 跨端同步只能在本地事务提交之后跑：本地授权已经生效，网页失败只记原因，绝不回滚。
   return async (ctx, input, verifyCreate) => {
-    if (['inviteQrCode', 'inviteSceneResolve', 'inviteRevoke'].includes(input.action)) {
+    if (['inviteQrCode', 'inviteSceneResolve', 'inviteRevoke'].includes(input.action) || SCENE.test(input.sceneCode || '')) {
       await repo.ensureCollection?.('story_invite_scenes');
     }
     let pending = null;
@@ -632,20 +632,31 @@ function createInvitationService(repo, options = {}) {
     }
     const relationshipCall = action === 'inviteSetPrefs' || action === 'inviteLeave';
     // 阅读页没有邀请票据：只带 (familyId, storyId)，在事务内反查自己的关系。
-    const byGrant = relationshipCall && !input.token && !input.invitationId;
-    const byToken = !byGrant && (action === 'inviteGet' || action === 'inviteApply' || action === 'inviteAccept' || action === 'inviteLeave');
+    const byGrant = relationshipCall && !input.token && !input.sceneCode && !input.invitationId;
+    const byToken = !byGrant && Boolean(input.token) && (action === 'inviteGet' || action === 'inviteApply' || action === 'inviteAccept' || action === 'inviteLeave');
+    const bySceneToken = !byGrant && !input.token && SCENE.test(input.sceneCode || '') &&
+      (action === 'inviteGet' || action === 'inviteApply' || action === 'inviteAccept' || action === 'inviteLeave');
     let id, inv;
     if (byGrant) {
       const found = await recipientInvitation(tx, ctx, input.familyId, input.storyId, canary);
       if (!found) fail();
       ({ id, inv } = found);
+    } else if (bySceneToken) {
+      const scene = await tx.get('story_invite_scenes', input.sceneCode);
+      if (!scene || !ID.test(scene.invitationId || '') || scene.revoked === true ||
+          !Number.isFinite(scene.expiresAtMs) || scene.expiresAtMs <= time ||
+          !canary.has(scene.familyId)) fail('STORY_INVITE_EXPIRED');
+      id = scene.invitationId;
+      inv = await tx.get('story_invitations', id);
+      if (!inv || inv.status === 'revoked' || inv.familyId !== scene.familyId || inv.storyId !== scene.storyId ||
+          (inv.status !== 'approved' && (!Number.isFinite(inv.expiresAtMs) || inv.expiresAtMs <= time))) fail('STORY_INVITE_EXPIRED');
     } else {
       if (byToken ? !TOKEN.test(input.token || '') : !ID.test(input.invitationId || '')) fail();
       id = byToken ? digest(input.token) : input.invitationId;
       inv = await tx.get('story_invitations',id);
     }
     if (!inv || !canary.has(inv.familyId) || !Array.isArray(inv.applicants) || inv.applicants.length > 8) fail();
-    if (!byToken && !byGrant && (input.familyId !== inv.familyId || input.storyId !== inv.storyId ||
+    if (!byToken && !bySceneToken && !byGrant && (input.familyId !== inv.familyId || input.storyId !== inv.storyId ||
         (relationshipCall ? ![inv.ownerPrincipalId, inv.recipientPrincipalId].includes(ctx.principalId)
           : ctx.principalId !== inv.ownerPrincipalId))) fail();
     // 主人明确保存后可重新选择当前章节；未选中的新章节不自动分享。

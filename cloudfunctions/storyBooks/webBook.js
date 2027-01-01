@@ -30,6 +30,15 @@ async function webBook(repo, ctx, input, options, canary) {
     invitation = await repo.get("story_invitations", hash(input.token));
     if (!invitation) return repo;
     ({ familyId, storyId: id } = invitation);
+  } else if (
+    ["inviteGet", "inviteApply", "inviteAccept"].includes(action) &&
+    /^i_[a-f0-9]{20}$/.test(input.sceneCode || "")
+  ) {
+    const scene = await repo.get("story_invite_scenes", input.sceneCode);
+    if (!scene || scene.revoked === true || !/^[a-f0-9]{64}$/.test(scene.invitationId || "")) return repo;
+    invitation = await repo.get("story_invitations", scene.invitationId);
+    if (!invitation || invitation.familyId !== scene.familyId || invitation.storyId !== scene.storyId) return repo;
+    ({ familyId, storyId: id } = invitation);
   }
   if (
     !webId.test(id || "") ||
