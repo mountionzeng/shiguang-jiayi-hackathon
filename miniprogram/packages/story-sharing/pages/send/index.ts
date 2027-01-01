@@ -576,15 +576,24 @@ Page({
     try {
       const person = { name, relation: this.data.relation.trim() || '朋友' };
       // 网页同步稿的本地编号只读本地快照；邀请由 storyBooks 按网页真稿重新核对范围。
+      // 原生关联故事在「视频」页会勾选网页成片键（chapter-film-*），此时必须改传 context.ref 才能走 webBook 校验。
       const expectedRef = webRefOf(snapshot.storyId);
+      const isWebKey = (key: string) => /^chapter-(?:film-[1-9]\d{0,15}|web-.+)$/.test(key);
+      const hasWebKey = chapterIds.some(isWebKey);
+      const hasNativeKey = chapterIds.some(key => !isWebKey(key));
+      if (hasWebKey && hasNativeKey) {
+        throw new Error('成片与手机原文章节请分开发送，或勾选网页端同步章节一起发送。');
+      }
+      const useWebRef = Boolean(expectedRef || hasWebKey);
       const context = this.sendContext;
-      if (context?.sourceKind === 'received_copy' || (expectedRef &&
-          (!context?.linked || context.ref !== expectedRef || context.actions?.inviteCollaborate?.available !== true))) {
+      if (context?.sourceKind === 'received_copy' || (useWebRef &&
+          (!context?.linked || !context.ref || (expectedRef && context.ref !== expectedRef) ||
+            context.actions?.inviteCollaborate?.available !== true))) {
         throw new Error('暂时无法核实这份网页故事的共创权限，没有生成邀请。');
       }
-      const storyId = expectedRef ? context!.ref! : snapshot.storyId;
+      const storyId = useWebRef ? context!.ref! : snapshot.storyId;
       // 本地同步发布稿可能用 chapter-web-0，网页邀请只接受它当前返回的摘要键。
-      const keys = expectedRef ? chapterIds.map(key => key === 'chapter-web-0'
+      const keys = useWebRef ? chapterIds.map(key => key === 'chapter-web-0'
         ? context?.scopes?.chapters.find(row => row.id === 0)?.key || key : key) : chapterIds;
       const invitation = publicTrack
         ? await storySharing.invitePublic(this.familyId, storyId, keys, true, person)
