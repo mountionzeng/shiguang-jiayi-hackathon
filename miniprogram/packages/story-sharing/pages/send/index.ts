@@ -184,6 +184,7 @@ Page({
     // 勾选结果对应的服务端授权范围；整本书只是 chapters + 全部章节号，不会变成 full。
     grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
     excerpt: '', useExcerpt: false, excerptTeaser: '', excerptOverflow: false,
+    scopeExpanded: false, moreOptionsOpen: false,
     track: 'private' as 'private' | 'public',
     inviteeName: '', relation: '朋友', relationOptions: ['家人', '朋友'],
     inviteBusy: false, inviteNotice: '', shareReady: false,
@@ -249,6 +250,7 @@ Page({
     this.setData({ loading: false, exportBusy: false, albumSaving: false, locked: false, effective: 'book',
       exportAvailable: false, capabilityKnown: false, title: '', coverUrl: '', coverNotice: '',
       chapters: [], selectionSummary: '', characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
+      scopeExpanded: false, moreOptionsOpen: false,
       inviteBusy: false, inviteNotice: '',
       shareReady: false, qrImagePath: '', codeNotice: '', familyShareReady: false, familyCardImageUrl: '',
       webLinkReady: false, webLinkBusy: false, webLinkUrl: '', webLinkQrPath: '', webLinkStale: false,
@@ -264,6 +266,7 @@ Page({
     this.data.scope = this.data.sourceView === 'contents' ? 'book' : 'chapters';
     this.setData({ loading: true, locked: true, exportAvailable: false, capabilityKnown: false, notice: '', title: '', coverUrl: '', coverNotice: '',
       chapters: [], selectionSummary: '', characterCount: 0, grantKind: '', inviteSelectionReady: false, fullAvailable: false, useFull: false,
+      scopeExpanded: false, moreOptionsOpen: false,
       inviteNotice: '', shareReady: false, qrImagePath: '', codeNotice: '',
       filmReady: false, filmBusy: false, filmNotice: '' });
     try {
@@ -309,7 +312,13 @@ Page({
     } catch (error) {
       if (!this.hidden && epoch === this.epoch) this.setData({ title: '', chapters: [], notice: error instanceof Error ? error.message : '书稿暂时无法读取，请重试' });
     } finally {
-      if (!this.hidden && epoch === this.epoch) { this.setData({ loading: false }); this.syncView(); }
+      if (!this.hidden && epoch === this.epoch) {
+        this.setData({ loading: false });
+        this.syncView();
+        if (this.data.mode === 'watch' && this.data.filmAvailable && !this.data.filmReady) {
+          await this.prepareWatch();
+        }
+      }
     }
   },
   /** 正文进来默认只带当前章；目录进来默认整书。当前视图只影响初始范围。 */
@@ -336,8 +345,15 @@ Page({
     if (this.data.watchOnly || (mode !== 'invite' && mode !== 'card' && (mode !== 'watch' || !this.data.filmAvailable))) return;
     this.resetImages();
     this.watchProof = '';
-    this.syncView({ mode, useFull: false, shareReady: false, qrImagePath: '', filmReady: false, filmNotice: '', notice: '', inviteNotice: '', codeNotice: '', previewLine: '', previewCaption: '' });
+    this.syncView({ mode, useFull: false, scopeExpanded: false, moreOptionsOpen: false, shareReady: false, qrImagePath: '', filmReady: false, filmNotice: '', notice: '', inviteNotice: '', codeNotice: '', previewLine: '', previewCaption: '' });
     this.updateSelection();
+    if (mode === 'watch' && this.data.filmAvailable) void this.prepareWatch();
+  },
+  toggleScopePicker() {
+    if (!this.busy()) this.setData({ scopeExpanded: !this.data.scopeExpanded });
+  },
+  toggleMoreOptions() {
+    if (!this.busy()) this.setData({ moreOptionsOpen: !this.data.moreOptionsOpen });
   },
   chooseScope(event: WechatMiniprogram.TouchEvent) {
     if (this.data.loading || this.busy()) return;
@@ -524,7 +540,7 @@ Page({
   },
   /** 仅观看：交给既有成片接口签发播放凭据，不创建邀请、不传章节。 */
   async prepareWatch() {
-    if (this.hidden || this.data.locked || this.data.mode !== 'watch' || !this.data.filmAvailable) return;
+    if (this.hidden || this.data.filmBusy || this.data.locked || this.data.mode !== 'watch' || !this.data.filmAvailable) return;
     const scope = this.mailboxFilm || { storyId: this.filmStoryId, exportedAt: this.exportedAt };
     const epoch = this.epoch;
     const active = () => !this.hidden && this.epoch === epoch && this.data.mode === 'watch';
@@ -563,8 +579,7 @@ Page({
     // 章节与指定成片共用一份勾选：网页书稿里成片也是一条本地章节键，能一起授权。
     const chapterIds = this.grantedIds();
     if (!chapterIds.length) { this.setData({ inviteNotice: '请先选择要开放的章节或成片版本。' }); return; }
-    const name = this.data.inviteeName.trim();
-    if (!name) { this.setData({ inviteNotice: '请写下怎么称呼这位亲友。' }); return; }
+    const name = this.data.inviteeName.trim() || this.data.relation.trim() || '朋友';
     const publicTrack = this.data.track === 'public';
     const epoch = this.epoch, snapshot = this.snapshot;
     const active = () => !this.hidden && this.epoch === epoch && this.snapshot === snapshot;
@@ -841,8 +856,6 @@ Page({
     await writeBase64(path, base64);
     return path;
   },
-  backToSelection() { if (!this.busy()) { this.resetImages(); this.setData({ notice: '' }); } },
-  goBack() { if (!this.busy()) wx.navigateBack(); },
   onShareAppMessage(): { title: string; imageUrl: string; path: string } {
     if (this.data.mode === 'watch' && this.data.filmReady && this.watchProof && !this.hidden) {
       return { title: (this.data.title || '这段成片') + ' · 仅观看', imageUrl: this.data.coverUrl || sharingHome.imageUrl,

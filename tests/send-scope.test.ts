@@ -311,16 +311,15 @@ test('成片统一发送默认仅观看，签当前版本，不发作者邀请�
   });
 });
 
-test('原收件箱成片仅按原凭据准备播放卡，不能切成共创', async () => {
+test('原收件箱成片仅按原凭据自动准备播放卡，不能切成共创', async () => {
   const calls: any[] = [];
   const mailboxId = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', mailboxToken = 'X'.repeat(43);
   await sendPage(async ({ data }) => { calls.push(data); return { result: { proof: 'X'.repeat(16) + '.' + 'b'.repeat(64) } }; }, async p => {
     p.onLoad({ sourceView: 'film', mailboxId, mailboxToken });
     await p.refresh();
+    assert.equal(p.data.filmReady, true);
     p.chooseMode({ currentTarget: { dataset: { mode: 'invite' } } });
     assert.equal(p.data.mode, 'watch');
-    await p.prepareWatch();
-    assert.equal(p.data.filmReady, true);
     assert.deepEqual(calls, [{ action: 'mailboxShareFilm', id: mailboxId, token: mailboxToken }]);
   });
 });
@@ -377,4 +376,31 @@ test('原生关联故事在视频页发微信邀请卡片时，成片键改走�
     assert.equal(created2[1].storyId, 'story-native');
     assert.deepEqual(created2[1].chapterIds, ['chapter-native']);
   });
+});
+
+test('精简发送页：免填称呼可一键生成微信邀请，且按钮总数净减少', async () => {
+  const calls: any[] = [];
+  await sendPage(async ({ data }) => {
+    calls.push(data);
+    return {
+      result: data.action === 'inviteCreate'
+        ? { invitationId: 'inv-default-name', token: 'tok-default-name' }
+        : { codeBase64: 'YQ==' },
+    };
+  }, async p => {
+    p.familyId = 'family_owner';
+    p.authorInviteAvailable = true;
+    const row = { id: 'chapter-native', title: '第一章', text: '正文', characterCount: 2, checked: true, isFilm: false };
+    p.snapshot = { storyId: 'story-native', chapters: [row] };
+    Object.assign(p.data, { mode: 'invite', scope: 'chapters', inviteeName: '', relation: '朋友', chapters: [row] });
+    p.updateSelection();
+    await p.prepareInvitation();
+    assert.equal(p.data.shareReady, true);
+    const created = calls.find(c => c.action === 'inviteCreate');
+    assert.equal(created.inviteeName, '朋友');
+  });
+  const template = readFileSync('miniprogram/packages/story-sharing/pages/send/index.wxml', 'utf8');
+  const buttonCount = (template.match(/<button/g) || []).length;
+  assert.ok(buttonCount < 20, `按钮数应严格少于旧版 20，当前为 ${buttonCount}`);
+  assert.doesNotMatch(template, /回到书稿|重新选择内容/);
 });
