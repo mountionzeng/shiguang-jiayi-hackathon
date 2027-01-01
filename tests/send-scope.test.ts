@@ -324,3 +324,57 @@ test('原收件箱成片仅按原凭据准备播放卡，不能切成共创', as
     assert.deepEqual(calls, [{ action: 'mailboxShareFilm', id: mailboxId, token: mailboxToken }]);
   });
 });
+
+test('原生关联故事在视频页发微信邀请卡片时，成片键改走网页 ref 路由并拦截混选', async () => {
+  const calls: any[] = [];
+  const webRef = 'story-web-127-' + 'c'.repeat(32);
+  const filmKey = 'chapter-film-' + AT1;
+  await sendPage(async ({ data }) => {
+    calls.push(data);
+    return {
+      result: data.action === 'inviteCreate'
+        ? { invitationId: 'inv-film-1', token: 'tok-film-1' }
+        : { codeBase64: 'YQ==' },
+    };
+  }, async p => {
+    p.familyId = 'family_owner';
+    p.authorInviteAvailable = true;
+    const nativeCh = { id: 'chapter-native', title: '第一章', text: '正文', characterCount: 2, checked: false, isFilm: false };
+    const filmCh = { id: filmKey, title: '成片', text: '', characterCount: 0, checked: true, isFilm: true };
+    p.snapshot = { storyId: 'story-native', chapters: [nativeCh, filmCh] };
+    p.sendContext = {
+      status: 'ok',
+      linked: true,
+      sourceKind: 'native_linked',
+      ref: webRef,
+      scopes: { chapters: [], films: [{ createdAt: AT1, key: filmKey, durationSec: 99, shotCount: 19, editable: false }] },
+      actions: { inviteCollaborate: { available: true } },
+    };
+    Object.assign(p.data, { mode: 'invite', scope: 'chapters', track: 'private', inviteeName: 'Jane', relation: '朋友', chapters: [nativeCh, filmCh] });
+    p.updateSelection();
+
+    // 1. 仅选网页成片键：必须改传 context.ref 才能走 storyBooks.webBook 校验
+    await p.prepareInvitation();
+    assert.equal(p.data.shareReady, true);
+    const created1 = calls.filter(c => c.action === 'inviteCreate');
+    assert.equal(created1.length, 1);
+    assert.equal(created1[0].storyId, webRef);
+    assert.deepEqual(created1[0].chapterIds, [filmKey]);
+
+    // 2. 混选原生章节与网页成片键：直接拦截，不发 inviteCreate
+    p.data.chapters = [{ ...nativeCh, checked: true }, { ...filmCh, checked: true }];
+    p.updateSelection();
+    await p.prepareInvitation();
+    assert.equal(calls.filter(c => c.action === 'inviteCreate').length, 1);
+    assert.match(p.data.inviteNotice, /分开发送/);
+
+    // 3. 仅选原生章节：保持原 story-native
+    p.data.chapters = [{ ...nativeCh, checked: true }, { ...filmCh, checked: false }];
+    p.updateSelection();
+    await p.prepareInvitation();
+    const created2 = calls.filter(c => c.action === 'inviteCreate');
+    assert.equal(created2.length, 2);
+    assert.equal(created2[1].storyId, 'story-native');
+    assert.deepEqual(created2[1].chapterIds, ['chapter-native']);
+  });
+});
