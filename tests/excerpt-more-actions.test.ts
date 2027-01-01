@@ -91,7 +91,8 @@ test("顶栏最多三个：多选、发送、⋯；两态都在同一套入口�
   assert.ok(sendAt > 0);
   const sendTag = bookWxml.slice(bookWxml.lastIndexOf("<button", sendAt), bookWxml.indexOf(">", sendAt));
   assert.ok(!sendTag.includes("multiSelect"), "发送在单选和多选态都在");
-  assert.ok(bookWxml.includes('<button bindtap="showMore" aria-label="更多操作">⋯</button>'), "⋯ 在单选和多选态都在");
+  // ⋯ 仍是单选/多选两态共用的常驻入口；只在「看成片」时按语境收起（成片区有自己的编辑入口）。
+  assert.ok(bookWxml.includes('<button wx:if="{{!bookFilmOpen}}" bindtap="showMore" aria-label="更多操作">⋯</button>'), "⋯ 在单选和多选态都在");
   assert.ok(!bookWxml.includes(">操作</button>"), "顶栏「操作」改为 ⋯");
   assert.ok(bookWxml.includes('<button class="article-bird"'), "小忆在两态都常驻");
   assert.ok(!bookWxml.includes('wx:if="{{!multiSelect}}" class="article-bird"'), "不再按多选态收起小忆");
@@ -173,7 +174,8 @@ test("多选做成按钮形状：按下＝多选，弹起＝单选，正文文�
 });
 
 test("单选与多选功能一样、范围不一样：不新增入口，发送键两态都在，小忆落在合成后的范围", () => {
-  assert.ok(bookTs.includes("sendCurrentArticle() { if (this.data.view === 'chapter' && this.data.article) void this.sendArticle(); else this.toggleSend(); }"), "顶栏发送仍是原来的整章投递，行为没被改动");
+  assert.ok(bookTs.includes("sendCurrentArticle() { void this.openSendCard(); }"), "顶栏发送统一进入分包发送卡片页");
+  assert.ok(bookTs.includes("async openSendCard() {"), "发送卡片入口先保存与同步再跳转");
   assert.ok(bookWxml.includes('bindtap="sendCurrentArticle"'), "「发送」键就在「多选」旁边，两态都可达");
   assert.ok(!bookWxml.includes('wx:if="{{!multiSelect}}" bindtap="sendCurrentArticle"'), "不再按多选态收起发送");
   assert.ok(bookTs.includes("if (this.data.multiSelect && !this.prepareSelectedBlocks()) return;"), "多选态点小忆也先合成");

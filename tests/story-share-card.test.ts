@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {storyShareCard} from '../miniprogram/services/storyShareCard';
+import {storyShareCard} from '../miniprogram/packages/story-sharing/services/storyShareCard';
 
 type Definition=Record<string,any>;
 let definition:Definition|undefined;
@@ -9,10 +9,12 @@ async function page(){if(definition)return definition;const previous=(globalThis
   try{await import('../miniprogram/packages/story-sharing/pages/card/index');}finally{(globalThis as any).Page=previous;}assert.ok(definition);return definition;}
 function instance(source:Definition){const value:Definition={...source,data:structuredClone(source.data)};value.setData=(patch:Definition)=>Object.assign(value.data,patch);return value;}
 
-test('share card is registered in the isolated sharing package and linked from the book',()=>{
+test('share card is registered in the isolated sharing package and reached from the unified send card',()=>{
   const app=JSON.parse(readFileSync('miniprogram/app.json','utf8'));
-  assert.ok(app.subPackages.find((item:any)=>item.root==='packages/story-sharing').pages.includes('pages/card/index'));
-  assert.match(readFileSync('miniprogram/pages/book/book.wxml','utf8'),/class="send-option" data-destination="card" bindtap="chooseSend">制作公开故事卡/);
+  const pages=app.subPackages.find((item:any)=>item.root==='packages/story-sharing').pages;
+  assert.ok(pages.includes('pages/card/index'));
+  assert.ok(pages.includes('pages/send/index'));
+  assert.doesNotMatch(readFileSync('miniprogram/pages/book/book.wxml','utf8'),/data-destination="card"/,'旧下拉里的卡片入口已收敛');
 });
 
 test('old cloud versions show unavailable without submitting an unsupported action',async()=>{
@@ -60,6 +62,9 @@ test('sending a card re-verifies material and opens the WeChat image menu',async
   finally{(globalThis as any).wx=previous;}
 });
 
-test('book send menu offers the paragraph card',()=>{
-  assert.match(readFileSync('miniprogram/pages/book/book.wxml','utf8'),/data-destination="card"/);
+test('the book top bar opens the unified send card instead of a card menu',()=>{
+  const ts=readFileSync('miniprogram/pages/book/book.ts','utf8');
+  assert.match(ts,/sendCurrentArticle\(\) \{ void this.openSendCard\(\); \}/);
+  assert.match(ts,/const url = sendCardPath\(storyId, view, exportedAt/);
+  assert.match(readFileSync('miniprogram/services/bookSend.ts','utf8'),/packages\/story-sharing\/pages\/send\/index\?storyId=/);
 });

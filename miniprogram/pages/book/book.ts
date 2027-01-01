@@ -1,6 +1,6 @@
 import { friendlyWebError, isWebWork, webRefOf, workPath } from "../../services/webShelf";
 import { ensureWebWorkSynced, pullWebWorkUpdates, pushChapterToWeb } from "../../services/webWorkSync";
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage, requestArticleDraft } from "../../services/articleConversation";
@@ -24,7 +24,7 @@ import { ensurePhotoUploads } from '../../services/photoCloud';
 import { linePosition, splitLines, type LinePosition } from "../../domain/lineModules";
 import { exploreMemoryConnection, MemoryConnection } from "../../services/memoryConnections";
 import { chapterDraftScope, chapterDraftKey, readChapterDraft, writeChapterDraft, clearChapterDraft, retainChapterDraft, readRetainedChapterDrafts, type ChapterDraft } from "../../services/chapterDraft";
-import { SendSnapshot, snapshotFromState, stageSendSnapshot } from "../../services/bookSend";
+import { sendCardPath, SendSnapshot, snapshotFromState, stageSendSnapshot } from "../../services/bookSend";
 import { LINE_CONTEXT_CHAT_ENABLED } from "../../config/runtime";
 import { displayLines, lineContextText, lineIndexFromRange, lineIndexFromSelection } from "../../services/lineContext";
 import { storyCoverApi } from "../../services/storyCoverService";
@@ -114,7 +114,7 @@ Page({
   data: {
     mailboxBookMode: false, mailboxBook: null as MailboxBook | null, mailboxBookError: "",
     mailboxChapterIndex: -1, bookFilmOpen: false, bookFilmLoading: false, bookFilmError: "",
-    bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "", forwardedFilm: false, directVideo: false,
+    bookFilmShareProof: "", forwardedFilm: false, directVideo: false,
     mailboxCover: null as { title: string; subtitle: string; sharedCoverUrl: string; memoryCount: number; chapterCount: number; peopleCount: number; hasImages: boolean } | null,
     mailboxScrollTarget: "",
     filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
@@ -140,7 +140,7 @@ Page({
     article: null as ArticleChapter | null, articleScrollTop: 0, articleScrollTarget: 0, articleWidth: 320, articlePaths: {} as Record<string,string>, articleStatus: "", articleDirty: false,
     openingChapter: null as { title: string; text: string } | null,
     photoMenu: "", photoAction: "", preparingPhoto: false, bookIntroduction: "", editIntroduction: "",
-    coverUrl: "", coverImageId: "", sendOpen: false, preparingSend: false,
+    coverUrl: "", coverImageId: "", preparingSend: false,
     organizeMethod: "insert" as "insert" | "blend", organizeOriginal: "", insertionPoint: "end",
     insertionPoints: [] as ChapterInsertionPoint[], insertionIndex: 0,
     previewInsertion: false, insertionText: "",
@@ -180,7 +180,7 @@ Page({
     backdropUrl: "",
     shareText: "", shareRecipientIds: [] as string[], sharingExcerpt: false, memorizingExcerpt: false,
     shareRecipients: [] as Array<{ id: string; name: string; relation: string; checked: boolean }>,
-    articleSending: false, articleShareUrl: '', articleShareTitle: '', articleShareRevision: '', articleShareChapterId: '',
+    articleSending: false,
     protectedCopy: false, chapterPackageOn: CHAPTER_PACKAGE_ENABLED, chapterDeliveryOn: CHAPTER_PACKAGE_ENABLED && CHAPTER_DELIVERY_ENABLED, chapterPackageDev: CHAPTER_PACKAGE_ENABLED && envIsDevelop(), appendOwnText: "", appendingOwn: false, returningOwn: false,
     protectedCanRevise: false, protectedHasDeliveryLineage: false, protectedRevisionRows: [] as Array<{blockId:string;text:string}>, protectedRevisionLayout: null as PackageLayout | null,
     protectedLayoutRows: [] as Array<{pageIndex:number;moduleIndex:number;id:string;kind:string;x:number;y:number}>, protectedRevisionSaving: false,
@@ -370,7 +370,7 @@ Page({
     if (typingBlock && this.data.keyboardHeight && this.data.article?.id === event.detail.chapter.id) {
       this.keepTypingPosition(typingBlock);
     } else this.releaseTypingPosition();
-    this.setData({ articleShareUrl: '', ...(this.data.sentenceReview ? { sentenceReview: null } : {}) });
+    this.setData({ ...(this.data.sentenceReview ? { sentenceReview: null } : {}) });
     const incoming = event.detail.chapter;
     const latest = this.articlePending || this.data.article;
     const active = this.data.mediaSelectedBlock;
@@ -556,23 +556,71 @@ Page({
     if (kind === 'music' || kind === 'narration') this.openMediaKind(kind);
   },
   saveCurrentArticle() { return this.data.view === 'chapter' && this.data.article ? this.flushArticle() : this.saveEdits(); },
-  sendCurrentArticle() { if (this.data.view === 'chapter' && this.data.article) void this.sendArticle(); else this.toggleSend(); },
+  /** 顶栏「发送」的唯一职责：打开分包里的统一发送卡片页。 */
+  sendCurrentArticle() { void this.openSendCard(); },
+  /** 章节页原有的投递子动作（发回原作者 / 网页 / 微信）改成页内选项，不再走系统菜单。 */
   async sendArticle() {
     if (this.data.articleSending) return;
     const chapterId = this.activeChapterId, epoch = this.sendEpoch;
-    this.setData({ articleSending: true, articleShareUrl: '' });
+    this.setData({ articleSending: true });
     try {
       if (!await this.finishEditing()) return;
       if (!this.data.chapterDeliveryOn) { this.setData({ articleStatus: '发送功能暂未开放' }); return; }
-      const choices = [...(this.data.protectedHasDeliveryLineage ? ['发回原作者'] : []), '发给网页用户', '发给微信用户'];
+      const choices = [...(this.data.protectedHasDeliveryLineage ? ['发回原作者'] : []), '发给网页用户'];
       const index = await new Promise<number>(resolve => wx.showActionSheet({ itemList: choices,
         success: result => resolve(result.tapIndex), fail: () => resolve(-1) }));
       const choice = choices[index];
       if (!choice || this.unloaded || epoch !== this.sendEpoch || chapterId !== this.activeChapterId || this.data.view !== 'chapter') return;
       if (choice === '发回原作者') await this.returnChapterDelivery();
-      else if (choice === '发给微信用户') await this.openChapterDeliveryClaimLink('wechat');
-      else await this.openChapterDeliveryClaimLink('web');
+      else await this.openChapterDeliveryClaimLink();
     } finally { if (!this.unloaded) this.setData({ articleSending: false }); }
+  },
+  /**
+   * 目录页、章节页与成片页共用的唯一入口：先保存与同步，再带上下文跳发送卡片。
+   * 成片是这本书的另一个版本，所以看的是哪一版只决定发送页的默认范围，
+   * 绝不因为「在看视频」就另开一条转发通道。书架直接打开的视频也走这里。
+   */
+  async openSendCard() {
+    if (this.data.preparingSend || this.data.panel) return;
+    // 收到的成片是别人的独立副本，不能从这里再发起共创（网页侧同样会拒）。
+    if (this.data.forwardedFilm) { this.setData({ saveNotice: '这是好友分享的视频，不能从这里发起共创邀请。' }); return; }
+    const filmMode = this.data.bookFilmOpen;
+    if (filmMode && !this.data.bookFilm) return;
+    if (!filmMode && (this.data.protectedCopy || !this.data.draft || !['contents', 'chapter'].includes(this.data.view))) return;
+    const view = filmMode ? 'film' : this.data.view, chapterId = this.activeChapterId;
+    const epoch = ++this.sendEpoch;
+    this.setData({ preparingSend: true, moreOpen: false, moreSection: '' });
+    try {
+      // 成片是已经导出的版本，不牵涉正在编辑的正文，不需要先收尾正文草稿。
+      if (!filmMode) {
+        if (!await this.finishEditing() || this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
+        if (!await this.allArticlesSynced()) return;
+        if (this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
+      }
+      const story = this.story;
+      const hasManuscript = !!story && !story.sourcePolicyRequired && !!this.data.savedRevisionId &&
+        Number.isSafeInteger(story.version) && (story.version || 0) >= 1;
+      if (!filmMode && !hasManuscript) { this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return; }
+      // 书架直接打开的视频只有 storyId，没有当前书稿版本；发送页改用网页端核验出的范围。
+      const mailboxFilm = filmMode && this.data.mailboxBookMode && !this.data.directVideo;
+      const storyId = filmMode ? this.data.storyId : story!.id;
+      if (!(mailboxFilm ? this.mailboxBookId : storyId)) { this.setData({ saveNotice: '请从书架打开已保存的故事，再准备发送' }); return; }
+      // 正文里选中的文字只作摘录候选；正文默认当前章，目录默认整书，成片默认该版成片。
+      const excerpt = !filmMode && view === 'chapter' ? (this.data.excerptText || '').trim() : '';
+      const exportedAt = filmMode && Number.isSafeInteger(this.data.bookFilm?.exportedAt) ? this.data.bookFilm!.exportedAt : undefined;
+      const url = sendCardPath(storyId, view, exportedAt,
+        hasManuscript ? { revisionId: this.data.savedRevisionId, version: story!.version! } : undefined)
+        + (!filmMode && view === 'chapter' && chapterId ? '&chapterId=' + encodeURIComponent(chapterId) : '')
+        + (mailboxFilm ? '&mailboxId=' + encodeURIComponent(this.mailboxBookId) + '&mailboxToken=' + encodeURIComponent(this.mailboxBookToken) : '')
+        + (excerpt ? '&excerpt=' + encodeURIComponent(excerpt) : '');
+      stageSendSnapshot(this.sendSnapshot);
+      await new Promise<void>((resolve, reject) => wx.navigateTo({ url, success: () => resolve(), fail: reject }));
+    } catch {
+      stageSendSnapshot(undefined);
+      if (!this.unloaded && epoch === this.sendEpoch) this.setData({ saveNotice: '发送页面暂未打开，请重试。已有书稿不受影响。' });
+    } finally {
+      if (!this.unloaded) this.setData({ preparingSend: false });
+    }
   },
 
   pendingWebRef: "",
@@ -659,7 +707,7 @@ Page({
   async openBookFilm() {
     if (this.data.editing || this.data.saving || this.data.generating || this.data.bookFilmLoading) return;
     const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
-    this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, bookFilmShareBusy: false, bookFilmShareNotice: "", filmSaveSource: "",
+    this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, filmSaveSource: "",
       bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
       ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
@@ -901,7 +949,7 @@ Page({
   },
   closeBookFilm() {
     ++this.bookFilmEpoch;
-    this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "", bookFilmShareBusy: false, bookFilmShareNotice: "",
+    this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "",
       bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "" });
     this.clearFilmPoll();
@@ -913,23 +961,6 @@ Page({
   },
   onBookFilmError() {
     if (this.data.bookFilmOpen) this.setData({ bookFilm: null, bookFilmShot: null, bookFilmError: "成片暂时无法播放，请重新读取。" });
-  },
-
-  async prepareFilmForward() {
-    const film = this.data.bookFilm;
-    if (!film || this.data.bookFilmShareBusy || this.data.bookFilmShareProof) return;
-    const epoch = this.bookFilmEpoch;
-    this.setData({ bookFilmShareBusy: true, bookFilmShareNotice: "" });
-    try {
-      const proof = await prepareBookFilmShare(this.data.mailboxBookMode && !this.data.directVideo
-        ? { id: this.mailboxBookId, token: this.mailboxBookToken }
-        : { storyId: this.data.storyId, exportedAt: film.exportedAt ?? 0 });
-      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareProof: proof });
-    } catch {
-      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareNotice: "暂时无法准备视频卡片，请重试。" });
-    } finally {
-      if (!this.unloaded && epoch === this.bookFilmEpoch) this.setData({ bookFilmShareBusy: false });
-    }
   },
 
   onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; blockId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {
@@ -1263,7 +1294,7 @@ Page({
     this.pendingPhotoImportChapter = "";
     this.setData({ photoMenu: "", preparingPhoto: false });
     this.sendEpoch++;
-    this.setData({ sendOpen: false, moreOpen: false, moreSection: "" });
+    this.setData({ moreOpen: false, moreSection: "" });
     if (this.data.editing) {
       this.backupEdits();
       void this.saveEdits(true);
@@ -1604,7 +1635,7 @@ Page({
   togglePhotoMenu() {
     if (this.data.protectedCopy || !this.data.draft || this.data.panel || this.data.saving || this.data.generating || this.data.pickingPhoto || this.data.preparingPhoto) return;
     wx.hideKeyboard();
-    this.setData({ photoMenu: this.data.photoMenu === "main" ? "" : "main", sendOpen: false, moreOpen: false });
+    this.setData({ photoMenu: this.data.photoMenu === "main" ? "" : "main", moreOpen: false });
   },
   closePhotoMenu() { this.setData({ photoMenu: "", photoAction: "" }); },
   showPhotoGeneration() {
@@ -1954,7 +1985,7 @@ Page({
   async finishEditing(allowLocalDraft = false) {
     if (this.bookSyncing) await this.bookSyncing;
     if (!allowLocalDraft && !await this.flushArticle()) {
-      this.setData({ saveNotice: this.data.articleStatus || '最新修改暂未同步，已留在本机；联网后会自动重试。', sendOpen: false });
+      this.setData({ saveNotice: this.data.articleStatus || '最新修改暂未同步，已留在本机；联网后会自动重试。' });
       wx.showToast({ title: '暂未同步，修改已保留', icon: 'none' });
       return false;
     }
@@ -2257,7 +2288,7 @@ Page({
     if (this.data.saving || this.data.generating || this.data.pickingPhoto) return;
     wx.hideKeyboard();
     this.closePhotoMenu();
-    this.setData({ moreOpen: false, moreSection: "", sendOpen: false });
+    this.setData({ moreOpen: false, moreSection: "" });
     const chapter = this.data.view === "chapter" && !!this.data.article;
     const actions: Array<{label:string;action:string;danger?:boolean}> = [];
     if (chapter && !this.data.protectedCopy) {
@@ -2273,6 +2304,19 @@ Page({
     if (!this.data.protectedCopy && this.data.storyId) actions.push({label:this.data.writingMode === "creative" ? "切换为自己写" : "切换为 AI 创作",action:"mode"});
     if (this.data.view === "contents" && this.data.isReceivedBook && !this.data.differentWebDraft)
       actions.push({label:"网页稿与收到的素材",action:"received-materials"});
+    // 「发送」浮条收起后，这几项改为想用才出现，不再常驻顶栏。
+    if (this.data.draft && !this.data.protectedCopy && this.data.storyId) {
+      actions.push({label:"邀请与分享",action:"send"});
+      if (this.data.view === "chapter") {
+        // 章节整篇投递与独立领取：不放进发送卡片，避免和共创授权混在一起。
+        if (this.data.chapterDeliveryOn && !this.data.editing) {
+          actions.push({label:"投递本章",action:"chapter-delivery-send"});
+          actions.push({label:"复制本章领取链接",action:"chapter-delivery-link"});
+        }
+        actions.push({label:"发送选中的文字",action:"excerpt"});
+        actions.push({label:"拆成新记忆",action:"memory-excerpt"});
+      }
+    }
     if (this.story && this.data.storyId)
       actions.push({label:"删除本书",action:"delete-story",danger:true});
     if (!actions.length) { wx.showToast({title:"先写下你的故事",icon:"none"});return; }
@@ -2286,6 +2330,9 @@ Page({
     if (!action || this.unloaded) return;
     if (action === "memories") { void this.openArticleMemories(); return; }
     if (action === "enter-memory") { void this.enterChapterMemory(); return; }
+    if (action === "send") { void this.openSendCard(); return; }
+    if (action === "excerpt") { this.openShareSelection(); return; }
+    if (action === "memory-excerpt") { this.openMemorySelection(); return; }
     void this.selectTool({ currentTarget: { dataset: { action } } });
   },
   deleteCurrentStory() {
@@ -2320,13 +2367,6 @@ Page({
       fail: () => { this.setData({ saving: false }); resolve(); },
     }));
   },
-  toggleSend() {
-    if (this.data.protectedCopy || !this.data.draft || !['contents', 'chapter'].includes(this.data.view) || this.data.panel || this.data.preparingSend || this.data.generating || this.data.pickingPhoto) return;
-    wx.hideKeyboard();
-    this.closePhotoMenu();
-    this.setData({ sendOpen: !this.data.sendOpen, moreOpen: false });
-  },
-  closeSend() { this.setData({ sendOpen: false }); },
   rememberSendSnapshot(state: FamilyRoomState) {
     this.sendSnapshot = undefined;
     const story = this.story;
@@ -2353,44 +2393,15 @@ Page({
       return false;
     }
   },
-  async chooseSend(event: WechatMiniprogram.TouchEvent) {
-    const destination = event.currentTarget.dataset.destination as 'family' | 'social' | 'card';
-    if (destination !== 'family' && destination !== 'social' && destination !== 'card') return;
-    if (this.data.protectedCopy || this.data.preparingSend || !this.data.draft || !['contents', 'chapter'].includes(this.data.view) || this.data.panel) return;
-    const view = this.data.view, chapterId = this.activeChapterId;
-    const epoch = ++this.sendEpoch;
-    this.setData({ preparingSend: true, sendOpen: false });
-    try {
-      if (!await this.finishEditing() || this.unloaded || epoch !== this.sendEpoch || this.data.view !== view || (view === 'chapter' && this.activeChapterId !== chapterId) || this.data.panel) return;
-      if (!await this.allArticlesSynced()) return;
-      if (this.unloaded || epoch!==this.sendEpoch || this.data.view!==view || (view==='chapter' && this.activeChapterId!==chapterId) || this.data.panel) return;
-      const story = this.story;
-      if (!story || story.sourcePolicyRequired || !this.data.savedRevisionId || !Number.isSafeInteger(story.version) || (story.version || 0) < 1) {
-        this.setData({ saveNotice: '请从书架打开已保存的自有故事，再准备发送' }); return;
-      }
-      const base = '/packages/story-sharing/pages/' + ({ family: 'social', social: 'social', card: 'card' } as const)[destination] + '/index';
-      const url = base + '?storyId=' + encodeURIComponent(story.id) + (destination !== 'card'
-        ? '&revisionId=' + encodeURIComponent(this.data.savedRevisionId) + '&version=' + story.version : '')
-        + (destination === 'family' ? '&destination=family' : '');
-      stageSendSnapshot(destination !== 'card' ? this.sendSnapshot : undefined);
-      await new Promise<void>((resolve, reject) => wx.navigateTo({ url, success: () => resolve(), fail: reject }));
-    } catch {
-      stageSendSnapshot(undefined);
-      if (!this.unloaded && epoch === this.sendEpoch) this.setData({ saveNotice: '发送页面暂未打开，请重试。已有书稿不受影响。' });
-    } finally {
-      if (!this.unloaded) this.setData({ preparingSend: false });
-    }
-  },
   async selectTool(event: { currentTarget: { dataset: { action: string } } }) {
     if (event.currentTarget.dataset.action === 'new-chapter') {
-      this.closeMore(); this.closeSend(); this.closePhotoMenu();
+      this.closeMore(); this.closePhotoMenu();
       await this.createChapter({ currentTarget: { dataset: {} } });
       return;
     }
     if ((this.articlePending || this.articleSaving || this.articleAttempt) && !await this.flushArticle()) return;
     if (this.data.saving || this.data.generating) return;
     this.closeMore();
-    this.closeSend();
     this.closePhotoMenu();
     const action = event.currentTarget.dataset.action;
     if (action === "copy-draft") { this.copyCurrentDraft(); return; }
@@ -2554,7 +2565,7 @@ Page({
     this.beginMultiSelect();
   },
   beginMultiSelect() {
-    this.setData({ moreActionsOpen: false, moreOpen: false, moreSection: "", sendOpen: false, photoMenu: "" });
+    this.setData({ moreActionsOpen: false, moreOpen: false, moreSection: "", photoMenu: "" });
     const editor = this.selectComponent?.('#article-editor') as { startMultiSelect?: (block?: string) => void } | undefined;
     editor?.startMultiSelect?.(this.data.mediaSelectedBlock);
   },
@@ -2609,7 +2620,7 @@ Page({
   },
   async saveExcerptAsMemory(text: string) {
     if (this.data.memorizingExcerpt || this.data.protectedCopy) return;
-    this.setData({ memorizingExcerpt: true, sendOpen: false, saveNotice: "" });
+    this.setData({ memorizingExcerpt: true, saveNotice: "" });
     const key = this.excerptMemoryKey(text);
     try {
       let pending = this.excerptMemoryPending;
@@ -4633,7 +4644,8 @@ Page({
       if (!/cancel/i.test(message)) this.setData({ saveNotice: message });
     }
   },
-  async openChapterDeliveryClaimLink(channel: "web" | "wechat" = "web") {
+  /** 领取链接只交付图文：小程序里一律复制链接，不再另开一个微信分享弹层。 */
+  async openChapterDeliveryClaimLink() {
     if (!this.data.chapterDeliveryOn || (this.data.protectedCopy && !this.data.protectedHasDeliveryLineage) || this.data.view !== "chapter" || this.data.editing || this.data.panel) return;
     const chapterId = this.activeChapterId, epoch = this.sendEpoch;
     try {
@@ -4646,21 +4658,15 @@ Page({
       wx.hideLoading();
       if (this.unloaded || epoch !== this.sendEpoch || chapterId !== this.activeChapterId || revisionId !== this.revisionId || this.articlePending || this.articleSaving) return;
       if (!result.claimUrl) throw new Error("这条领取链接已被使用，或已失效");
-      if (channel === 'wechat') {
-        this.setData({ saveNotice: '', articleShareUrl: result.claimUrl, articleShareTitle: chapter.title || this.story?.title || '一篇文章', articleShareRevision: this.revisionId, articleShareChapterId: chapter.id });
-      } else {
-        await new Promise<void>((resolve, reject) => wx.setClipboardData({ data: result.claimUrl!, success: () => resolve(), fail: reject }));
-        this.setData({ articleStatus: '网页领取链接已复制', saveNotice: '链接已复制。发给对方，登录网页后即可领取文字和图片；每条链接限一个账号。' });
-        await this.confirm('网页领取链接已复制', '发给对方后，对方登录网页即可领取这篇文章的文字和图片。每条链接限一个账号。');
-      }
+      await new Promise<void>((resolve, reject) => wx.setClipboardData({ data: result.claimUrl!, success: () => resolve(), fail: reject }));
+      this.setData({ articleStatus: '网页领取链接已复制', saveNotice: '链接已复制。发给对方，登录网页后即可领取文字和图片；每条链接限一个账号。' });
+      await this.confirm('网页领取链接已复制', '发给对方后，对方登录网页即可领取这篇文章的文字和图片。每条链接限一个账号。');
     } catch (error) {
       wx.hideLoading();
       const message = error instanceof Error ? error.message : String((error as { errMsg?: string })?.errMsg || "领取链接没有创建成功，请重试");
       if (!/cancel/i.test(message)) this.setData({ saveNotice: message });
     }
   },
-  keepArticleShareOpen() {},
-  closeArticleShare() { this.setData({ articleShareUrl: '' }); },
   async receiveSharedArticle() {
     const token = this.pendingChapterClaim;
     if (!token || this.unloaded || !this.data.chapterDeliveryOn) return;
@@ -5426,17 +5432,6 @@ Page({
     } else wx.reLaunch({ url: "/pages/index/index" });
   },
   onShareAppMessage(event: WechatMiniprogram.Page.IShareAppMessageOption): { title: string; path: string } {
-    if (event?.from === "button" && event.target?.dataset?.filmShare &&
-        this.data.bookFilmOpen && this.data.bookFilm && bookFilmProof(this.data.bookFilmShareProof)) {
-      return { title: "好友分享了一部视频", path: "/pages/book/book?filmShare=" + encodeURIComponent(this.data.bookFilmShareProof) };
-    }
-    if (event?.from === 'button' && event.target?.dataset?.chapterShare && this.data.articleShareUrl && this.data.articleShareRevision === this.revisionId && this.data.articleShareChapterId === this.activeChapterId) {
-      const message = { title: this.data.articleShareTitle, path: '/pages/book/book?chapterClaim=' + chapterClaimToken(this.data.articleShareUrl) };
-      // A claim belongs to one recipient. A subsequent send must prepare a new card,
-      // including when the native share panel is cancelled (no reliable success callback).
-      this.closeArticleShare();
-      return message;
-    }
     return { title: "拾光家忆｜把重要的故事慢慢写下来", path: "/pages/index/index" };
   },
   onShareTimeline() { return { title: "拾光家忆｜把重要的故事慢慢写下来" }; },

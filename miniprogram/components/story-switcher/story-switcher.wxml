@@ -114,9 +114,9 @@
         <view class="capture-memory-next">接着聊 <text class="capture-memory-next-arrow" aria-hidden="true">›</text></view>
       </button>
 
-      <view class="capture-empty" wx:if="{{recentLoaded && !recent.length}}">还没有回忆，先随手记一段吧。</view>
-      <view class="capture-empty" wx:elif="{{recentError}}">{{recentError}}</view>
+      <view class="capture-empty" wx:if="{{recentError}}">{{recentError}}</view>
       <view class="capture-empty" wx:elif="{{!recentLoaded}}">正在找你讲过的回忆…</view>
+      <view class="capture-empty" wx:elif="{{!recent.length}}">暂未找到可以接着聊的个人回忆。</view>
 
       <button
         class="capture-all"

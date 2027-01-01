@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 type Definition = Record<string, any>;
 let invite:Definition, read:Definition, receive:Definition;
+let sendDefinition:Definition|undefined;
 async function capture(path:string) { let definition:Definition|undefined;const prior=(globalThis as any).Page;(globalThis as any).Page=(d:Definition)=>definition=d;try{await import(path);}finally{(globalThis as any).Page=prior;}assert.ok(definition);return definition; }
 function instance(d:Definition):Definition {const p:Definition={...d,data:structuredClone(d.data)};p.setData=(v:Definition)=>Object.assign(p.data,v);return p;}
 test('sharing uses a dedicated subpackage',()=>{
   const app=JSON.parse(readFileSync('miniprogram/app.json','utf8'));
-  assert.deepEqual(app.subPackages.find((p:any)=>p.root==='packages/story-sharing')?.pages,['pages/invite/index','pages/read/index','pages/receive/index','pages/card/index','pages/social/index','pages/people/index']);
+  assert.deepEqual(app.subPackages.find((p:any)=>p.root==='packages/story-sharing')?.pages,['pages/invite/index','pages/read/index','pages/receive/index','pages/card/index','pages/social/index','pages/people/index','pages/send/index']);
 });
 test('protected received stories use append-only own text instead of the legacy manuscript save',()=>{
   const page=readFileSync('miniprogram/pages/book/book.ts','utf8'),view=readFileSync('miniprogram/pages/book/book.wxml','utf8');
@@ -171,5 +172,110 @@ test('reader loads image and memory content and clears all of it when subsequent
     const p=instance(read);p.onLoad({familyId:'family_owner',storyId:'story-a'});await p.refresh();
     assert.equal(p.data.coverUrl,'https://example.com/cover.png');assert.equal(p.data.memories[0].text,'原文');assert.equal(p.data.chapters[0].content[1].photoId,'photo-one');
     denied=true;await p.refresh();assert.equal(p.data.coverUrl,'');assert.deepEqual(p.data.media,{});assert.deepEqual(p.data.memories,[]);assert.deepEqual(p.data.chapters,[]);
+  }finally{(globalThis as any).wx=prior;}
+});
+
+/**
+ * 私发档的网页链接必须真能签出来。
+ *
+ * 服务端对 sendContext.actions.webInviteLink 恒发 supportsPublicApproval:false——
+ * 那个字段说的是「这条链接能不能承载公开发布的审批」，恒 false 是正常的。
+ * 它不代表链接本身不可用；一旦把恒 false 当成「链接不可用」，私发档就永远签不出链接，
+ * 功能等于整个没了。这条回归专门钉住这一点。
+ */
+test('a private web link is still issued when the server reports supportsPublicApproval false',async()=>{
+  const prior=(globalThis as any).wx;const calls:any[]=[];const written:any[]=[];
+  const sendContext={status:'ok',linked:true,sourceKind:'web',ref:'story-web-7-'+'a'.repeat(32),title:'渡口',
+    scopes:{chapters:[{id:11,key:'chapter-web-11',title:'渡口',version:1}]},
+    actions:{inviteCollaborate:{available:true},
+      // 关键：恒为 false，不能因此拦住私发。
+      webInviteLink:{available:true,supportsPublicApproval:false},
+      shareFilm:{available:false},showcaseCard:{available:false}}};
+  (globalThis as any).wx={env:{USER_DATA_PATH:'/tmp/wb'},
+    cloud:{callFunction:async({name,data}:any)=>{calls.push({name,data});
+      if(name==='getOpenId')return {result:{openid:'fictional',account:{primaryFamilyId:'family_demo'}}};
+      if(name==='drinkingTimeBridge')return {result:data.command.op==='sendContext'?sendContext
+        :data.command.op==='createWebInvite'?{status:'ok',id:'invite-1',url:'https://www.drinkingtime.top/collaborate/3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b/'+'a'.repeat(64)}
+        :{status:'ok',id:data.command.inviteId}};
+      return {result:{ok:true}};}},
+    setClipboardData:({success}:any)=>success&&success(),
+    arrayBufferToBase64:()=>'',getFileSystemManager:()=>({writeFile:({success}:any)=>success&&success()}),
+    hideShareMenu:()=>{},setStorageSync:()=>{},getStorageSync:()=>''};
+  try{
+    const send=sendDefinition||(sendDefinition=await capture('../miniprogram/packages/story-sharing/pages/send/index'));
+    const page=instance(send);
+    page.sendContext=sendContext;page.data.mode='invite';page.data.track='private';page.data.title='渡口';
+    page.snapshot={storyId:'story-websync-7-'+'a'.repeat(32),revisionId:'revision-1',version:1,title:'渡口',
+      chapters:[{id:'chapter-web-11',title:'渡口',text:'正文',characterCount:2}]};
+    page.data.chapters=[{id:'chapter-web-11',title:'渡口',text:'正文',characterCount:2,checked:true}];
+    page.epoch=1;page.hidden=false;page.data.locked=false;page.busy=()=>false;
+    const requestId='3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+    await (send.methods?.copyWebLink||page.copyWebLink).call(page);
+    const created=calls.find(c=>c.data.command&&c.data.command.op==='createWebInvite');
+    assert.ok(created,'私发档必须真的发起建链请求，不能因为 supportsPublicApproval 恒 false 就整个跳过');
+    assert.equal(created.data.command.mode,'edit');
+    assert.equal(created.data.command.scopeKind,'chapters');
+    assert.deepEqual(created.data.command.chapterIds,[11]);
+    assert.equal(page.data.webLinkReady,true);
+  }finally{(globalThis as any).wx=prior;}
+});
+
+/**
+ * 发送上下文必须把服务端认可的网页 ref 带出来。
+ *
+ * 建链请求贴的是 sendContext.ref，不是本地 id：本地网页作品 id 是 story-websync-...，
+ * 服务端只认 story-web-...。这里一旦漏掉 ref，界面就只能提示「拿不到网页端编号」，
+ * 网页链接整条路走不通 —— 而且报的是一句「请重新进入」，很难看出是客户端吃掉了字段。
+ */
+test('send context keeps the server-issued web ref instead of dropping it',async()=>{
+  const prior=(globalThis as any).wx;
+  (globalThis as any).wx={cloud:{callFunction:async()=>({result:{status:'ok',linked:true,sourceKind:'web',
+    ref:'story-web-12-'+'b'.repeat(32),title:'周末'}})}};
+  try{
+    const { readSendContext }=await import('../miniprogram/packages/story-sharing/services/sendContext');
+    const context=await readSendContext('story-websync-12-'+'b'.repeat(32),'contents',{});
+    assert.equal(context?.ref,'story-web-12-'+'b'.repeat(32));
+    // 服务端回的 ref 形状不对时宁可不带，也不把不该信的东西透给界面。
+    (globalThis as any).wx={cloud:{callFunction:async()=>({result:{status:'ok',linked:true,sourceKind:'web',ref:'not-a-ref'}})}};
+    const rejected=await readSendContext('story-websync-12-'+'b'.repeat(32));
+    assert.equal(rejected?.ref,undefined);
+  }finally{(globalThis as any).wx=prior;}
+});
+
+/**
+ * 换新链接后必须清掉「范围已改」提示。
+ *
+ * 用户改了选择后旧链接被标为 stale 是对的；但接着点「换一条新链接」签出来的
+ * 就是当前这次选择，提示却还留着，用户会以为自己手上这条仍是旧范围，白撤一条好链接。
+ */
+test('re-issuing a web link clears the stale-scope notice',async()=>{
+  const prior=(globalThis as any).wx;const calls:any[]=[];
+  const sendContext={status:'ok',linked:true,sourceKind:'web',ref:'story-web-7-'+'a'.repeat(32),title:'渡口',
+    scopes:{chapters:[{id:11,key:'chapter-web-11',title:'渡口',version:1},{id:12,key:'chapter-web-12',title:'船坞',version:1}]},
+    actions:{webInviteLink:{available:true,supportsPublicApproval:false}}};
+  (globalThis as any).wx={env:{USER_DATA_PATH:'/tmp/wb'},
+    cloud:{callFunction:async({data}:any)=>{calls.push(data);
+      return {result:data.command.op==='createWebInvite'
+        ? {status:'ok',id:'invite-2',url:'https://www.drinkingtime.top/collaborate/3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b/'+'a'.repeat(64)}
+        : {status:'ok',id:data.command.inviteId}};}},
+    setClipboardData:({success}:any)=>success&&success(),
+    arrayBufferToBase64:()=>'',getFileSystemManager:()=>({writeFile:({success}:any)=>success&&success()}),
+    hideShareMenu:()=>{},setStorageSync:()=>{},getStorageSync:()=>''};
+  try{
+    // 模块只会在首次 import 时调用一次 Page()，第二次必须复用同一份定义。
+    const send=sendDefinition||(sendDefinition=await capture('../miniprogram/packages/story-sharing/pages/send/index'));
+    const page=instance(send);
+    page.sendContext=sendContext;page.data.mode='invite';page.data.track='private';page.data.title='渡口';
+    page.data.scope='chapters';
+    page.snapshot={storyId:'story-websync-7-'+'a'.repeat(32),revisionId:'revision-1',version:1,title:'渡口',
+      chapters:[{id:'chapter-web-11',title:'渡口',text:'正文',characterCount:2}]};
+    page.data.chapters=[{id:'chapter-web-11',title:'渡口',text:'正文',characterCount:2,checked:true}];
+    // 上一条链接是旧范围，页面已经标了 stale。
+    page.data.webLinkReady=true;page.data.webLinkStale=true;page.webInviteId='invite-1';
+    page.webInviteRef='story-web-7-'+'a'.repeat(32);
+    page.epoch=1;page.hidden=false;page.data.locked=false;page.busy=()=>false;
+    await (send.methods?.copyWebLink||page.copyWebLink).call(page);
+    assert.equal(page.data.webLinkReady,true);
+    assert.equal(page.data.webLinkStale,false,'新链接就是当前范围，不能还挂着「范围已改」');
   }finally{(globalThis as any).wx=prior;}
 });

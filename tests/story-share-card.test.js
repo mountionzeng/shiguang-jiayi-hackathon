@@ -95,9 +95,9 @@ test('direct story moderation checks every 2,500-code-point chunk and fails clos
   assert.equal(calls.every(call=>call.openid==='owner-openid'&&call.title==='亲友编辑故事'),true);
 });
 
-test('storyBooks deployment grants only the content moderation OpenAPI permission', () => {
+test('storyBooks deployment grants content moderation plus the invite mini-program code, nothing else', () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, '../cloudfunctions/storyBooks/config.json'), 'utf8'));
-  assert.deepEqual(config.permissions.openapi, ['security.msgSecCheck']);
+  assert.deepEqual(config.permissions.openapi, ['security.msgSecCheck', 'wxacode.getUnlimited']);
 });
 
 test('forward permission without publish cannot preview or export a social card', async () => {

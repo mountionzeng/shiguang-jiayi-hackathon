@@ -16,10 +16,15 @@ page {
   margin: 18rpx 0;
 }
 .heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24rpx;
   font-size: 52rpx;
   margin: 18rpx 0 30rpx;
   line-height: 1.4;
 }
+.heading text { min-width: 0; overflow-wrap: anywhere; }
 .workspace button {
   font: inherit;
   line-height: 1.6;

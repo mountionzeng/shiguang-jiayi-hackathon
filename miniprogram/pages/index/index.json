@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "首页",
   "usingComponents": {
+    "story-switcher": "/components/story-switcher/story-switcher",
     "generation-status": "/components/generation-status/generation-status",
     "first-login-intro": "/components/first-login-intro/first-login-intro"
   }

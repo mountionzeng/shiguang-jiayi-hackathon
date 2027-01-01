@@ -5,7 +5,8 @@
     "pages/stories/stories",
     "pages/recall/recall",
     "pages/room/room",
-    "pages/book/book"
+    "pages/book/book",
+    "packages/web-login/pages/confirm/index"
   ],
   "subPackages": [
     {
@@ -67,7 +68,8 @@
         "pages/receive/index",
         "pages/card/index",
         "pages/social/index",
-        "pages/people/index"
+        "pages/people/index",
+        "pages/send/index"
       ]
     },
     {
@@ -77,13 +79,6 @@
         "pages/create/create",
         "pages/voices/voices",
         "pages/player/player"
-      ]
-    },
-    {
-      "root": "packages/web-login",
-      "name": "web-login",
-      "pages": [
-        "pages/confirm/index"
       ]
     },
     {
@@ -103,8 +98,11 @@
     "navigationBarTitleText": "拾光家忆"
   },
   "style": "v2",
-  "usingComponents": {
-    "story-switcher": "/components/story-switcher/story-switcher"
+  "preloadRule": {
+    "pages/index/index": {
+      "network": "all",
+      "packages": ["me", "interview"]
+    }
   },
   "sitemapLocation": "sitemap.json",
   "lazyCodeLoading": "requiredComponents"

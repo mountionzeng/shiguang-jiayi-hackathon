@@ -16,6 +16,13 @@ export interface SendSnapshot extends SendVersion {
 }
 export interface SendSelection { scope: SendScope; chapterIds: string[]; textChapterId: string; text: string }
 
+export function sendCardPath(storyId: string, view: string, exportedAt?: number, revision?: Pick<SendVersion, 'revisionId' | 'version'>) {
+  return '/packages/story-sharing/pages/send/index?storyId=' + encodeURIComponent(storyId)
+    + (revision ? '&revisionId=' + encodeURIComponent(revision.revisionId) + '&version=' + revision.version : '')
+    + '&sourceView=' + view
+    + (view === 'film' && exportedAt ? '&exportedAt=' + exportedAt : '');
+}
+
 let stagedSend: { snapshot: SendSnapshot; at: number } | undefined;
 
 /** One navigation from an already visible owner manuscript, never an export grant. */

@@ -139,7 +139,8 @@ test('版本小字严格一行：自己不署名，简时间加第 N 版', async
   const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
   t.after(() => Object.assign(globals, previous));
   globals.getApp = () => ({ globalData: { cloudReady: true } });
-  const now = new Date(), otherMonth = now.getMonth() + 1 > 1 ? now.getMonth() : now.getMonth() + 2;
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 28, 12).getTime() });
+  const now = new Date(), otherMonth = 11;
   const changedByMom = { at: new Date(now.getFullYear(), otherMonth - 1, 8, 10).toISOString(), by: '妈妈', bySelf: false,
     action: 'changed' as const, before: '原来', after: '现在', revisionId: 'revision-six', version: 6 };
   globals.wx = { cloud: { callFunction: async () => ({ result: { fields: [
@@ -223,7 +224,8 @@ test('署名两态：自己最新不署名、家人最新带称呼，下方始�
   const globals = globalThis as any, previous = { wx: globals.wx, getApp: globals.getApp };
   t.after(() => Object.assign(globals, previous));
   globals.getApp = () => ({ globalData: { cloudReady: true } });
-  const now = new Date(), today = now.toISOString(), otherMonth = now.getMonth() + 1 > 1 ? now.getMonth() : now.getMonth() + 2;
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 28, 12).getTime() });
+  const now = new Date(), today = now.toISOString(), otherMonth = 10;
   const october = new Date(now.getFullYear(), otherMonth - 1, 8, 10).toISOString();
   const own = { at: today, by: '妈妈', bySelf: true, action: 'changed' as const, before: '', after: '', revisionId: 'r-own', version: 5 };
   const mom = { at: october, by: '妈妈', bySelf: false, action: 'changed' as const, before: '', after: '', revisionId: 'r-mom', version: 6 };

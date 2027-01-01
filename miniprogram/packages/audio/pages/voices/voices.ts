@@ -1,6 +1,6 @@
 import {deleteUploadedVoiceSample,newAudioRequestId,newVoiceProfileId,storyAudioApi,uploadVoiceSample,VoiceProfile} from '../../../../services/storyAudioService';
-import {requestVoiceConsent,VOICE_CONSENT_VERSION} from '../../../../services/voiceConsent';
-import {recordVoiceSample,stopVoiceRecording,validateRecordedVoiceSample} from '../../../../services/voiceRecorder';
+import {requestVoiceConsent,VOICE_CONSENT_VERSION} from '../../services/voiceConsent';
+import {recordVoiceSample,stopVoiceRecording,validateRecordedVoiceSample} from '../../services/voiceRecorder';
 
 const STORAGE_KEY='shiguang-voice-profile-v2';
 type StoredVoice={profileId:string;requestId:string};

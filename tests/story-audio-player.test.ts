@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {AudioCue} from '../miniprogram/domain/audioTimeline';
-import {StoryAudioPlayer} from '../miniprogram/services/storyAudioPlayer';
+import {StoryAudioPlayer} from '../miniprogram/packages/audio/services/storyAudioPlayer';
 import {saveStoryVideo} from '../miniprogram/services/storyAudioService';
 
 class FakeAudio {

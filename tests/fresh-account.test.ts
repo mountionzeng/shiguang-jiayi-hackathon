@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 // 审核员用的是全新微信账号：云端没有房间、没有人、没有记忆，也没填称呼。
@@ -123,7 +124,14 @@ test("a brand-new WeChat account opens every memory, the people list and home", 
   await call(index, "refresh");
 });
 
-test("a brand-new WeChat account can open the story switcher's recent memories", async (context) => {
+test("recent memories use the same view as all memories and show failures before empty results", () => {
+  const base = "miniprogram/components/story-switcher/story-switcher";
+  assert.match(readFileSync(base + ".ts", "utf8"), /loadRoomStateRemoteFirst\(\{\s*view:\s*"home"/);
+  const template = readFileSync(base + ".wxml", "utf8");
+  assert.match(template, /wx:if="{{recentError}}"[\s\S]*wx:elif="{{!recentLoaded}}"[\s\S]*wx:elif="{{!recent.length}}"/);
+});
+
+test("a brand-new account can open recent memories and recover after a read failure", async (context) => {
   const env = freshAccount();
   context.after(env.restore);
   let definition: Definition | undefined;
@@ -135,6 +143,20 @@ test("a brand-new WeChat account can open the story switcher's recent memories",
   await call(switcher, "openMemoir");
   assert.equal(switcher.data.recentError, "");
   assert.equal(switcher.data.recentLoaded, true);
+
+  const cloud = (globalThis as any).wx.cloud;
+  const database = cloud.database;
+  cloud.database = () => { throw new Error("offline"); };
+  const failed = call(switcher, "openMemoir");
+  assert.equal(switcher.data.recentLoaded, false);
+  await failed;
+  assert.match(String(switcher.data.recentError), /没加载出来/);
+  assert.equal(switcher.data.recentLoaded, false);
+  cloud.database = database;
+  await call(switcher, "openMemoir");
+  assert.equal(switcher.data.recentError, "");
+  assert.equal(switcher.data.recentLoaded, true);
+  assert.deepEqual(switcher.data.recent, []);
 });
 
 test("when loading fails, the page stays friendly but the real error code reaches the log", async (context) => {

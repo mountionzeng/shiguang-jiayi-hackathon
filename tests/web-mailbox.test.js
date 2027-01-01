@@ -306,3 +306,125 @@ test("first-render state and actions accept a zero base film and stay author-sco
   assert.equal(shape("bookFilm")("application/json", { film: null, versions: [], draft,
     capabilities: { canPlay: false, canEdit: false, canGenerate: true, canShare: false } }), null);
 });
+
+test("creating a web invite requires an explicit mode and scope, and refuses to default them", () => {
+  const ref = "story-web-12-" + "a".repeat(32);
+  const base = { action: "mailboxWorkspace", command: { op: "createWebInvite", ref, mode: "edit", scopeKind: "full" } };
+  assert.deepEqual(mailboxBody(base, context), {
+    subject: subjectFor(context.APPID, context.OPENID),
+    action: "workspace",
+    command: { op: "createWebInvite", ref, mode: "edit", scopeKind: "full" },
+  });
+  // 缺 mode / 缺 scopeKind 必须整条拒绝：替调用方默认成 edit 或「全开放」都是越权。
+  assert.throws(() => mailboxBody({ ...base, command: { op: "createWebInvite", ref, scopeKind: "full" } }, context));
+  assert.throws(() => mailboxBody({ ...base, command: { op: "createWebInvite", ref, mode: "edit" } }, context));
+  assert.throws(() => mailboxBody({ ...base, command: { op: "createWebInvite", ref, mode: "write", scopeKind: "full" } }, context));
+  assert.throws(() => mailboxBody({ ...base, command: { op: "createWebInvite", ref, mode: "edit", scopeKind: "everything" } }, context));
+});
+
+test("web invite scope combinations must match the server's own rules", () => {
+  const ref = "story-web-12-" + "a".repeat(32);
+  const build = (command) => ({ action: "mailboxWorkspace", command: { op: "createWebInvite", ref, ...command } });
+  const ok = (command) => mailboxBody(build(command), context);
+  const bad = (command) => assert.throws(() => mailboxBody(build(command), context));
+  // 合法组合
+  ok({ mode: "view", scopeKind: "chapters", chapterIds: [31] });
+  ok({ mode: "edit", scopeKind: "films", filmExportedAts: [1767000000000] });
+  ok({ mode: "edit", scopeKind: "chapters_and_films", chapterIds: [0], filmExportedAts: [1767000000000] });
+  // 平台发布稿 id 0 只能单独出现：B 端 selectionForScope 会判 invalid_chapter_scope。
+  ok({ mode: "edit", scopeKind: "chapters", chapterIds: [0] });
+  bad({ mode: "edit", scopeKind: "chapters", chapterIds: [0, 11, 12] });
+  bad({ mode: "edit", scopeKind: "chapters_and_films", chapterIds: [0, 11], filmExportedAts: [1767000000000] });
+  // 非法组合：full 不能带列表，chapters 不能带成片，films 不能带章节，chapters_and_films 两边都要有
+  bad({ mode: "edit", scopeKind: "full", chapterIds: [31] });
+  bad({ mode: "edit", scopeKind: "full", filmExportedAts: [1] });
+  bad({ mode: "edit", scopeKind: "chapters", filmExportedAts: [1] });
+  bad({ mode: "edit", scopeKind: "chapters", chapterIds: [] });
+  bad({ mode: "edit", scopeKind: "films", chapterIds: [31] });
+  bad({ mode: "edit", scopeKind: "films", filmExportedAts: [] });
+  bad({ mode: "edit", scopeKind: "chapters_and_films", chapterIds: [31] });
+  bad({ mode: "edit", scopeKind: "chapters_and_films", filmExportedAts: [1] });
+  // 负数、非整数、超长列表一律不接受
+  bad({ mode: "edit", scopeKind: "chapters", chapterIds: [-1] });
+  bad({ mode: "edit", scopeKind: "chapters", chapterIds: [1.5] });
+  bad({ mode: "edit", scopeKind: "chapters", chapterIds: Array.from({ length: 201 }, (_, i) => i + 1) });
+  // 未声明的键不能夹带
+  assert.throws(() => mailboxBody(build({ mode: "edit", scopeKind: "full", grantVersion: 9 }), context));
+  // requestId 是可选的幂等号，但给了就必须是 UUID
+  ok({ mode: "edit", scopeKind: "full", requestId: id });
+  bad({ mode: "edit", scopeKind: "full", requestId: "not-a-uuid" });
+});
+
+test("public web invites may not ask for approval, and the bridge never downgrades the flag", () => {
+  const ref = "story-web-12-" + "a".repeat(32);
+  const command = { op: "createWebInvite", ref, mode: "edit", scopeKind: "films",
+    filmExportedAts: [1767000000000], requireApproval: true };
+  // requireApproval 会原样送到服务端，由服务端返回 approval_required_unsupported；
+  // 桥接层不做任何降级改写，否则「必须审批」会被悄悄变成「无需审批」。
+  assert.deepEqual(mailboxBody({ action: "mailboxWorkspace", command }, context).command, command);
+  assert.throws(() => mailboxBody({ action: "mailboxWorkspace",
+    command: { ...command, requireApproval: "yes" } }, context));
+});
+
+test("revoking a web invite needs a real invite id", () => {
+  const ref = "story-web-12-" + "a".repeat(32);
+  const command = { op: "revokeWebInvite", ref, inviteId: id };
+  assert.deepEqual(mailboxBody({ action: "mailboxWorkspace", command }, context).command, command);
+  assert.throws(() => mailboxBody({ action: "mailboxWorkspace",
+    command: { op: "revokeWebInvite", ref } }, context));
+  assert.throws(() => mailboxBody({ action: "mailboxWorkspace",
+    command: { op: "revokeWebInvite", ref, inviteId: "abc" } }, context));
+  // 撤销也只针对网页故事引用，不接受原生故事
+  assert.throws(() => mailboxBody({ action: "mailboxWorkspace",
+    command: { op: "revokeWebInvite", ref: "story-paper", inviteId: id } }, context));
+});
+
+test("a web invite receipt must carry a real on-site collaborate link", async () => {
+  const ref = "story-web-12-" + "a".repeat(32);
+  const command = { op: "createWebInvite", ref, mode: "edit", scopeKind: "films", filmExportedAts: [1767000000000] };
+  const good = { status: "ok", id, url: `https://www.drinkingtime.top/collaborate/${id}/${"f".repeat(64)}`,
+    path: `/collaborate/${id}/${"f".repeat(64)}`, title: "周末", mode: "edit", scopeKind: "films",
+    grantedChapterIds: [], grantedFilmExportedAts: [1767000000000],
+    hasVideoAccess: false, hasRawMaterialAccess: false };
+  const run = (receipt) => runMailbox({ action: "mailboxWorkspace", command }, context, {
+    post: async (_path, _body, check) => {
+      const err = check("application/json", receipt);
+      if (err) throw new Error(err);
+      return receipt;
+    },
+    moderate: async () => true,
+    origin: "https://www.drinkingtime.top",
+  });
+  // 形状合规才放行，并把可复制链接原样交给界面。
+  assert.equal((await run(good)).url, good.url);
+  for (const absent of [null, undefined]) {
+    const empty = { ...good, scopeKind: 'full', grantedChapterIds: absent, grantedFilmExportedAts: absent };
+    assert.equal((await run(empty)).url, good.url);
+  }
+  // 非本站域名、缺 id、章节列表类型不对、mode 不认识，都不能显示成可复制的链接。
+  for (const bad of [
+    { ...good, url: "https://evil.example/collaborate/" + id + "/" + "f".repeat(64) },
+    { ...good, id: "nope" },
+    { ...good, grantedChapterIds: "31" },
+    { ...good, mode: "write" },
+  ]) await assert.rejects(run(bad), /invalid_workspace/);
+  // 非 ok 状态按状态码走，不需要 url：invalid/disabled 要如实回到界面，不能当成成功。
+  assert.equal((await run({ status: "invalid", error: "mode_required" })).status, "invalid");
+  assert.equal((await run({ status: "disabled", error: "web_invite_disabled" })).status, "disabled");
+});
+
+test("revoking a web invite returns the cleared invite id", async () => {
+  const ref = "story-web-12-" + "a".repeat(32);
+  const command = { op: "revokeWebInvite", ref, inviteId: id };
+  const run = (receipt) => runMailbox({ action: "mailboxWorkspace", command }, context, {
+    post: async (_path, _body, check) => {
+      const err = check("application/json", receipt);
+      if (err) throw new Error(err);
+      return receipt;
+    },
+    moderate: async () => true,
+    origin: "https://www.drinkingtime.top",
+  });
+  assert.equal((await run({ status: "ok", id })).id, id);
+  await assert.rejects(run({ status: "ok", id: "abc" }), /invalid_workspace/);
+});

@@ -209,7 +209,29 @@ test('普通页面首屏只读取当前内容，回忆正文与人物不等待�
   }
 });
 
-test("every registered page enables WeChat friend sharing without exposing story text", () => {
+test("login opens directly from the main package and home preloads the two capture entry packages", () => {
+  const app = JSON.parse(readFileSync("miniprogram/app.json", "utf8"));
+  const login = "packages/web-login/pages/confirm/index";
+  assert.equal(app.pages[0], "pages/index/index");
+  assert.ok(app.pages.includes(login));
+  assert.ok(!app.subPackages.some((group: { root: string }) => login.startsWith(group.root + "/")));
+  const preload = app.preloadRule["pages/index/index"];
+  assert.equal(preload.network, "all");
+  for (const name of ["me", "interview"]) {
+    assert.ok(preload.packages.includes(name));
+    assert.ok(app.subPackages.some((group: { name: string; root: string }) => group.name === name && group.root === "pages/" + name));
+  }
+  assert.ok(!app.usingComponents?.["story-switcher"]);
+  for (const route of app.pages) {
+    const base = "miniprogram/" + route;
+    const config = JSON.parse(readFileSync(base + ".json", "utf8"));
+    assert.equal(config.usingComponents?.["story-switcher"],
+      readFileSync(base + ".wxml", "utf8").includes("<story-switcher") ? "/components/story-switcher/story-switcher" : undefined);
+  }
+  assert.match(readFileSync("miniprogram/pages/interview/interview.wxml", "utf8"), /stage === 'loading'[\s\S]*正在读取回忆/);
+});
+
+test("login stays private and story pages enable WeChat friend sharing without exposing story text", () => {
   const app = JSON.parse(readFileSync("miniprogram/app.json", "utf8")) as {
     pages: string[];
     subPackages: Array<{ root: string; pages: string[] }>;
@@ -224,6 +246,10 @@ test("every registered page enables WeChat friend sharing without exposing story
   }
   all.forEach((pagePath) => {
     const source = readFileSync(`miniprogram/${pagePath}.ts`, "utf8");
+    if (pagePath === "packages/web-login/pages/confirm/index") {
+      assert.doesNotMatch(source, /onShareAppMessage|onShareTimeline|showShareMenu/);
+      return;
+    }
     assert.match(source, /onShareAppMessage\s*\(/, `${pagePath} must implement onShareAppMessage`);
     if (pagePath !== "pages/invite/invite") {
       assert.match(source, /path:\s*["']\/pages\/index\/index["']/, `${pagePath} must share the safe home path`);
@@ -2666,7 +2692,9 @@ test("更新当前和另存日期版本都保留可重新打开的旧版本", as
   const dated = storage.roomState().contributions.find(item => item.id === memory.id)!;
   const revisions = memoryAiRevisions(dated);
   assert.equal(dated.text, "我和外婆坐在旧屋檐下，听雨落在青瓦上。");
-  assert.ok(revisions.some(revision => revision.versionLabel?.startsWith("2026年")), "日期版本有可见标签");
+  const savedOn = new Date();
+  const datePrefix = `${savedOn.getFullYear()}年${savedOn.getMonth()+1}月${savedOn.getDate()}日版本`;
+  assert.ok(revisions.some(revision => revision.versionLabel?.startsWith(datePrefix)), "日期版本有可见标签");
   assert.equal(revisions[0].text, "屋檐下听雨。", "最初原版仍保留");
 
   const reopened = instantiate(await pageDefinition("archive"));
@@ -5097,7 +5125,7 @@ test("a storyboard-only story generates its first film from the page", async () 
   callPage(page, "clearFilmPoll");
 });
 
-test("a video-only share card opens directly in the book player and can be forwarded again", async () => {
+test("a forwarded video opens in the book player with no separate film-forward channel", async () => {
   installWxMock(createInitialRoomState());
   const proof = "a".repeat(30) + "." + "b".repeat(64);
   const wxMock = (globalThis as any).wx;
@@ -5105,18 +5133,19 @@ test("a video-only share card opens directly in the book player and can be forwa
   wxMock.cloud = { callFunction: async ({ data }: any) => {
     calls.push(data);
     if (data.action === "mailboxBookFilm") return { result: { film: { url: "https://example.test/film.mp4", exportedAt: 125 } } };
-    if (data.action === "mailboxShareBookFilm") return { result: { proof } };
     if (data.action === "mailboxReadSharedFilm") return { result: { film: { url: "https://example.test/forwarded.mp4" } } };
     throw new Error("unexpected bridge action");
   } };
   const author = instantiate(await pageDefinition("book"));
   author.data.storyId = "story-demo";
   await callPage(author, "openBookFilm");
-  await callPage(author, "prepareFilmForward");
-  assert.deepEqual(calls[1], { action: "mailboxShareBookFilm", storyId: "story-demo", exportedAt: 125, withStoryboard: true });
+  // 文章与成片共用右上角「发送」：旧的「准备转发视频」入口与成片分享链都已删除。
+  assert.equal((author as any).prepareFilmForward, undefined);
+  assert.equal(typeof (author as any).openSendCard, "function");
   const shareEvent = { from: "button", target: { dataset: { filmShare: true } } };
-  const card = callPage(author, "onShareAppMessage", shareEvent);
-  assert.deepEqual(card, { title: "好友分享了一部视频", path: "/pages/book/book?filmShare=" + proof });
+  assert.deepEqual(callPage(author, "onShareAppMessage", shareEvent),
+    { title: "拾光家忆｜把重要的故事慢慢写下来", path: "/pages/index/index" });
+  assert.equal(calls.some((call: any) => call.action === "mailboxShareBookFilm"), false);
 
   const friend = instantiate(await pageDefinition("book"));
   callPage(friend, "onLoad", { filmShare: proof });
@@ -5125,8 +5154,7 @@ test("a video-only share card opens directly in the book player and can be forwa
   assert.equal(friend.data.bookFilmOpen, true);
   assert.equal((friend.data.bookFilm as { url: string }).url, "https://example.test/forwarded.mp4");
   assert.equal((friend.data.bookFilm as { storyboard?: unknown }).storyboard, undefined);
-  assert.deepEqual(callPage(friend, "onShareAppMessage", shareEvent), card);
-  assert.deepEqual(calls[2], { action: "mailboxReadSharedFilm", proof });
+  assert.deepEqual(calls[1], { action: "mailboxReadSharedFilm", proof });
 });
 
 test("a forwarded video can show its storyboard without creating shelf rights", async context => {

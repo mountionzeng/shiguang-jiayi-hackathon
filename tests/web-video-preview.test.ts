@@ -6,12 +6,15 @@ test("media shows the owner's export, keeps paused playback and falls back to cu
   let available = true, exportedAt = 10, signatures = 0;
   const ref = "story-web-52-" + "c".repeat(32);
   const actions: string[] = [];
+  const opened: string[] = [];
+  let canShare = true;
   let seek = -1;
   (globalThis as any).Page = (config: any) => {
     page = Object.assign(config, { setData(d: any) { Object.assign(config.data, d); } });
   };
   (globalThis as any).wx = {
     hideShareMenu() {},
+    navigateTo({url}: {url: string}) { opened.push(url); },
     pageScrollTo() {},
     createVideoContext: () => ({seek: (s: number) => { seek = s; }}),
     getStorageSync() {},
@@ -23,7 +26,7 @@ test("media shows the owner's export, keeps paused playback and falls back to cu
           film: { exportedAt, url: "https://example.invalid/film/" + (++signatures),
             shotRanges: [{shotNo:1,startMs:1000,endMs:4000},{shotNo:2,startMs:5000,endMs:9000}] },
           versions: [{createdAt: exportedAt, durationSec: 108, shotCount: 13}],
-          capabilities: {canPlay: available},
+          capabilities: {canPlay: available, canShare},
         }};
       }
       const {op} = data.command;
@@ -40,6 +43,9 @@ test("media shows the owner's export, keeps paused playback and falls back to cu
   page.onLoad({ref, section:"media"});
   await page.refresh();
   assert.equal(page.data.title, "满城");
+  page.sendFilm();
+  const path = "/packages/story-sharing/pages/send/index?storyId=" + ref + "&sourceView=film&exportedAt=";
+  assert.deepEqual(opened, [path + 10]);
   assert.deepEqual(page.data.lines.map((l: any) => l.startMs), [1000,1500,5000,5600]);
   assert.equal(page.data.lines[1].cue, 1);
   page.filmTime({detail:{currentTime:5.6}});
@@ -59,6 +65,8 @@ test("media shows the owner's export, keeps paused playback and falls back to cu
   assert.equal(signatures, 1);
   page.filmTime({detail: {currentTime: 38}});
   page.play({currentTarget:{dataset:{file:{url:"https://example.invalid/cut"}}}});
+  page.sendFilm();
+  assert.equal(opened.length, 1);
   page.stop();
   assert.equal(page.data.resumeAt, 38);
   page.filmPaused();
@@ -69,6 +77,13 @@ test("media shows the owner's export, keeps paused playback and falls back to cu
   await page.refresh(true);
   assert.equal(page.data.filmUrl, "https://example.invalid/film/3");
   assert.equal(page.data.resumeAt, 0);
+  page.sendFilm();
+  assert.deepEqual(opened, [path + 10, path + 11]);
+  canShare = false;
+  await page.refresh(true);
+  page.sendFilm();
+  assert.equal(page.data.canSendFilm, false);
+  assert.equal(opened.length, 2);
   available = false;
   await page.refresh(true);
   assert.equal(page.data.filmUrl, "");
@@ -76,6 +91,8 @@ test("media shows the owner's export, keeps paused playback and falls back to cu
   assert.equal(page.data.timelineVersion, 478);
   assert.deepEqual([...new Set(actions)].sort(), ["film","media","read"]);
   page.onHide();
+  page.sendFilm();
+  assert.equal(opened.length, 2);
   assert.equal(page.data.filmUrl, "");
   page.onLoad({ref, section:"read"});
   actions.length = 0;

@@ -6,12 +6,16 @@
       <text>{{file.kind === 'image' ? '图片' : file.kind === 'audio' ? '声音' : file.kind === 'subtitle' ? '字幕' : '视频'}} {{file.label || (file.shot ? '第 ' + file.shot + ' 镜' : '')}}</text>
       <text class="stamp">{{file.change === 'removed' ? ' · 已移除' : file.url ? '　›' : ''}}</text>
     </button>
-    <button wx:if="{{thread && file.revision && file.change !== 'removed'}}" class="choice" data-file="{{file}}" data-thread="{{thread}}" bindtap="decide" disabled="{{busy}}">采用</button>
+    <button wx:if="{{thread && file.revision && file.change !== 'removed' && file.adoptable !== false}}" class="choice" data-file="{{file}}" data-thread="{{thread}}" bindtap="decide" disabled="{{busy}}">采用</button>
   </view>
+  <view wx:if="{{file.adoptNote}}" class="caption">{{file.adoptNote}}</view>
 </template>
 <view class="workspace">
   <view wx:if="{{section !== 'media'}}" class="eyebrow">拾光家忆</view>
-  <view class="heading serif">{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '人物' : '我的故事')}}</view>
+  <view class="heading serif">
+    <text>{{title || (section === 'media' ? '镜头与素材' : section === 'updates' ? '人物' : '我的故事')}}</text>
+    <button wx:if="{{section === 'media' && loaded && canSendFilm && filmUrl && !player && !editing}}" class="choice" disabled="{{busy}}" bindtap="sendFilm">发送</button>
+  </view>
   <view wx:if="{{notice}}" role="alert" class="notice">{{notice}}</view>
   <view wx:if="{{player}}">
     <view wx:if="{{player.kind === 'audio'}}" class="caption">正在试听　{{player.label}}</view>
@@ -93,8 +97,8 @@
       <label class="row">推送我的更新<switch color="#346244" checked="{{person.push}}" disabled="{{busy}}" data-thread="{{person.threadId}}" data-field="push" bindchange="preference"/></label>
       <label class="row">接收对方更新<switch color="#346244" checked="{{person.receive}}" disabled="{{busy}}" data-thread="{{person.threadId}}" data-field="receive" bindchange="preference"/></label>
       <button wx:if="{{person.letter}}" class="row" bindtap="review" data-thread="{{person.threadId}}" disabled="{{busy}}">
-        <text>{{person.letter.joined ? '加入共创' : '正文修改'}}</text>
-        <text class="stamp">{{person.letter.seen ? '已读 · ' : ''}}查看对比 ›</text>
+        <text>{{person.letter.line}}</text>
+        <text class="stamp">{{person.letter.types ? '改了' + person.letter.types + ' · ' : ''}}{{person.letter.seen ? '已读 · ' : ''}}{{person.scopeKind === 'films' ? '查看回信' : '查看对比'}} ›</text>
       </button>
       <block wx:if="{{person.letter && entryId === person.letter.entryId}}">
         <view wx:for="{{review}}" wx:key="id">
@@ -103,7 +107,13 @@
           <view class="caption">对方的修改</view><text class="paragraph" user-select>{{item.removed ? '已移除' : item.after}}</text>
           <button wx:if="{{item.version >= 0 && !item.removed && item.after !== item.mine}}" class="choice" bindtap="decide" data-index="{{index}}" disabled="{{busy}}">采用这一章</button>
         </view>
-        <view class="caption" wx:if="{{!review.length}}">这次没有正文差异。</view>
+        <view class="caption" wx:if="{{!review.length && person.scopeKind !== 'films'}}">这次没有正文差异。</view>
+        <!-- 好友镜头对照沿用文字回信同一块展开区：只读几句人话，不复制网页的复杂时间线。 -->
+        <block wx:if="{{reviewShots.length}}">
+          <view class="section">{{person.letter.authorName || '好友'}}改了这些镜头</view>
+          <view class="row" wx:for="{{reviewShots}}" wx:key="*this"><text>{{item}}</text></view>
+          <view class="caption">这里只列出算得出来的改动；视频片段仍可在下面预览与采用。</view>
+        </block>
         <button class="choice" bindtap="decide" disabled="{{busy}}">保留我的，标为已读</button>
       </block>
       <view class="caption" wx:if="{{person.clips.length}}">剪辑改动 · 采用后才会更新我的版本</view>

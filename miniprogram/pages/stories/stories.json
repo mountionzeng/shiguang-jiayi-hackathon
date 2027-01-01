@@ -1,1 +1,6 @@
-{ "navigationBarTitleText": "人生之书" }
+{
+  "navigationBarTitleText": "人生之书",
+  "usingComponents": {
+    "story-switcher": "/components/story-switcher/story-switcher"
+  }
+}

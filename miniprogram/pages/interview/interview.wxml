@@ -19,7 +19,10 @@
   </view>
 
   <!-- ============ 选择讲述方式：只决定怎么聊，不提前归类故事 ============ -->
-  <block wx:if="{{stage === 'choose'}}">
+  <view wx:if="{{stage === 'loading'}}" class="mode-picker">
+    <text class="mode-title">正在读取回忆…</text>
+  </view>
+  <block wx:elif="{{stage === 'choose'}}">
     <view class="mode-picker">
       <view class="mode-intro">
         <image

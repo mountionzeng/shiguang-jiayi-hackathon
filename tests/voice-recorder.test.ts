@@ -12,7 +12,7 @@ test('voice recorder enforces sample boundaries and Tencent WAV options',async c
   };
   (globalThis as any).wx={getRecorderManager:()=>manager};
   context.after(()=>{(globalThis as any).wx=previous;});
-  const recorder=await import('../miniprogram/services/voiceRecorder');
+  const recorder=await import('../miniprogram/packages/audio/services/voiceRecorder');
   assert.throws(()=>recorder.validateRecordedVoiceSample({tempFilePath:'/tmp/a.wav',duration:5000,fileSize:100}),/大于 5 秒/);
   assert.throws(()=>recorder.validateRecordedVoiceSample({tempFilePath:'/tmp/a.wav',duration:15000,fileSize:100}),/大于 5 秒/);
   assert.doesNotThrow(()=>recorder.validateRecordedVoiceSample({tempFilePath:'/tmp/a.wav',duration:5001,fileSize:100}));

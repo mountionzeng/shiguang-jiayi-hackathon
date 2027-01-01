@@ -13,9 +13,6 @@ page { height: 100%; overflow: hidden; }
 .writing-page { position: relative; }
 .send-chevron { margin-left: 6rpx; font-size: 24rpx; }
 .send-dismiss { position: absolute; inset: var(--book-nav-bottom, 96rpx) 0 0; z-index: 8; }
-.send-menu { position: absolute; z-index: 9; top: var(--book-nav-bottom, 96rpx); right: 22%; width: 370rpx; padding: 8rpx 16rpx; border: 1rpx solid var(--line); border-radius: 16rpx; background: var(--paper-card); box-shadow: 0 12rpx 32rpx rgba(42,46,43,.14); }
-.send-menu .send-option { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 100rpx; padding: 20rpx 14rpx; margin: 0; font-size: 30rpx; color: var(--jade); text-align: left; }
-.send-option + .send-option { border-top: 1rpx solid var(--line); }
 .more-menu { position: absolute; z-index: 9; top: var(--book-nav-bottom, 96rpx); right: 24rpx; width: 440rpx; max-width: 88%; max-height: 65%; overflow-y: auto; box-sizing: border-box; padding: 8rpx 20rpx; border: 1rpx solid var(--line); border-radius: 16rpx; background: var(--paper-card); box-shadow: 0 12rpx 32rpx rgba(42,46,43,.14); }
 .more-menu .more-option::after { border: 0; }
 .more-menu .more-option { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 92rpx; padding: 20rpx 12rpx; margin: 0; text-align: left; font-size: 29rpx; line-height: 1.5; color: var(--jade); }
@@ -179,10 +176,6 @@ page { height: 100%; overflow: hidden; }
 
 .article-toolbar button { width:auto;flex:none; }.article-toolbar text { color:#68776c; }.article-scroll > .chapter-ai-label { display:inline-block; }
 
-.article-share-mask { position:fixed; inset:0; z-index:100; background:rgba(0,0,0,.35); display:flex; align-items:flex-end; }
-.article-share-sheet { width:100%; padding:36rpx 32rpx 60rpx; background:#f8faf5; border-radius:28rpx 28rpx 0 0; box-sizing:border-box; font-size:36rpx; }
-.article-share-note { margin:20rpx 0; font-size:28rpx; line-height:1.6; color:#627269; }
-.article-share-sheet button { margin-top:16rpx; font-size:32rpx; color:#315c4c; }
 
 /* Controls float over the manuscript; the soft fade has no card edge. */
 .article-companion-dock { position:absolute;left:0;right:0;bottom:0;z-index:20;display:flex;align-items:center;height:224rpx;padding:0 24rpx env(safe-area-inset-bottom);background:transparent;pointer-events:none; }

@@ -301,3 +301,68 @@ test("opening a cover update reads the latest authorized source and acknowledges
   assert.equal(seen.size, 1);
   assert.equal(hasUnreadBookUpdate(storyId, { ...version, current: "c".repeat(64) }), true);
 });
+
+test("friend updates use the web facts when given and fall back safely when the server omits them", async () => {
+  const id = "12345678-1234-4234-8234-123456789abc", token = "i".repeat(43);
+  let useFacts = true;
+  (globalThis as any).wx = { cloud: { callFunction: async ({ data }: any) => {
+    if (data.action === "mailboxUpdates") return { result: { updates: [
+      { authorName: "小陈", savedAt: "2026-12-30T10:00:00.000Z", joined: false,
+        ...(useFacts ? { summary: "缩短了第 2 镜", contentTypes: ["video"] } : {}),
+        changes: [{ kind: "videos" }] },
+    ] } };
+    return { result: { document: { id, title: "周末", mine: true, shared: true, collaborationShared: true,
+      chapters: [], images: [], media: [] } } };
+  } } };
+  const p = await page();
+  p.data.sharedToken = token;
+  await p.read(id);
+  await p.refreshUpdates(id, p.run);
+  const update = p.data.document.updates[0];
+  // 网页侧给了事实摘要就用它，并带上「改了视频」的分类说明。
+  assert.equal(update.summary, "缩短了第 2 镜");
+  assert.deepEqual(update.types, ["视频"]);
+  assert.equal(update.detail, "视频");
+
+  // 旧服务端不给增强字段时仍要能显示，不能出现 undefined。
+  useFacts = false;
+  await p.refreshUpdates(id, p.run);
+  const fallback = p.data.document.updates[0];
+  assert.equal(fallback.summary, "更新了版本");
+  assert.deepEqual(fallback.types, []);
+  assert.doesNotMatch(JSON.stringify(fallback), /undefined/);
+});
+
+test("video clips honour the server's adopt and preview availability without inventing one", async () => {
+  const id = "12345678-1234-4234-8234-123456789abc", token = "i".repeat(43);
+  const thread = "9f1c8e7a-1234-4234-8234-123456789abc";
+  const mk = (over: any) => ({ id: "clip-" + (over.change || "a"), change: "updated", startMs: 100, endMs: 900, ...over });
+  (globalThis as any).wx = { cloud: { callFunction: async ({ data }: any) => {
+    if (data.action === "mailboxUpdates") return { result: { updates: [] } };
+    if (data.action === "mailboxVideoReview") return { result: { joined: true, tracks: [
+      { id: thread, authorName: "小陈", clips: [
+        mk({ id: "clip-plain" }),
+        mk({ id: "clip-fact", summary: "移动了第 2 镜", shotNo: 2, canPreview: true, canAdopt: true }),
+        mk({ id: "clip-locked", shotNo: 3, canPreview: false, canAdopt: false, adoptUnavailableReason: "这段还在转码，稍后可在电脑上采用。" }),
+      ] },
+    ] } };
+    return { result: { document: { id, title: "周末", mine: true, shared: true, collaborationShared: true,
+      chapters: [], images: [], media: [] } } };
+  } } };
+  const p = await page();
+  p.data.sharedToken = token;
+  await p.read(id);
+  await new Promise(resolve => setImmediate(resolve));
+  const clips = p.data.videoReview.tracks[0].clips;
+  // 有事实摘要就用它；没有就按原分类词加镜号，不凭空编。
+  assert.equal(clips.find((c: any) => c.id === "clip-fact").label, "移动了第 2 镜");
+  assert.equal(clips.find((c: any) => c.id === "clip-plain").label, "修改视频片段");
+  // 服务端说不让预览/采用就照办，并显示它给的中文原因。
+  const locked = clips.find((c: any) => c.id === "clip-locked");
+  assert.equal(locked.canPreview, false);
+  assert.equal(locked.canAdopt, false);
+  assert.match(locked.adoptNote, /转码/);
+  // 没给这两项时保持可点，绝不能凭空禁用。
+  assert.equal(clips.find((c: any) => c.id === "clip-plain").canPreview, true);
+  assert.equal(clips.find((c: any) => c.id === "clip-plain").adoptNote, "");
+});

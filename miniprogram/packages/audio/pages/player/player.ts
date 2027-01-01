@@ -1,5 +1,5 @@
 import {AudioCue,readingLines} from '../../../../domain/audioTimeline';
-import {NativeStoryAudio,StoryAudioPlayer} from '../../../../services/storyAudioPlayer';
+import {NativeStoryAudio,StoryAudioPlayer} from '../../services/storyAudioPlayer';
 import {saveStoryVideo,StoryAudioPlayback,storyAudioApi} from '../../../../services/storyAudioService';
 
 type StoryLine={text:string;active:boolean;cueIndex:number;endCueIndex:number};

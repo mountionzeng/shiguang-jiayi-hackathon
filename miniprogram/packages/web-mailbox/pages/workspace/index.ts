@@ -1,4 +1,5 @@
 import { ownedBookVideoPath, readBookFilmState, type FilmShot } from "../../../../services/bookFilm";
+import { sendCardPath } from "../../../../services/bookSend";
 import { storySharing } from "../../../../services/storySharing";
 import { friendlyWebError } from "../../../../services/webShelf";
 type Chapter = { scope?: string; id: number; title: string; version: number };
@@ -14,6 +15,11 @@ type Clip = {
   change?: string;
   sourceStart?: number;
   sourceEnd?: number;
+  // 网页侧按事实算好的改动摘要与可执行性；缺省时保持原有显示，不凭空禁用。
+  summary?: string;
+  canPreview?: boolean;
+  canAdopt?: boolean;
+  adoptUnavailableReason?: string;
 };
 type Cue = {
   durationMs?: number;
@@ -29,6 +35,9 @@ type Letter = {
   authorName: string;
   seen: boolean;
   joined: boolean;
+  // 网页侧已经算好「谁改了什么」；缺省时列表回落到加入/修改两句话。
+  summary?: string;
+  contentTypes?: Array<"text" | "video" | "subtitle" | "audio" | "image">;
 };
 type Review = Chapter & {
   before: string;
@@ -36,8 +45,37 @@ type Review = Chapter & {
   mine?: string;
   removed: boolean;
 };
+/** 好友镜头对照：B 端 describe() 逐镜给出的事实字段，不复制网页那套复杂时间线。 */
+type ReviewShot = { number: number; start: number; duration: number; included?: boolean; change?: boolean };
+type ReviewTimeline = { mine: ReviewShot[]; friend: ReviewShot[]; removed: number[] };
+/**
+ * 把镜头变化翻成几句人话，沿用「小程序文字回信」那种逐条读的形式。
+ * 只报事实算得出来的：新增、删除、缩短/加长、移动；算不出来的不猜。
+ */
+function timelineLines(timeline?: ReviewTimeline): string[] {
+  if (!timeline) return [];
+  const mine = Array.isArray(timeline.mine) ? timeline.mine : [];
+  const friend = Array.isArray(timeline.friend) ? timeline.friend : [];
+  const removed = Array.isArray(timeline.removed) ? timeline.removed : [];
+  const byNumber = new Map(mine.map(shot => [shot.number, shot]));
+  const lines: string[] = [];
+  for (const number of [...new Set(removed)].sort((a, b) => a - b))
+    lines.push(`删掉了第 ${number} 镜`);
+  for (const shot of friend) {
+    if (shot?.change !== true) continue;
+    const earlier = byNumber.get(shot.number);
+    if (!earlier) { lines.push(`新增了第 ${shot.number} 镜`); continue; }
+    const shorter = shot.duration < earlier.duration - 0.05;
+    const longer = shot.duration > earlier.duration + 0.05;
+    if (shorter || longer) { lines.push(`${shorter ? '缩短了' : '加长了'}第 ${shot.number} 镜`); continue; }
+    if (Math.abs(shot.start - earlier.start) > 0.05) { lines.push(`移动了第 ${shot.number} 镜`); continue; }
+    lines.push(`调整了第 ${shot.number} 镜`);
+  }
+  return lines.slice(0, 12);
+}
 type Track = { id: string; authorName: string; assets: Clip[]; clips: Clip[] };
 type Preference = {
+  scopeKind?: string;
   threadId: string;
   authorName: string;
   push: boolean;
@@ -63,6 +101,8 @@ type Result = {
   cues: Cue[];
   letters: Letter[];
   tracks: Track[];
+  // review 回执里可选的镜头对照；旧服务端没有这一项时界面不显示。
+  timeline?: ReviewTimeline;
 };
 type Tap = {
   currentTarget: {
@@ -85,15 +125,36 @@ const timed = <T extends { startMs?: number }>(item: T) => ({
   time: clock(item.startMs),
 });
 // The update service returns one latest letter and one track per active relationship.
+const contentTypeLabels: Record<string, string> = {
+  text: "正文", video: "视频", subtitle: "字幕", audio: "声音", image: "图片",
+};
+// 网页侧把每段改动算好了摘要（例如「缩短了第 2 镜」）；没给才回落到镜号。
+const clipLabel = (clip: Clip) =>
+  clip.summary || clip.label ||
+  (clip.shot ? "第 " + clip.shot + " 镜" : "");
 function peopleFor(r: Result) {
   const letters = new Map(r.letters.map(letter => [letter.threadId, letter]));
   const tracks = new Map(r.tracks.map(track => [track.id, track]));
   return (r.preferences ?? []).map(person => {
     const track = tracks.get(person.threadId);
+    const letter = letters.get(person.threadId) ?? null;
     return {
       ...person,
-      letter: letters.get(person.threadId) ?? null,
-      clips: track?.clips.map(timed) ?? [],
+      letter: letter && {
+        ...letter,
+        // 「谁改了什么」优先用网页侧的事实摘要，没给才回落到加入/修改两句话。
+        line: letter.summary || (letter.joined ? "加入共创" : "正文修改"),
+        types: person.scopeKind === "films" ? "" :
+          (letter.contentTypes || []).map(kind => contentTypeLabels[kind]).filter(Boolean).join("、"),
+      },
+      clips: (track?.clips ?? []).map(clip => ({
+        ...timed(clip),
+        label: clipLabel(clip),
+        // 能不能预览/采用以服务端为准；字段缺省时保持原行为，不凭空禁用。
+        url: clip.canPreview === false ? "" : clip.url,
+        adoptable: clip.canAdopt !== false,
+        adoptNote: clip.canAdopt === false ? (clip.adoptUnavailableReason || "这段暂不能在手机上采用。") : "",
+      })),
       assets: track?.assets ?? [],
     };
   });
@@ -173,6 +234,7 @@ Page({
     cues: [] as Cue[],
     timelineVersion: 0,
     filmUrl: "",
+    canSendFilm: false,
     lines: [] as ReturnType<typeof filmLines>,
     ...positionAt([], 0),
     resumeAt: 0,
@@ -184,6 +246,7 @@ Page({
     accessNote: "",
     entryId: "",
     review: [] as Review[],
+    reviewShots: [] as string[],
   },
   ref: "",
   epoch: 0,
@@ -238,6 +301,7 @@ Page({
     this.setData({
       loaded: false,
       filmUrl: "",
+      canSendFilm: false,
       lines: [],
       ...positionAt([], 0),
       resumeAt: 0,
@@ -263,6 +327,7 @@ Page({
       accessId: "",
       accessNote: "",
       review: [],
+      reviewShots: [],
       entryId: "",
       notice: "",
     });
@@ -361,6 +426,7 @@ Page({
           loaded: true,
           title: story?.title || this.data.title,
           filmUrl: keep ? this.data.filmUrl : current?.url ?? "",
+          canSendFilm: Boolean(current?.exportedAt && state?.capabilities.canShare),
           resumeAt: this.filmPosition,
           filmEndMs: duration && r.cues.some(c => c.startMs >= duration * 1000) ? duration * 1000 : 0,
           filmNotice: !state ? "成片读取失败，请下拉重试。" : current ? "" : "还没有可播放的成片。",
@@ -416,6 +482,12 @@ Page({
   },
   openPeople() {
     if (this.data.section !== "updates" || !this.data.accessId || this.data.accessId !== this.ref) return;
+    const pages = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+    const previous = pages[pages.length - 2];
+    if (previous?.route === "pages/room/room" && previous.data.accessStoryId === this.ref) {
+      wx.navigateBack();
+      return;
+    }
     wx.navigateTo({ url: "/pages/room/room?storyId=" + encodeURIComponent(this.data.accessId) });
   },
   select(e: Tap) {
@@ -679,6 +751,12 @@ Page({
   film() {
     wx.navigateTo({ url: ownedBookVideoPath(this.ref) });
   },
+  sendFilm() {
+    const { section, loaded, canSendFilm, filmUrl, player, editing, busy } = this.data;
+    if (section !== "media" || !loaded || !canSendFilm || !filmUrl || !this.exportTime ||
+        player || editing || busy || !this.ref) return;
+    wx.navigateTo({ url: sendCardPath(this.ref, "film", this.exportTime) });
+  },
   filmStarted() {
     this.playingFilm = true;
     this.epoch++;
@@ -736,11 +814,13 @@ Page({
     const letter = this.data.people.find(p => p.threadId === e.currentTarget.dataset.thread)?.letter;
     if (!letter) return;
     const seq = ++this.epoch;
-    this.setData({ busy: true, notice: "", entryId: "", review: [] });
+    this.setData({ busy: true, notice: "", entryId: "", review: [], reviewShots: [] });
     try {
       const r = await this.request("review", { entryId: letter.entryId });
       if (seq !== this.epoch) return;
-      this.setData({ entryId: letter.entryId, review: r.chapters as Review[] });
+      // 沿用文字回信那一块展开区，把好友镜头的新增/删除/缩短/移动并排读出来。
+      this.setData({ entryId: letter.entryId, review: r.chapters as Review[],
+        reviewShots: timelineLines(r.timeline) });
     } catch {
       if (seq === this.epoch)
         this.setData({ notice: "更新已失效或无法读取，请下拉刷新。" });

@@ -1,18 +1,27 @@
 import { receivedBookId, saveMailboxBook } from "../../../../services/mailboxShelfCopy";
 import { mailboxBookPath, mailboxReceiptId, mailboxShareToken, markBookUpdateRead, matchesReceivedBook, sharedBookCoverUrl, type BookSourceVersion } from "../../../../services/bookFilm";
-type CollaborationUpdate = { authorName: string; savedAt: string; joined: boolean; changes: Array<{ kind: string; names?: string[] }> };
+type CollaborationUpdate = { authorName: string; savedAt: string; joined: boolean; changes: Array<{ kind: string; names?: string[] }>;
+  /** 网页侧按事实生成的摘要，例如「小陈缩短了第 2 镜」；缺省时回落到本地拼的写法。 */
+  summary?: string; contentTypes?: Array<"text" | "video" | "subtitle" | "audio" | "image"> };
 type VideoChange = {
   id: string;
   shotNo?: number;
   startMs: number;
   endMs: number;
   change: "added" | "updated" | "removed";
+  /** 网页侧给的事实摘要与可执行性；已有字段缺省时按原样显示，不禁用。 */
+  summary?: string;
+  canPreview?: boolean;
+  canAdopt?: boolean;
+  adoptUnavailableReason?: string;
 };
 type VideoTrack = { id: string; authorName: string; clips: VideoChange[] };
 type VideoReview = { joined: boolean; tracks: Array<Omit<VideoTrack, "clips"> & {
   clips: Array<VideoChange & { label: string; time: string }>;
 }> };
 const changeLabels = { added: "新增", updated: "修改", removed: "移除" };
+/** 只文字授权时列表要能说清改的是哪一类内容。 */
+const labelOfType: Record<string, string> = { text: "文字", video: "视频", subtitle: "字幕", audio: "声音", image: "图片" };
 function clipTime(ms: number) {
   const tenths = Math.round(ms / 100);
   const minutes = Math.floor(tenths / 600);
@@ -29,7 +38,7 @@ type NativeDocument = {
   media: Array<{ kind: "video" | "audio"; label: string; url: string; finished?: boolean }>;
   desktopEditUrl?: string;
   collaborationShared?: boolean;
-  updates?: Array<CollaborationUpdate & { summary: string; detail: string }>;
+  updates?: Array<CollaborationUpdate & { summary: string; detail: string; types: string[] }>;
   shared: boolean;
   filmShared?: boolean;
   sourceVersion?: BookSourceVersion;
@@ -183,8 +192,14 @@ Page({
     const tracks = (result.tracks as VideoTrack[]).map(track => ({
       ...track,
       clips: track.clips.map(clip => ({
-        ...clip, label: changeLabels[clip.change] + (clip.shotNo ? `第 ${clip.shotNo} 镜` : "视频片段"),
+        ...clip,
+        // 网页侧给的事实摘要优先（例如「缩短了第 2 镜」），没给才回落到分类词。
+        label: clip.summary || (changeLabels[clip.change] + (clip.shotNo ? `第 ${clip.shotNo} 镜` : "视频片段")),
         time: `${clipTime(clip.startMs)}–${clipTime(clip.endMs)}`,
+        // 能不能预览/采用以服务端为准；字段缺省时保持原行为，不凭空禁用。
+        canPreview: clip.canPreview !== false,
+        canAdopt: clip.canAdopt !== false,
+        adoptNote: clip.canAdopt === false ? (clip.adoptUnavailableReason || "这段暂不能在手机上采用。") : "",
       })),
     }));
     this.setData({ videoReview: { joined: result.joined, tracks }, videoReviewSync: "ready" });
@@ -217,8 +232,11 @@ Page({
     };
     const updates = (result.updates as CollaborationUpdate[]).map(update => ({
       ...update,
-      summary: update.joined ? "加入了协作" : "更新了版本",
-      detail: [...new Set(update.changes.map(change => labels[change.kind]).filter(Boolean))].join("、"),
+      // 网页侧已经算出「谁改了什么」就用它；没给才回落到本地拼的分类词。
+      summary: update.summary || (update.joined ? "加入了协作" : "更新了版本"),
+      detail: [...new Set((update.changes || []).map(change => labels[change.kind]).filter(Boolean))].join("、"),
+      // 仅文字授权只回文字；带上内容类型，列表就能说明「只改了文字」。
+      types: (update.contentTypes || []).map(kind => labelOfType[kind]).filter(Boolean),
     }));
     this.setData({ document: { ...this.data.document, updates } });
   },

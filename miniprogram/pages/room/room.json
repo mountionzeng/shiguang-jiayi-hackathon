@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "记忆之家",
   "usingComponents": {
+    "story-switcher": "/components/story-switcher/story-switcher",
     "book-people": "/components/book-people/book-people"
   }
 }

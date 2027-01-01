@@ -1,0 +1,7 @@
+{
+  "navigationBarTitleText": "发送",
+  "disableScroll": false,
+  "usingComponents": {
+    "generation-status": "/components/generation-status/generation-status"
+  }
+}
