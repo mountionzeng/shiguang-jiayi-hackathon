@@ -308,14 +308,26 @@ material-intake-bar { flex:none; }
 .writing-page .film-button { display:inline-flex; align-items:center; min-height:76rpx; width:auto; margin:0; padding:0 26rpx; border:1rpx solid var(--jade); border-radius:12rpx; background:var(--jade); color:var(--paper-card); font-size:29rpx; font-weight:600; }
 .writing-page .film-button[disabled] { opacity:.55; }
 .film-gesture, .film-shot-detail { color:var(--ink-soft); font-size:25rpx; line-height:1.55; }
-.film-player { display:block; width:100%; margin:0; background:#191c1a; border-radius:16rpx; }
+.panel-content.film-content { padding: 0 0 calc(48rpx + env(safe-area-inset-bottom)); }
+.film-body { padding: 18rpx 28rpx 0; }
+.film-player { display:block; width:100%; height:422rpx; margin:0; background:#191c1a; border-radius:0; }
 .film-message, .film-shot { padding:26rpx; border:1rpx solid var(--line); border-radius:16rpx; background:var(--paper-card); color:var(--ink); font-size:29rpx; line-height:1.6; }
+.film-message { margin:24rpx 28rpx 0; }
 .film-message .film-button { display:flex; margin-top:18rpx; }
 .film-shot { margin-top:20rpx; }
 .film-shot-name { font-weight:600; }
 .film-shot-detail { display:block; margin-top:6rpx; }
+.film-dialogue-card { padding:22rpx 24rpx; }
+.film-dialogue-active { margin-top:12rpx; padding:14rpx 18rpx; border-left:6rpx solid var(--jade); border-radius:10rpx; background:rgba(63,107,82,.08); }
+.film-dialogue-tag { display:block; font-size:22rpx; line-height:1.4; color:var(--jade); font-weight:600; }
+.film-dialogue-current { display:block; margin-top:4rpx; font-size:32rpx; line-height:1.6; color:var(--ink); font-weight:500; white-space:pre-wrap; }
+.film-dialogue-line { margin-top:12rpx; padding-top:12rpx; border-top:1rpx solid var(--line); }
+.film-dialogue-line-active { opacity:.6; }
+.film-dialogue-text { display:block; margin-top:2rpx; font-size:28rpx; line-height:1.6; color:var(--ink); white-space:pre-wrap; }
+.film-save-button { margin-top:20rpx; }
+.film-forwarded-note { display:block; margin-top:16rpx; }
 .film-storyboard-section { margin-top:16rpx; white-space:pre-wrap; }
-.film-versions { display:flex; flex-wrap:wrap; align-items:center; gap:10rpx; margin-top:20rpx; }
+.film-versions { display:flex; flex-wrap:wrap; align-items:center; gap:10rpx; margin-top:0; }
 .film-versions-title { color:var(--ink-soft); font-size:25rpx; }
 .writing-page .film-version { display:inline-flex; align-items:center; width:auto; min-height:0; margin:0; padding:8rpx 16rpx; border:1rpx solid var(--line); border-radius:999rpx; background:transparent; color:var(--ink-soft); font-size:24rpx; line-height:1.4; }
 .writing-page .film-version-current { border-color:var(--jade); color:var(--jade); }
