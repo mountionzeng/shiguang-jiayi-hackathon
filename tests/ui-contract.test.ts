@@ -115,27 +115,25 @@ test("home renders friend letters before the daily question only when letters ex
   assert.ok(lettersIndex < recommendedIndex, "friend-letters appears before daily question");
 });
 
-test("home book cover overlays reuse the hand-torn Xuan paper asset with cover-adaptive pastel tint and strong edge fade", () => {
+test("home book cover uses one single hand-torn Xuan paper layer and omits redundant chapter subtitle", () => {
   const cover = readFileSync("miniprogram/templates/story-book-cover.wxml", "utf8");
   const coverStyles = readFileSync("miniprogram/styles/story-book-cover.wxss", "utf8");
-  const tintLayers = cover.match(/class="book-label-tint"/g) || [];
-  assert.equal(tintLayers.length, 2);
+  assert.doesNotMatch(cover, /book-label-tint/);
+  assert.doesNotMatch(coverStyles, /book-label-tint/);
+  assert.doesNotMatch(cover, /book-subtitle/);
+  assert.doesNotMatch(coverStyles, /book-subtitle/);
+
   const labelImages = cover.match(/class="book-label-paper"[^>]*\/>/g) || [];
   assert.equal(labelImages.length, 2);
   for (const tag of labelImages) {
     assert.match(tag, /src="\/assets\/illustrations\/capture-xuanpaper-sheet\.png"/);
     assert.doesNotMatch(tag, /home-paper\.jpg/);
   }
-  const tintStyle = coverStyles.match(/\.book-label-tint\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(tintStyle, /backdrop-filter:\s*blur\([^;]*saturate\(/);
-  assert.match(tintStyle, /mask-image:\s*radial-gradient\(/);
 
   const labelStyle = coverStyles.match(/\.book-label-paper\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.doesNotMatch(labelStyle, /clip-path:/);
   assert.match(labelStyle, /border-radius:\s*0;/);
   assert.match(labelStyle, /sepia\(/);
-  const opacity = Number(labelStyle.match(/opacity:\s*(0\.\d+)/)?.[1]);
-  assert.ok(opacity > 0 && opacity <= 0.65, `expected softer opacity <= 0.65, got ${opacity}`);
   assert.match(labelStyle, /mask-image:/);
   assert.match(labelStyle, /0\.14\)\s*100%/);
 

@@ -159,8 +159,12 @@
 
 .book-cover-copy-printed .book-slip {
   position: relative;
+  align-self: flex-start;
+  min-width: 208rpx;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 34rpx;
-  padding: 22rpx 26rpx 20rpx;
+  padding: 18rpx 32rpx;
   border: 0;
   background: transparent;
 }
@@ -183,80 +187,28 @@
   line-height: 1.24;
 }
 
-.book-subtitle {
-  margin-top: 12rpx;
-  overflow: hidden;
-  color: rgba(61, 57, 47, 0.78);
-  font-size: 23rpx;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  text-shadow: 0 1rpx 2rpx rgba(255, 250, 226, 0.65);
-  white-space: nowrap;
-}
-
-.book-cover-copy-printed .book-subtitle {
-  margin-top: 12rpx;
-  color: rgba(61, 57, 47, 0.78);
-  font-size: 23rpx;
-  text-shadow: 0 1rpx 2rpx rgba(255, 250, 226, 0.65);
-}
-
-/* Absorbs local cover hues into a soft regional pastel wash behind the Xuan paper. */
-.book-label-tint {
-  position: absolute;
-  top: -16rpx;
-  left: -20rpx;
-  width: calc(100% + 40rpx);
-  height: calc(100% + 32rpx);
-  background: linear-gradient(
-    118deg,
-    rgba(247, 239, 222, 0.36) 0%,
-    rgba(250, 244, 231, 0.22) 48%,
-    rgba(242, 232, 212, 0.30) 100%
-  );
-  -webkit-backdrop-filter: blur(14px) saturate(1.9) brightness(1.3) contrast(0.84);
-  backdrop-filter: blur(14px) saturate(1.9) brightness(1.3) contrast(0.84);
-  -webkit-mask-image: radial-gradient(
-    ellipse 72% 66% at 44% 48%,
-    rgba(0, 0, 0, 0.96) 0%,
-    rgba(0, 0, 0, 0.72) 52%,
-    rgba(0, 0, 0, 0.24) 80%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  mask-image: radial-gradient(
-    ellipse 72% 66% at 44% 48%,
-    rgba(0, 0, 0, 0.96) 0%,
-    rgba(0, 0, 0, 0.72) 52%,
-    rgba(0, 0, 0, 0.24) 80%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  pointer-events: none;
-  z-index: 0;
-}
-
 /* Hand-torn translucent Xuan-paper slips remain part of the cover; never intercept controls. */
 .book-label-paper {
   position: absolute;
   top: -16rpx;
-  left: -20rpx;
-  width: calc(100% + 40rpx);
+  left: -22rpx;
+  width: calc(100% + 44rpx);
   height: calc(100% + 32rpx);
   border-radius: 0;
-  opacity: 0.62;
+  opacity: 0.72;
   pointer-events: none;
   z-index: 0;
-  filter: sepia(0.16) saturate(1.18) drop-shadow(0 2rpx 6rpx rgba(36, 43, 39, 0.1));
+  filter: sepia(0.18) saturate(1.22) drop-shadow(0 2rpx 6rpx rgba(36, 43, 39, 0.12));
   -webkit-mask-image:
-    radial-gradient(ellipse 70% 62% at 38% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.74) 48%, rgba(0, 0, 0, 0.34) 78%, rgba(0, 0, 0, 0.14) 100%),
-    linear-gradient(108deg, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 1) 20%, rgba(0, 0, 0, 0.76) 58%, rgba(0, 0, 0, 0.34) 88%, rgba(0, 0, 0, 0.18) 100%);
+    radial-gradient(ellipse 72% 64% at 46% 50%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.76) 52%, rgba(0, 0, 0, 0.34) 80%, rgba(0, 0, 0, 0.14) 100%),
+    linear-gradient(108deg, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 1) 24%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.28) 100%);
   -webkit-mask-composite: source-in;
   mask-image:
-    radial-gradient(ellipse 70% 62% at 38% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.74) 48%, rgba(0, 0, 0, 0.34) 78%, rgba(0, 0, 0, 0.14) 100%),
-    linear-gradient(108deg, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 1) 20%, rgba(0, 0, 0, 0.76) 58%, rgba(0, 0, 0, 0.34) 88%, rgba(0, 0, 0, 0.18) 100%);
+    radial-gradient(ellipse 72% 64% at 46% 50%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.76) 52%, rgba(0, 0, 0, 0.34) 80%, rgba(0, 0, 0, 0.14) 100%),
+    linear-gradient(108deg, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 1) 24%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.28) 100%);
   mask-composite: intersect;
 }
-.book-cover-copy-printed .book-title,
-.book-cover-copy-printed .book-subtitle {
+.book-cover-copy-printed .book-title {
   position: relative;
   z-index: 1;
   color: #302e27;
@@ -410,39 +362,19 @@
 .book-actions-with-video .book-stat-note.book-stat-note { flex: 1.28; }
 
 .book-actions .book-stat-action { z-index: 1; text-shadow: 0 1rpx 3rpx rgba(252, 246, 232, 0.55); }
-.book-actions .book-label-tint {
-  top: -18rpx;
-  left: -20rpx;
-  width: calc(100% + 40rpx);
-  height: calc(100% + 36rpx);
-  -webkit-mask-image: radial-gradient(
-    ellipse 84% 72% at 50% 56%,
-    rgba(0, 0, 0, 0.96) 0%,
-    rgba(0, 0, 0, 0.74) 56%,
-    rgba(0, 0, 0, 0.22) 84%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  mask-image: radial-gradient(
-    ellipse 84% 72% at 50% 56%,
-    rgba(0, 0, 0, 0.96) 0%,
-    rgba(0, 0, 0, 0.74) 56%,
-    rgba(0, 0, 0, 0.22) 84%,
-    rgba(0, 0, 0, 0) 100%
-  );
-}
 .book-actions .book-label-paper {
   top: -18rpx;
   left: -20rpx;
   width: calc(100% + 40rpx);
   height: calc(100% + 36rpx);
-  opacity: 0.6;
+  opacity: 0.7;
   -webkit-mask-image:
-    radial-gradient(ellipse 82% 68% at 50% 56%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.74) 56%, rgba(0, 0, 0, 0.3) 82%, rgba(0, 0, 0, 0.12) 100%),
-    linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, rgba(0, 0, 0, 0.86) 36%, rgba(0, 0, 0, 0.96) 72%, rgba(0, 0, 0, 0.26) 100%);
+    radial-gradient(ellipse 82% 68% at 50% 56%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.76) 56%, rgba(0, 0, 0, 0.3) 82%, rgba(0, 0, 0, 0.12) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, rgba(0, 0, 0, 0.88) 36%, rgba(0, 0, 0, 0.98) 72%, rgba(0, 0, 0, 0.26) 100%);
   -webkit-mask-composite: source-in;
   mask-image:
-    radial-gradient(ellipse 82% 68% at 50% 56%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.74) 56%, rgba(0, 0, 0, 0.3) 82%, rgba(0, 0, 0, 0.12) 100%),
-    linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, rgba(0, 0, 0, 0.86) 36%, rgba(0, 0, 0, 0.96) 72%, rgba(0, 0, 0, 0.26) 100%);
+    radial-gradient(ellipse 82% 68% at 50% 56%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.76) 56%, rgba(0, 0, 0, 0.3) 82%, rgba(0, 0, 0, 0.12) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, rgba(0, 0, 0, 0.88) 36%, rgba(0, 0, 0, 0.98) 72%, rgba(0, 0, 0, 0.26) 100%);
   mask-composite: intersect;
 }
 .book-actions .book-stat-video.book-stat-video { color: #294d3d; }
