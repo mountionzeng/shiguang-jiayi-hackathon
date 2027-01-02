@@ -1,6 +1,6 @@
 import { friendlyWebError, isWebWork, webRefOf, workPath } from "../../services/webShelf";
 import { ensureWebWorkSynced, pullWebWorkUpdates, pushChapterToWeb } from "../../services/webWorkSync";
-import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook, type PeerFilm } from "../../services/bookFilm";
+import { FILM_EDIT_FIELDS, bookFilmProof, bookStoryId, buildFilmReadingView, filmPlayerHeightPx, filmShotAt, filmUpdateStageLabel, filmUpdateStartNotice, filmVersionLabel, leftSwipeFromCover, mailboxReceiptId, mailboxShareToken, readBookFilmState, readBookFilmUpdateJob, readForwardedBookFilm, readMailboxBook, readReceivedBook, webDraftDiffers, retryBookFilmUpdate, sharedBookCoverUrl, startBookFilmExport, startBookFilmUpdate, type BookFilm, type BookFilmState, type FilmDetailSection, type FilmDialogueLine, type FilmDraft, type FilmEdit, type FilmShot, type FilmUpdateJob, type MailboxBook, type PeerFilm } from "../../services/bookFilm";
 import { receivedBookId, saveMailboxBook } from "../../services/mailboxShelfCopy";
 import { choosePhoneReferencePhotos, isPhotoPickerCancel, type PhoneReferencePhoto } from '../../services/phoneReferencePhotos';
 import { ARTICLE_CHAT_INPUT_LIMIT, ArticleConversation, ArticleTurn, articleConversationErrorMessage, requestArticleDraft } from "../../services/articleConversation";
@@ -119,6 +119,10 @@ Page({
     mailboxScrollTarget: "",
     filmSaveSource: "", shelfSaving: false, shelfError: "", isReceivedBook: false, differentWebDraft: false,
     bookFilm: null as BookFilm | null, bookFilmShot: null as FilmShot | null,
+    bookFilmVideoHeight: 0,
+    bookFilmActiveDialogue: null as { shotNo?: number; text: string } | null,
+    bookFilmDialogueLines: [] as FilmDialogueLine[],
+    bookFilmDetailSections: [] as FilmDetailSection[],
     bookFilmVersions: [] as Array<{ key: string; createdAt?: number; clipId?: string; label: string; latest: boolean; current: boolean; peer?: boolean }>,
     bookFilmPeerFilms: [] as PeerFilm[], activeBookPeerFilm: null as PeerFilm | null,
     bookFilmDraft: null as FilmDraft | null, bookFilmCanEdit: false, bookFilmCanGenerate: false,
@@ -690,8 +694,19 @@ Page({
     if (webRef) return wx.navigateTo({ url: workPath(webRef, "media") });
     return this.openBookFilm();
   },
+  syncBookFilmReading(film: BookFilm | null, draft: FilmDraft | null, shot: FilmShot | null) {
+    const view = buildFilmReadingView(film, draft, shot);
+    this.setData({
+      bookFilmActiveDialogue: view.activeDialogue,
+      bookFilmDialogueLines: view.dialogueLines,
+      bookFilmDetailSections: view.detailSections,
+    });
+  },
   applyBookFilm(film: BookFilm | null, state?: BookFilmState | null) {
     const peerFilms = state?.peerFilms ?? [];
+    const draft = state?.draft ?? null;
+    const shot = filmShotAt(film?.shotRanges ?? [], 0);
+    const reading = buildFilmReadingView(film, draft, shot);
     const versions = [
       ...(state?.versions ?? []).map((version, index) => ({
         key: `v:${version.createdAt}`,
@@ -710,8 +725,12 @@ Page({
       })),
     ];
     this.setData({
-      bookFilm: film, bookFilmShot: filmShotAt(film?.shotRanges ?? [], 0),
-      bookFilmVersions: versions, bookFilmDraft: state?.draft ?? null,
+      bookFilm: film, bookFilmShot: shot,
+      bookFilmVideoHeight: 0,
+      bookFilmActiveDialogue: reading.activeDialogue,
+      bookFilmDialogueLines: reading.dialogueLines,
+      bookFilmDetailSections: reading.detailSections,
+      bookFilmVersions: versions, bookFilmDraft: draft,
       bookFilmPeerFilms: peerFilms, activeBookPeerFilm: null,
       bookFilmCanEdit: Boolean(state?.capabilities.canEdit && state.draft),
       bookFilmCanGenerate: Boolean(state?.capabilities.canGenerate && state.draft),
@@ -722,6 +741,7 @@ Page({
     if (this.data.editing || this.data.saving || this.data.generating || this.data.bookFilmLoading) return;
     const epoch = ++this.bookFilmEpoch, storyId = this.data.storyId;
     this.setData({ bookFilmOpen: true, bookFilm: null, bookFilmLoading: true, bookFilmError: "", bookFilmShot: null, filmSaveSource: "",
+      bookFilmVideoHeight: 0, bookFilmActiveDialogue: null, bookFilmDialogueLines: [], bookFilmDetailSections: [],
       bookFilmVersions: [], bookFilmPeerFilms: [], activeBookPeerFilm: null, bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "",
       ...(!this.data.forwardedFilm ? { bookFilmShareProof: "" } : {}) });
@@ -775,13 +795,14 @@ Page({
       if (this.data.bookFilmLoading) return;
       const found = (this.data.bookFilmPeerFilms as PeerFilm[]).find(item => item.clipId === clipId);
       if (!found) return;
-      this.setData({ activeBookPeerFilm: found, filmEditShotId: "", filmEditDirty: false, filmEditNotice: "" });
+      this.setData({ activeBookPeerFilm: found, bookFilmVideoHeight: 0, filmEditShotId: "", filmEditDirty: false, filmEditNotice: "" });
       return;
     }
     const exportedAt = Number(event.currentTarget.dataset.exportedAt);
     if (!Number.isSafeInteger(exportedAt) || exportedAt < 1 || this.data.bookFilmLoading) return;
     if (this.data.activeBookPeerFilm) {
-      this.setData({ activeBookPeerFilm: null });
+      this.setData({ activeBookPeerFilm: null, bookFilmVideoHeight: 0 });
+      this.syncBookFilmReading(this.data.bookFilm, this.data.bookFilmDraft, this.data.bookFilmShot);
       if (exportedAt === this.data.bookFilm?.exportedAt) return;
     }
     if (exportedAt === this.data.bookFilm?.exportedAt) return;
@@ -795,15 +816,17 @@ Page({
     if (typeof wx.createVideoContext === "function" && shot.startMs !== undefined) {
       wx.createVideoContext("book-film-player").seek(shot.startMs / 1000);
     }
+    const nextShot = filmShotAt(this.data.bookFilm?.shotRanges ?? [], (shot.startMs ?? 0) / 1000) ?? this.data.bookFilmShot;
     this.setData({
       filmEditShotId: shot.shotId,
       filmEditValues: {
         scriptText: shot.scriptText, dialogue: shot.dialogue,
         videoPrompt: shot.videoPrompt, promptDraft: shot.promptDraft, sound: shot.sound,
       },
-      bookFilmShot: filmShotAt(this.data.bookFilm?.shotRanges ?? [], (shot.startMs ?? 0) / 1000) ?? this.data.bookFilmShot,
+      bookFilmShot: nextShot,
       filmEditDirty: false, filmEditNotice: "",
     });
+    this.syncBookFilmReading(this.data.bookFilm, this.data.bookFilmDraft, nextShot);
   },
   onFilmFieldInput(event: { currentTarget: { dataset: { field?: string } }; detail: { value?: string } }) {
     const field = event.currentTarget.dataset.field;
@@ -976,17 +999,37 @@ Page({
   closeBookFilm() {
     ++this.bookFilmEpoch;
     this.setData({ bookFilmOpen: false, bookFilm: null, bookFilmLoading: false, bookFilmError: "", bookFilmShot: null, bookFilmShareProof: "",
+      bookFilmVideoHeight: 0, bookFilmActiveDialogue: null, bookFilmDialogueLines: [], bookFilmDetailSections: [],
       bookFilmVersions: [], bookFilmDraft: null, bookFilmCanEdit: false, bookFilmCanGenerate: false, filmEditShotId: "", filmEditValues: {}, filmEditDirty: false, filmEditBusy: false, filmEditNotice: "",
       filmUpdateJob: null, filmUpdateStage: "", filmUpdateRunning: false, filmUpdateNotice: "" });
     this.clearFilmPoll();
   },
+  onBookFilmMeta(event: { detail?: { width?: number; height?: number } }) {
+    if (!this.data.bookFilmOpen) return;
+    const width = Number(event?.detail?.width);
+    const height = Number(event?.detail?.height);
+    const info = typeof wx.getWindowInfo === "function" ? wx.getWindowInfo() : { windowWidth: 375, windowHeight: 812 };
+    const nextHeight = filmPlayerHeightPx(width, height, info.windowWidth, info.windowHeight);
+    if (nextHeight > 0 && nextHeight !== this.data.bookFilmVideoHeight) {
+      this.setData({ bookFilmVideoHeight: nextHeight });
+    }
+  },
   onBookFilmTime(event: { detail: { currentTime: number } }) {
     if (!this.data.bookFilmOpen || !this.data.bookFilm) return;
     const next = filmShotAt(this.data.bookFilm?.shotRanges ?? [], event.detail.currentTime);
-    if (next?.startMs !== this.data.bookFilmShot?.startMs) this.setData({ bookFilmShot: next });
+    if (next?.startMs !== this.data.bookFilmShot?.startMs) {
+      this.setData({ bookFilmShot: next });
+      this.syncBookFilmReading(this.data.bookFilm, this.data.bookFilmDraft, next);
+    }
   },
   onBookFilmError() {
-    if (this.data.bookFilmOpen) this.setData({ bookFilm: null, bookFilmShot: null, bookFilmError: "成片暂时无法播放，请重新读取。" });
+    if (this.data.bookFilmOpen) {
+      this.setData({
+        bookFilm: null, bookFilmShot: null,
+        bookFilmVideoHeight: 0, bookFilmActiveDialogue: null, bookFilmDialogueLines: [], bookFilmDetailSections: [],
+        bookFilmError: "成片暂时无法播放，请重新读取。",
+      });
+    }
   },
 
   onLoad(options: { storyId?: string; memberId?: string; chapterId?: string; chapterTitle?: string; blockId?: string; memoryIds?: string; chapterClaim?: string; articleSession?: string; mailboxId?: string; mailboxToken?: string; filmShare?: string; view?: string } = {}) {

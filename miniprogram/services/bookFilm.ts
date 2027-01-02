@@ -526,3 +526,119 @@ export function leftSwipeFromCover(start: { x: number; y: number }, end: {x: num
   const dx = start.x - end.x, dy = Math.abs(start.y - end.y);
   return dx >= 56 && dx > dy * 1.5;
 }
+
+export type FilmDialogueLine = { key: string; shotNo?: number; text: string };
+export type FilmDetailSection = { key: string; title: string; dialogue: string; detail: string };
+export type FilmReadingView = {
+  activeDialogue: { shotNo?: number; text: string } | null;
+  dialogueLines: FilmDialogueLine[];
+  detailSections: FilmDetailSection[];
+};
+
+/** Compute full-width video height from native dimensions without pillarbox margins. */
+export function filmPlayerHeightPx(
+  videoWidth: number,
+  videoHeight: number,
+  containerWidthPx: number,
+  viewportHeightPx: number,
+): number {
+  if (
+    !Number.isFinite(videoWidth) || videoWidth <= 0 ||
+    !Number.isFinite(videoHeight) || videoHeight <= 0 ||
+    !Number.isFinite(containerWidthPx) || containerWidthPx <= 0 ||
+    !Number.isFinite(viewportHeightPx) || viewportHeightPx <= 0
+  ) {
+    return 0;
+  }
+  const natural = Math.round(containerWidthPx * (videoHeight / videoWidth));
+  const minHeight = Math.max(160, Math.round(containerWidthPx * 0.35));
+  const maxHeight = Math.max(containerWidthPx, Math.round(viewportHeightPx * 0.72));
+  return Math.min(maxHeight, Math.max(minHeight, natural));
+}
+
+const DIALOGUE_LINE_PATTERN = /^(?:台词|旁白|画外音)(?:\s*[（(][^）)]*[）)])?\s*[：:|｜]/;
+
+/** Separate spoken dialogue lines from plain storyboard text without duplicating lines. */
+export function splitFilmDialogueAndDetail(text: string): { dialogue: string; detail: string } {
+  const lines = String(text ?? "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const dialogueLines: string[] = [];
+  const detailLines: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (DIALOGUE_LINE_PATTERN.test(line)) {
+      const stripped = line.replace(DIALOGUE_LINE_PATTERN, "").trim();
+      if (stripped) {
+        dialogueLines.push(stripped);
+      } else if (lines[index + 1] && !DIALOGUE_LINE_PATTERN.test(lines[index + 1])) {
+        dialogueLines.push(lines[index + 1]);
+        index++;
+      }
+    } else {
+      detailLines.push(line);
+    }
+  }
+  return { dialogue: dialogueLines.join("\n"), detail: detailLines.join("\n") };
+}
+
+/** Order film reading hierarchy as spoken dialogue first, detailed shot content below. */
+export function buildFilmReadingView(
+  film: BookFilm | null,
+  draft: FilmDraft | null,
+  shot: FilmShot | null,
+): FilmReadingView {
+  const dialogueLines: FilmDialogueLine[] = [];
+  const detailSections: FilmDetailSection[] = [];
+  let activeDialogue: { shotNo?: number; text: string } | null = null;
+
+  if (draft && draft.shots.length) {
+    for (const item of draft.shots) {
+      const spoken = (item.subtitle || item.dialogue || "").trim();
+      const parsed = spoken ? { dialogue: spoken, detail: item.scriptText.trim() } : splitFilmDialogueAndDetail(item.scriptText);
+      const dialogue = parsed.dialogue.trim();
+      const detail = parsed.detail.trim();
+      if (dialogue) {
+        dialogueLines.push({ key: item.shotId, shotNo: item.shotNo, text: dialogue });
+      }
+      if (detail || dialogue) {
+        const title = `第 ${item.shotNo} 镜${item.title ? " · " + item.title : ""}`;
+        detailSections.push({ key: item.shotId, title, dialogue, detail });
+      }
+      if (
+        shot &&
+        dialogue &&
+        (item.shotNo === shot.shotNo || (item.startMs !== undefined && item.startMs === shot.startMs))
+      ) {
+        activeDialogue = { shotNo: item.shotNo, text: dialogue };
+      }
+    }
+  } else if (film?.storyboard?.length) {
+    film.storyboard.forEach((page, index) => {
+      const parsed = splitFilmDialogueAndDetail(page.text);
+      const match = /第\s*(\d+)\s*镜/.exec(page.title || "");
+      const shotNo = match ? Number(match[1]) : undefined;
+      if (parsed.dialogue) {
+        dialogueLines.push({ key: `sb-${index}`, ...(shotNo ? { shotNo } : {}), text: parsed.dialogue });
+      }
+      if (parsed.detail || parsed.dialogue) {
+        detailSections.push({
+          key: `sb-${index}`,
+          title: page.title || `第 ${index + 1} 段`,
+          dialogue: parsed.dialogue,
+          detail: parsed.detail,
+        });
+      }
+      if (shot && parsed.dialogue && shotNo !== undefined && shotNo === shot.shotNo) {
+        activeDialogue = { shotNo, text: parsed.dialogue };
+      }
+    });
+  }
+
+  if (!activeDialogue && shot?.description) {
+    const parsed = splitFilmDialogueAndDetail(shot.description);
+    if (parsed.dialogue) {
+      activeDialogue = { shotNo: shot.shotNo, text: parsed.dialogue };
+    }
+  }
+
+  return { activeDialogue, dialogueLines, detailSections };
+}
