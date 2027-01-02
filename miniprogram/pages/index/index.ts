@@ -1,4 +1,4 @@
-import { webRefOf, webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
+import { deleteWebWork, webRefOf, webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
 import { loadCurrentAccount } from '../../services/accountService';
 import { sharedReadPath, storySharing, type FriendLetter, type SharedBook } from '../../services/storySharing';
@@ -26,6 +26,7 @@ import {
   sharedQuestionSeed,
 } from "../../domain/interview";
 import {
+  deleteStoryRemoteFirst,
   loadCurrentMemberRemoteFirst,
   loadRoomStateRemoteFirst,
   saveCurrentMemberIdLocal,
@@ -971,13 +972,90 @@ Page({
       : "/pages/archive/archive";
   },
 
+  coverLongPressedAt: 0,
   openMemoryArchive() {
+    if (Date.now() - this.coverLongPressedAt < 500) return;
     if (this.data.bookOpening) return;
     this.setData({ bookOpening: true });
     setTimeout(() => {
       this.openStoryChapters();
       setTimeout(() => this.setData({ bookOpening: false }), 240);
     }, 380);
+  },
+
+  openCoverMenu(event?: { currentTarget?: { dataset?: { key?: string } } }) {
+    this.coverLongPressedAt = Date.now();
+    if (this.data.bookOpening) return;
+    const key = event?.currentTarget?.dataset?.key;
+    const slides = this.data.bookSlides as BookSlideView[];
+    const slide = key ? slides.find(item => item.key === key) : slides[this.data.activeBookIndex];
+    if (!slide || slide.key === "loose") return;
+    if (slide.sharedFamilyId && slide.sharedStoryId) {
+      wx.showActionSheet({
+        itemList: ["打开本书"],
+        success: ({ tapIndex }) => { if (tapIndex === 0) this.openStoryChapters(); },
+      });
+      return;
+    }
+    if (slide.web) {
+      wx.showActionSheet({
+        itemList: ["打开本书", "查看成片", "删除网页作品"],
+        success: ({ tapIndex }) => {
+          if (tapIndex === 0) { wx.navigateTo({ url: workPath(slide.storyId) }); return; }
+          if (tapIndex === 1) { wx.navigateTo({ url: workPath(slide.storyId, "media") }); return; }
+          if (tapIndex !== 2) return;
+          wx.showModal({
+            title: `删除「${slide.title}」？`,
+            content: "这是网页作品，删除后会从网页端和书架永久移除，无法从「最近删除」恢复。",
+            confirmText: "永久删除",
+            confirmColor: "#c75245",
+            success: async ({ confirm }) => {
+              if (!confirm) return;
+              try {
+                await deleteWebWork(slide.storyId);
+                this.webSlides = this.webSlides.filter(item => item.storyId !== slide.storyId);
+                if (this.webSnapshot) {
+                  this.webSnapshot = { ...this.webSnapshot, books: this.webSnapshot.books.filter(book => book.ref !== slide.storyId) };
+                }
+                this.applyBooksAndLetters();
+                wx.showToast({ title: "已删除网页作品", icon: "none" });
+              } catch (error) {
+                wx.showToast({ title: error instanceof Error ? error.message : "删除没有完成，请重试", icon: "none" });
+              }
+            },
+          });
+        },
+      });
+      return;
+    }
+    const nativeKey = slide.storyKey || slide.storyId;
+    const nativeTitle = slide.storyTitle || slide.title;
+    if (!nativeKey || !nativeTitle) return;
+    wx.showActionSheet({
+      itemList: ["打开本书", "删除这本书"],
+      success: ({ tapIndex }) => {
+        if (tapIndex === 0) { this.openStoryChapters(); return; }
+        if (tapIndex !== 1) return;
+        wx.showModal({
+          title: `删除「${slide.title}」？`,
+          content: "故事会进入最近删除；原始记忆和书稿版本都会保留，恢复后原样回来。",
+          confirmText: "删除",
+          confirmColor: "#c75245",
+          success: async ({ confirm }) => {
+            if (!confirm) return;
+            try {
+              const state = await deleteStoryRemoteFirst(nativeKey, nativeTitle);
+              if (loadCurrentStoryId() === nativeKey) saveCurrentStoryId("");
+              if (loadCurrentStoryTitle() === nativeTitle) saveCurrentStoryTitle("");
+              await this.refresh(state);
+              wx.showToast({ title: "已放进最近删除", icon: "none" });
+            } catch (error) {
+              wx.showToast({ title: error instanceof Error ? error.message : "删除没有完成，请重试", icon: "none" });
+            }
+          },
+        });
+      },
+    });
   },
 
   openCoverVideo(event: { currentTarget: { dataset: { story?: string } } }) {

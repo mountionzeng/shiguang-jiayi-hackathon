@@ -1,4 +1,4 @@
-import { webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
+import { deleteWebWork, webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { contributionStoryTitle, memoryAiLabel, MemoryContribution, memoryPool } from "../../domain/biography";
 import {
   deleteStoryRemoteFirst,
@@ -54,6 +54,7 @@ function deletedLabel(iso: string): string {
  */
 Page({
   spineRefreshId: 0,
+  longPressedAt: 0,
   webStale: true,
   webSnapshot: undefined as ShelfSnapshot | undefined,
   onHide() {
@@ -125,7 +126,7 @@ Page({
       }));
     const nativeIds = new Set(nativeRows.map(row => row.storyId).filter(Boolean));
     const webRows = web.filter(book => !nativeIds.has(webSyncStoryId(book.ref))).map(book => ({
-        storyId: "", coverImageId: "", spineArtUrl: "", key: book.ref, title: book.title, label: "", excerpt: "",
+        storyId: "", coverImageId: "", spineArtUrl: "", key: book.ref, title: book.title, label: "网页作品", excerpt: "",
         memoryCount: 0, bookTitle: book.title, writingMode: "objective" as const, chapterCount: 0,
         manuscriptMemberId: "", web: true, updatedAt: book.updatedAt,
       }));
@@ -169,14 +170,35 @@ Page({
       } catch (error) { logLoadError("stories-spine", error); }
     }
   },
-  async openStory(event: { currentTarget: { dataset: { key: string } } }) {
-    const row = this.data.stories.find(story => story.key === event.currentTarget.dataset.key);
-    if (!row) return;
+  async openStoryByRow(row: StoryRow) {
     if (row.web) { wx.navigateTo({ url: workPath(row.key) }); return; }
     if (row.storyId) { this.openManuscript(row.storyId); return; }
     if (row.manuscriptMemberId) { this.openLegacyManuscript(row.manuscriptMemberId); return; }
     this.setData({ selectedKey: row.key });
     await this.refresh(this.roomSnapshot).catch((error) => { logLoadError("stories", error); this.setData({ loadError: "故事暂时未加载成功，请重试。" }); });
+  },
+  async openStory(event: { currentTarget: { dataset: { key: string } } }) {
+    if (Date.now() - this.longPressedAt < 500) return;
+    const row = this.data.stories.find(story => story.key === event.currentTarget.dataset.key);
+    if (!row) return;
+    await this.openStoryByRow(row);
+  },
+  openBookMenu(event: { currentTarget: { dataset: { key?: string } } }) {
+    this.longPressedAt = Date.now();
+    const key = event?.currentTarget?.dataset?.key;
+    const row = key ? this.data.stories.find(story => story.key === key) : undefined;
+    if (!row || this.data.deletingStoryKey) return;
+    const itemList = row.web ? ["打开本书", "查看成片", "删除网页作品"] : ["打开本书", "删除这本书"];
+    wx.showActionSheet({
+      itemList,
+      success: ({ tapIndex }) => {
+        if (tapIndex === 0) { void this.openStoryByRow(row); return; }
+        if (row.web && tapIndex === 1) { wx.navigateTo({ url: workPath(row.key, "media") }); return; }
+        if ((row.web && tapIndex === 2) || (!row.web && tapIndex === 1)) {
+          void this.deleteSelectedStory({ currentTarget: { dataset: { key: row.key } } });
+        }
+      },
+    });
   },
   openManuscript(storyId: string) {
     saveCurrentStoryId(storyId);
@@ -198,26 +220,39 @@ Page({
     const requestedKey = event?.currentTarget.dataset.key;
     const row = requestedKey ? this.data.stories.find(story => story.key === requestedKey) : undefined;
     if (requestedKey && !row) return Promise.resolve();
-    if (row?.web) return Promise.resolve();
     const key = row?.key || this.data.selectedKey;
     const title = row?.title || this.data.selectedTitle;
     const displayTitle = row?.bookTitle || this.data.selectedBookTitle || title;
     if (!key || !title || this.data.deletingStoryKey) return Promise.resolve();
     this.setData({ deletingStoryKey: key });
+    const isWeb = Boolean(row?.web);
     return new Promise<void>((resolve) => wx.showModal({
       title: `删除「${displayTitle}」？`,
-      content: "故事会进入最近删除；原始记忆和书稿版本都会保留，恢复后原样回来。",
-      confirmText: "删除",
+      content: isWeb
+        ? "这是网页作品，删除后会从网页端和书架永久移除，无法从「最近删除」恢复。"
+        : "故事会进入最近删除；原始记忆和书稿版本都会保留，恢复后原样回来。",
+      confirmText: isWeb ? "永久删除" : "删除",
       confirmColor: "#c75245",
       success: async (result) => {
         if (!result.confirm) { this.setData({ deletingStoryKey: "" }); resolve(); return; }
         try {
-          const state = await deleteStoryRemoteFirst(key, title);
-          if (loadCurrentStoryId() === key) saveCurrentStoryId("");
-          if (loadCurrentStoryTitle() === title) saveCurrentStoryTitle("");
-          this.backToStories();
-          await this.refresh(state);
-          wx.showToast({ title: "已放进最近删除", icon: "none" });
+          if (isWeb) {
+            await deleteWebWork(key);
+            if (this.webSnapshot) {
+              this.webSnapshot = { ...this.webSnapshot, books: this.webSnapshot.books.filter(book => book.ref !== key) };
+            }
+            this.webStale = false;
+            await this.refresh(this.roomSnapshot);
+            this.webStale = true;
+            wx.showToast({ title: "已删除网页作品", icon: "none" });
+          } else {
+            const state = await deleteStoryRemoteFirst(key, title);
+            if (loadCurrentStoryId() === key) saveCurrentStoryId("");
+            if (loadCurrentStoryTitle() === title) saveCurrentStoryTitle("");
+            this.backToStories();
+            await this.refresh(state);
+            wx.showToast({ title: "已放进最近删除", icon: "none" });
+          }
         } catch (error) {
           wx.showToast({ title: error instanceof Error ? error.message : "删除没有完成，请重试", icon: "none" });
         }

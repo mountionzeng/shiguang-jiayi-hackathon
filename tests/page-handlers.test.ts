@@ -2260,7 +2260,7 @@ test("home book cover is a horizontal swiper with direct-open affordance", () =>
   assert.match(template, /<swiper[\s\S]*class="book-swiper"[\s\S]*bindchange="onBookSlideChange"/);
   assert.doesNotMatch(template, /<swiper[\s\S]*class="book-swiper"[\s\S]*vertical/);
   assert.match(template, /wx:for="{{bookSlides}}"/);
-  assert.match(template, /左右滑动换一本书 · 轻触打开/);
+  assert.match(template, /左右滑动换书 · 轻触打开 · 长按管理/);
   assert.match(template, /class="book-cover-picture" wx:if="{{item.bookArtUrl}}"/);
   assert.match(template, /class="book-cover-picture-art"[\s\S]*src="{{item.bookArtUrl}}"[\s\S]*mode="scaleToFill"/);
   assert.doesNotMatch(template, /class="book-cover-frame/);
