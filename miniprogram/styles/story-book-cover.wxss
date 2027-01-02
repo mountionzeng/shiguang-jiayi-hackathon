@@ -160,7 +160,7 @@
 .book-cover-copy-printed .book-slip {
   position: relative;
   margin-top: 34rpx;
-  padding: 18rpx 20rpx;
+  padding: 22rpx 26rpx 20rpx;
   border: 0;
   background: transparent;
 }
@@ -201,19 +201,26 @@
   text-shadow: 0 1rpx 2rpx rgba(255, 250, 226, 0.65);
 }
 
-/* Thin paper labels remain part of the cover; never intercept its controls. */
+/* Hand-torn translucent Xuan-paper slips remain part of the cover; never intercept controls. */
 .book-label-paper {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  top: -16rpx;
+  left: -20rpx;
+  width: calc(100% + 40rpx);
+  height: calc(100% + 32rpx);
   border-radius: 0;
-  opacity: .45;
-  /* Uneven paper fibres, not a rounded UI card. */
-  clip-path: polygon(0.5% 1%, 9% 0.4%, 18% 1.2%, 29% 0%, 41% 0.8%, 54% 0.2%, 68% 1%, 80% 0.3%, 91% 1.1%, 99.6% 0.5%, 99.2% 17%, 100% 36%, 99.4% 58%, 100% 77%, 99.3% 99%, 89% 99.6%, 77% 98.8%, 63% 100%, 48% 99.1%, 34% 99.8%, 20% 98.9%, 8% 100%, 0.4% 99.1%, 0.9% 79%, 0% 57%, 0.7% 36%, 0.1% 18%);
+  opacity: 0.78;
   pointer-events: none;
   z-index: 0;
+  filter: drop-shadow(0 3rpx 8rpx rgba(36, 43, 39, 0.14));
+  -webkit-mask-image:
+    radial-gradient(ellipse 76% 62% at 46% 50%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.86) 62%, rgba(0, 0, 0, 0.62) 100%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 1) 18%, rgba(0, 0, 0, 0.9) 62%, rgba(0, 0, 0, 0.68) 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(ellipse 76% 62% at 46% 50%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.86) 62%, rgba(0, 0, 0, 0.62) 100%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 1) 18%, rgba(0, 0, 0, 0.9) 62%, rgba(0, 0, 0, 0.68) 100%);
+  mask-composite: intersect;
 }
 .book-cover-copy-printed .book-title,
 .book-cover-copy-printed .book-subtitle {
@@ -355,7 +362,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: #353c36;
+  color: #2b322c;
   font-family: inherit;
   font-weight: 600;
   justify-content: flex-end;
@@ -365,11 +372,25 @@
 }
 .book-actions .book-stat-action + .book-stat-action::before { display: none; }
 .book-actions .book-stat-action:active { opacity: .6; background: transparent; }
-.book-actions .book-stat-num { color: #535c53; font-size: 22rpx; }
+.book-actions .book-stat-num { color: #3f4841; font-size: 22rpx; font-weight: 500; }
 .book-actions .book-stat-label { margin: 0; font-size: 30rpx; letter-spacing: 2rpx; }
 .book-actions-with-video .book-stat-note.book-stat-note { flex: 1.28; }
 
 .book-actions .book-stat-action { z-index: 1; text-shadow: none; }
-.book-actions .book-label-paper { opacity: .45; }
+.book-actions .book-label-paper {
+  top: -16rpx;
+  left: -18rpx;
+  width: calc(100% + 36rpx);
+  height: calc(100% + 32rpx);
+  opacity: 0.76;
+  -webkit-mask-image:
+    radial-gradient(ellipse 84% 70% at 50% 54%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.88) 66%, rgba(0, 0, 0, 0.64) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.96) 36%, rgba(0, 0, 0, 0.98) 76%, rgba(0, 0, 0, 0.76) 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(ellipse 84% 70% at 50% 54%, rgba(0, 0, 0, 0.98) 0%, rgba(0, 0, 0, 0.88) 66%, rgba(0, 0, 0, 0.64) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.96) 36%, rgba(0, 0, 0, 0.98) 76%, rgba(0, 0, 0, 0.76) 100%);
+  mask-composite: intersect;
+}
 .book-actions .book-stat-video.book-stat-video { color: #294d3d; }
 .book-actions .book-stat-action[disabled] { background: transparent; color: #626861; }
