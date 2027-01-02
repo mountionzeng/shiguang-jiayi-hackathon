@@ -10,7 +10,7 @@ test("pilot restricts both invitation endpoints even with a valid token",async()
   const {call,create}=setup({peoplePilot:true,sharedReadFamilyIds:["family_owner","family_friend"]});
   const {token}=await create([video]);
   await assert.rejects(call("other","inviteAccept",{token}),{code:"STORY_ACCESS_DISABLED"});
-  assert.equal((await call("friend","inviteAccept",{token})).status,"pending");
+  assert.equal((await call("friend","inviteAccept",{token})).status,"approved");
   await assert.rejects(setup({peoplePilot:true,publicRollout:true}).create([video]),{code:"STORY_ACCESS_DISABLED"});
 });
 function setup(extra = {}) {
@@ -70,14 +70,14 @@ test("web invitation binds one verified applicant and only the selected export",
     (await manage()).chapters.map((c) => c.id),
     [text, video],
   );
-  const { token, invitationId } = await create([video]);
-  const applicant = await call("friend", "inviteAccept", { token });
+  const { token, invitationId } = await create([video], { requireApproval: true });
+  const applicant = await call("friend", "inviteApply", { token, displayName: "朋友" });
   assert.equal(applicant.status, "pending");
   assert.equal(
     (await manage()).invitations[0].applicants[0].verificationCode,
     "",
   );
-  await call("other", "inviteAccept", { token });
+  await call("other", "inviteApply", { token, displayName: "其他人" });
   await assert.rejects(call("friend", "sharedRead", base));
   const approve = {
     ...base,
@@ -134,8 +134,8 @@ test("film returns bind the retained project, recipient, version, delivery setti
     }
   });
   const {token,invitationId}=await create([video],{permissions:{read:true,copy:true}});
-  const {applicantId,verificationCode}=await call("friend","inviteAccept",{token});
-  await call("owner","inviteDecide",{...base,invitationId,applicantId,verificationCode,decision:"approve"});
+  const accepted=await call("friend","inviteAccept",{token});
+  assert.equal(accepted.status,"approved");
   const send=(fields={})=>call("friend","filmReturn",{...base,filmId:video,op:"send",exportedAt:stamp,confirmed:true,...fields});
   const prefs=(who,patch)=>call(who,"inviteSetPrefs",{...base,invitationId,prefs:patch});
   const manage=async()=>(await call("owner","inviteManage",{...base,includePeople:true})).invitations[0];
@@ -375,11 +375,11 @@ function syncSetup(extra = {}) {
   });
   return { ...harness, recorded };
 }
-// 网页书的邀请必须先被主人批准才生效：申请 -> 批准 -> 同步。
+// 公开邀请仍须先申请、再由主人核对批准后才生效。
 async function approvedBy(syncHarness, chapterIds, opts = {}) {
   const { call, create } = syncHarness;
-  const { token, invitationId } = await create(chapterIds, { permissions: { read: true, copy: true }, ...opts });
-  const applicant = await call("friend", "inviteAccept", { token });
+  const { token, invitationId } = await create(chapterIds, { permissions: { read: true, copy: true }, requireApproval: true, ...opts });
+  const applicant = await call("friend", "inviteApply", { token, displayName: "朋友" });
   assert.equal(applicant.status, "pending");
   await call("owner", "inviteDecide", { ...base, invitationId, applicantId: applicant.applicantId, verificationCode: applicant.verificationCode, decision: "approve" });
   return { invitationId };
@@ -419,9 +419,9 @@ test("only chapters or only films map to the exact single-list scope", async () 
 
 test("a read-only grant never enters the web collaboration API", async () => {
   const { call, create, recorded } = syncSetup();
-  const { token, invitationId } = await create([text], { permissions: { read: true } });
-  const applicant = await call("friend", "inviteAccept", { token });
-  await call("owner", "inviteDecide", { ...base, invitationId, applicantId: applicant.applicantId, verificationCode: applicant.verificationCode, decision: "approve" });
+  const { token } = await create([text], { permissions: { read: true } });
+  const accepted = await call("friend", "inviteAccept", { token });
+  assert.equal(accepted.status, "approved");
   assert.deepEqual(recorded, []);
 });
 
@@ -516,8 +516,8 @@ test("revoking and leaving carry their own increasing version and an honest reas
 
 test("withdrawing an invitation nobody accepted never calls the web", async () => {
   const { call, create, recorded } = syncSetup();
-  const { token, invitationId } = await create([text], { permissions: { read: true, copy: true } });
-  await call("friend", "inviteAccept", { token });
+  const { token, invitationId } = await create([text], { permissions: { read: true, copy: true }, requireApproval: true });
+  await call("friend", "inviteApply", { token, displayName: "朋友" });
   recorded.length = 0;
   // 还停在待批准状态：本地没有协作者，网页也不该收到撤权。
   await call("owner", "inviteRevoke", { ...base, invitationId });
@@ -571,9 +571,9 @@ test("a platform draft chapter maps to chapterId 0 instead of being refused", as
     },
     syncCollaboration: async (ctx, input) => { recorded.push(input); return { status: "ok" }; },
   });
-  const { token, invitationId } = await harness.create(["chapter-web-" + draft], { permissions: { read: true, copy: true } });
-  const applicant = await harness.call("friend", "inviteAccept", { token });
-  await harness.call("owner", "inviteDecide", { ...base, invitationId, applicantId: applicant.applicantId, verificationCode: applicant.verificationCode, decision: "approve" });
+  const { token } = await harness.create(["chapter-web-" + draft], { permissions: { read: true, copy: true } });
+  const accepted = await harness.call("friend", "inviteAccept", { token });
+  assert.equal(accepted.status, "approved");
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0].scopeKind, "chapters");
   assert.deepEqual(recorded[0].chapterIds, [0]);
@@ -602,20 +602,21 @@ test("a draft chapter never merges with numbered chapters into one scope", async
       },
       syncCollaboration: async (ctx, input) => { recorded.push(input); return { status: "ok" }; },
     });
-    const { token, invitationId } = await harness.create(keys, { permissions: { read: true, copy: true } });
-    const applicant = await harness.call("friend", "inviteAccept", { token });
-    await harness.call("owner", "inviteDecide", { ...base, invitationId, applicantId: applicant.applicantId, verificationCode: applicant.verificationCode, decision: "approve" });
+    const { token } = await harness.create(keys, { permissions: { read: true, copy: true } });
+    const accepted = await harness.call("friend", "inviteAccept", { token });
+    assert.equal(accepted.status, "approved");
     // 本地授权照常生效，只是没有被推到网页端。
     assert.deepEqual(recorded, []);
     assert.equal((await harness.call("friend", "sharedRead", base)).capabilities.copy, true);
   }
 });
-test("without a web people channel invitations behave exactly as before", async () => {
+test("without a web people channel private invitations approve immediately", async () => {
   const { call, create } = setup();
-  const { token, invitationId } = await create([text], { permissions: { read: true, copy: true } });
-  const applicant = await call("friend", "inviteAccept", { token });
-  assert.equal(applicant.status, "pending");
-  await call("owner", "inviteDecide", { ...base, invitationId, applicantId: applicant.applicantId, verificationCode: applicant.verificationCode, decision: "approve" });
+  const { token } = await create([text], { permissions: { read: true, copy: true } });
+  const accepted = await call("friend", "inviteAccept", { token });
+  assert.equal(accepted.status, "approved");
+  assert.equal(accepted.verificationCode, "");
+  await assert.rejects(call("other", "inviteAccept", { token }), { code: "STORY_FORBIDDEN" });
   assert.equal((await call("friend", "sharedRead", base)).capabilities.copy, true);
 });
 
@@ -1042,8 +1043,8 @@ test("scoped webBookFamilyIds decouples native invites from story-web-* pilot ga
     webBookFamilyIds: ["family_owner", "family_friend"],
   });
   const { token } = await create([video]);
-  // Allowed friend can apply to story-web-* invite
-  assert.equal((await call("friend", "inviteAccept", { token })).status, "pending");
+  // Allowed friend joins story-web-* private invite immediately
+  assert.equal((await call("friend", "inviteAccept", { token })).status, "approved");
   // Out-of-scope family is rejected on story-web-* invite even when publicRollout is true
   await assert.rejects(call("other", "inviteAccept", { token }), { code: "STORY_ACCESS_DISABLED" });
   await assert.rejects(call("other", "inviteManage", { storyId, includePeople: true }), { code: "STORY_ACCESS_DISABLED" });
