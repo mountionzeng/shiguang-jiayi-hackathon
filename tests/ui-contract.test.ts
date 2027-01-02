@@ -115,18 +115,32 @@ test("home renders friend letters before the daily question only when letters ex
   assert.ok(lettersIndex < recommendedIndex, "friend-letters appears before daily question");
 });
 
-test("capture chooser separates itself with a frosted translucent layer and explains both entries clearly with zero new buttons", () => {
+test("capture chooser uses deckled translucent Xuan paper, boxless center-unfolding books, and clear onboarding with zero new buttons", () => {
   assert.match(switcherMarkup, /class="capture-panel" catchtap="keepChooserOpen"/);
+  assert.match(switcherMarkup, /class="capture-paper-texture"[\s\S]*src="\/assets\/illustrations\/story-paper\.jpg"/);
   assert.match(switcherMarkup, /记下当下的想法，或翻开过往的记忆接着写/);
+  assert.match(switcherMarkup, /class="capture-book-title capture-book-title-note typewriter">随手记</);
+  assert.match(switcherMarkup, /class="capture-book-title capture-book-title-memoir typewriter">回忆录</);
   assert.match(switcherMarkup, /class="capture-choice-role">记当下想法</);
   assert.match(switcherMarkup, /class="capture-choice-role">汇集往日记忆</);
-  assert.match(switcherMarkup, /立即开始 ›/);
-  assert.match(switcherMarkup, /翻看往事 ›/);
   assert.equal((switcherMarkup.match(/<button\b/g) || []).length, 7);
 
   const maskStyle = switcherStyles.match(/\.capture-mask\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(maskStyle, /backdrop-filter:\s*blur\(/);
   const panelStyle = switcherStyles.match(/\.capture-panel\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(panelStyle, /backdrop-filter:\s*blur\(/);
+  assert.match(panelStyle, /clip-path:\s*polygon\(/);
   assert.match(panelStyle, /background:\s*rgba\(/);
+  assert.doesNotMatch(panelStyle, /border-radius:/);
+
+  const choiceStyle = switcherStyles.match(/\.capture-options \.capture-choice\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(choiceStyle, /border:\s*0;/);
+  assert.match(choiceStyle, /border-radius:\s*0;/);
+  assert.match(choiceStyle, /background:\s*transparent;/);
+
+  const roleStyle = switcherStyles.match(/\.capture-choice-role\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.doesNotMatch(roleStyle, /border-radius:/);
+  assert.doesNotMatch(roleStyle, /background:/);
+
+  assert.match(switcherStyles, /@keyframes capture-note-unfold/);
+  assert.match(switcherStyles, /@keyframes capture-memoir-unfold/);
 });

@@ -82,6 +82,7 @@
   aria-label="选择记录方式，点空白处关闭"
 >
   <view class="capture-panel" catchtap="keepChooserOpen">
+    <image class="capture-paper-texture" src="/assets/illustrations/story-paper.jpg" mode="aspectFill" aria-hidden="true"></image>
     <view class="capture-heading">
       <view class="capture-title {{memoirOpen ? 'serif' : 'typewriter'}}">{{memoirOpen ? '想起了哪一段？' : '这次想留下什么？'}}</view>
       <view wx:if="{{!memoirOpen}}" class="capture-hint">记下当下的想法，或翻开过往的记忆接着写</view>
@@ -139,19 +140,18 @@
         hover-class="none"
         aria-label="随手记，记下当下想法，发照片、语音或几句话立刻保存"
       >
-        <view class="capture-art-stage" aria-hidden="true">
+        <view class="capture-book-wrap capture-book-wrap-note" aria-hidden="true">
           <image
             class="capture-art capture-art-note"
             src="/assets/illustrations/capture-note-paper.png"
             mode="aspectFit"
             aria-hidden="true"
           ></image>
+          <view class="capture-book-title capture-book-title-note typewriter">随手记</view>
         </view>
         <view class="capture-copy">
-          <view class="capture-choice-title typewriter">随手记</view>
           <view class="capture-choice-role">记当下想法</view>
           <view class="capture-choice-desc">发照片、语音或几句话，立刻留下来</view>
-          <view class="capture-choice-action">立即开始 ›</view>
         </view>
       </button>
 
@@ -161,19 +161,18 @@
         hover-class="none"
         aria-label="回忆录，汇集往日记忆，挑一段聊过的往事接着写成书"
       >
-        <view class="capture-art-stage" aria-hidden="true">
+        <view class="capture-book-wrap capture-book-wrap-memoir" aria-hidden="true">
           <image
             class="capture-art capture-art-memoir"
             src="/assets/illustrations/capture-memoir-book.png"
             mode="aspectFit"
             aria-hidden="true"
           ></image>
+          <view class="capture-book-title capture-book-title-memoir typewriter">回忆录</view>
         </view>
         <view class="capture-copy">
-          <view class="capture-choice-title typewriter">回忆录</view>
           <view class="capture-choice-role">汇集往日记忆</view>
-          <view class="capture-choice-desc">挑一段记过的往事，接着聊成书</view>
-          <view class="capture-choice-action">翻看往事 ›</view>
+          <view class="capture-choice-desc">挑一段聊过的往事，接着写成书</view>
         </view>
       </button>
     </view>
