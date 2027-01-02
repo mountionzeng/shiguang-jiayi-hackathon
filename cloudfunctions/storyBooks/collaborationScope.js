@@ -9,6 +9,7 @@
 
 const CHAPTER_KEY = /^chapter-web-(.+)$/;
 const FILM_KEY = /^chapter-film-([1-9]\d{0,15})$/;
+const FULL_KEY = 'chapter-full-project';
 // 网页侧章节 id 是正整数（segment id）。
 const NUMERIC_CHAPTER = /^[1-9]\d{0,14}$/;
 // 零号章节：没有独立章节行的故事（如《满城》）只有一个平台发布草稿，网页侧用 40 位
@@ -21,10 +22,14 @@ function fail(reason, message) {
 
 /**
  * @param {unknown} keys 邀请里保存的章节/成片键
- * @returns {{scopeKind:'chapters'|'films'|'chapters_and_films', chapterIds:number[], filmExportedAts:number[]}}
+ * @returns {{scopeKind:'full'|'chapters'|'films'|'chapters_and_films', chapterIds:number[], filmExportedAts:number[]}}
  */
 function scopeForKeys(keys) {
   if (!Array.isArray(keys) || !keys.length) throw fail('empty_scope', '请先选择要开放的章节或成片。');
+  if (keys.includes(FULL_KEY)) {
+    if (keys.length !== 1) throw fail('full_with_other_scope', '完整工程共创不能和单章或单部成片混选。');
+    return { scopeKind: 'full', chapterIds: [], filmExportedAts: [] };
+  }
   const chapterIds = new Set(), filmExportedAts = new Set();
   let draftChapter = false, numberedChapter = false;
   for (const key of keys) {

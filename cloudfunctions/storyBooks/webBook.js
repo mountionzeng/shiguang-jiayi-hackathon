@@ -173,14 +173,17 @@ async function webBook(repo, ctx, input, options, canary) {
   // Invitations need the verified scope list, not a playable film. A text-only
   // web story has a valid empty film scope, but bookFilm can return unavailable.
   let catalog;
+  let fullProjectAvailable = false;
   if (!reading) {
     const context = await read({ op: "sendContext" });
     requireValid(context.linked === true && context.ref === id);
     catalog = { versions: context.scopes?.films };
+    fullProjectAvailable = context.fullProjectAvailable === true;
   } else {
     catalog = ids.some((key) => key.startsWith("chapter-film-"))
       ? await film()
       : { versions: [] };
+    fullProjectAvailable = ids.includes("chapter-full-project");
   }
   requireValid(Array.isArray(catalog.versions));
   const versions = new Map();
@@ -198,11 +201,14 @@ async function webBook(repo, ctx, input, options, canary) {
       memoryIds: [],
     });
   }
-  requireValid(action === "inviteManage" || rows.length > 0 || versions.size > 0);
+  requireValid(action === "inviteManage" || rows.length > 0 || versions.size > 0 || fullProjectAvailable);
   if (copy) requireValid(ids.every((key) => key.startsWith("chapter-web-")));
   const draft = { title, chapters, ...core.flatten(chapters) };
   core.validateDraft(draft, story);
-  if (!copy) draft.chapters = [...chapters, ...versions.values()];
+  const fullEntry = fullProjectAvailable && !copy
+    ? [{ id: "chapter-full-project", title: "完整工程共创（含分镜、素材与时间线）", content: [], memoryIds: [] }]
+    : [];
+  if (!copy) draft.chapters = [...chapters, ...versions.values(), ...fullEntry];
   const revisionId = "revision-web-" + hash(JSON.stringify([id, title, rows]));
   Object.assign(story, {
     title,
