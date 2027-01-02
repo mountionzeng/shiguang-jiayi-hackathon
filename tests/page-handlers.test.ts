@@ -5842,7 +5842,7 @@ test('stories shelf displays accepted shared books, deduplicates local copies, b
  await callPage(shelf, 'deleteSelectedStory', { currentTarget: { dataset: { key: 'shared:fam-owner:story-alpha' } } });
  assert.equal(modalCalled, false);
  const template = readFileSync('miniprogram/pages/stories/stories.wxml', 'utf8');
- assert.match(template, /wx:if="\{\{!item\.web && !item\.shared\}\}"/);
+ assert.match(template, /wx:if="\{\{!item\.shared\}\}"/);
 
  // onHide clears shared rows so stale books never flash across accounts or revocations
  callPage(shelf, 'onHide');
