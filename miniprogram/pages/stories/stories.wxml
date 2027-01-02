@@ -36,7 +36,7 @@
         <view class="management-note">原生书删后可在「最近删除」恢复；网页作品删除后会同步永久移除。</view>
         <view class="book-management-row" wx:for="{{stories}}" wx:key="key">
           <view class="book-management-copy"><view class="serif">{{item.bookTitle || item.title}}</view><text>{{item.label}}</text></view>
-          <button class="story-delete" data-key="{{item.key}}" bindtap="deleteSelectedStory" disabled="{{!!deletingStoryKey}}" loading="{{deletingStoryKey === item.key}}" aria-label="删除书籍：{{item.bookTitle || item.title}}">删除</button>
+          <button wx:if="{{!item.shared}}" class="story-delete" data-key="{{item.key}}" bindtap="deleteSelectedStory" disabled="{{!!deletingStoryKey}}" loading="{{deletingStoryKey === item.key}}" aria-label="删除书籍：{{item.bookTitle || item.title}}">删除</button>
         </view>
         <view wx:if="{{!stories.length && !webError}}" class="management-note">还没有书籍。</view>
       </view>

@@ -5,7 +5,7 @@
     <view class="code-title serif">{{selectedTitle}}</view><view class="code" user-select>{{code}}</view>
     <view class="expires">{{expiresLabel}} · 只能使用一次</view>
     <button class="primary" bindtap="copyCode">复制登录码</button>
-    <view class="hint">电脑打开 test.drinkingtime.top/login，选择“微信登录”，填入上面的码。</view>
+    <view class="hint">电脑打开 www.drinkingtime.top/login，选择“微信登录”，填入上面的码。</view>
   </view>
   <view class="section serif">选择要带到电脑的故事</view>
   <button class="story" wx:for="{{stories}}" wx:key="key" data-key="{{item.key}}" data-title="{{item.title}}" bindtap="choose" disabled="{{busy}}">

@@ -163,11 +163,12 @@ test('免填称呼可直接生成邀请、手输同名自动关联、异常有�
     people:[{id:'dup-self',name:'岱',relation:'自己',isOwner:false},{id:'owner',name:'岱',relation:'自己',isOwner:true}],
     availablePeople:[{id:'dup-self',name:'岱',relation:'自己',isOwner:false},{id:'owner',name:'岱',relation:'自己',isOwner:true},{id:'person-jane',name:'Jane',relation:'家人',isOwner:false,bound:true}],
     chapters:[{id:'chapter-one',title:'第一章'}],invitations:[]};
-  const {p,calls}=await setup(input=>input.action==='inviteManage'?data:{invitationId:'inv-new',token:'secret'});
+  const {p,calls}=await setup(input=>input.action==='inviteManage'?data:{invitationId:'inv-new',token:'secret',...(input.resolveUniqueByName?{memberId:'person-jane'}:{})});
   (globalThis as any).wx.showToast=(o:Def)=>{toasts.push(String(o.title));};
   await p.refresh();
   assert.deepEqual(p.data.people.map((r:Def)=>r.memberId),['owner'],'历史重复的非主笔「自己」被过滤');
-  assert.deepEqual(p.data.candidateRows.map((r:Def)=>[r.memberId,r.label]),[['person-jane','尚未邀请 · 已绑定微信']]);
+  assert.equal(p.data.candidateRows,undefined,'主列表不再常驻其他亲友候选区');
+  assert.deepEqual(p.data.candidates.map((r:Def)=>r.id),['person-jane']);
 
   // 未选章节直接点生成邀请：明确弹出提示
   p.addPerson();
@@ -183,13 +184,16 @@ test('免填称呼可直接生成邀请、手输同名自动关联、异常有�
   assert.equal(p.data.shareReady,true);
   assert.match(toasts[toasts.length-1],/邀请已生成/);
 
-  // 手输已有亲友同名：自动带上 targetMemberId 不撞重复错误
+  // 手输已有亲友同名：不再前端猜 targetMemberId，交由服务端按姓名唯一核对后返回权威 memberId
   p.addPerson();
   p.enterName({detail:{value:'Jane'}});
   p.chooseChapters({detail:{value:['chapter-one']}});
   await p.saveAccess();
   const secondInvite=calls.filter(c=>c.action==='inviteCreate')[1];
-  assert.equal(secondInvite.targetMemberId,'person-jane');
+  assert.equal(secondInvite.targetMemberId,undefined);
+  assert.equal(secondInvite.resolveUniqueByName,true);
+  assert.equal(secondInvite.inviteeName,'Jane');
+  assert.equal(p.data.memberId,'person-jane');
 });
 
 test('权限开关位于章节列表上方，且支持从好友头像直达对应详情',async()=>{
@@ -218,6 +222,7 @@ test('作者和读者分组展示，新邀请默认设为作者，副本视角�
     people:[
       {id:'owner',name:'岱',relation:'自己',isOwner:true,avatarText:'岱'},
       {id:'person-a',name:'Jane',relation:'家人',isOwner:false,avatarText:'J',bound:true},
+      {id:'person-r',name:'阿明',relation:'朋友',isOwner:false,avatarText:'明',bound:true},
       {id:'person-b',name:'老叔',relation:'家人',isOwner:false,avatarText:'老'},
     ],
     availablePeople:[],
@@ -226,12 +231,17 @@ test('作者和读者分组展示，新邀请默认设为作者，副本视角�
       invitationId:'i-author',memberId:'person-a',status:'approved',chapterIds:['chapter-one'],
       permissions:{read:true,copy:true,edit:false},myPrefs:{push:'auto',receive:true},
       member:{active:true,chapterIds:['chapter-one'],permissions:{read:true,copy:true,edit:false}},
+    },{
+      invitationId:'i-reader',memberId:'person-r',status:'approved',chapterIds:['chapter-one'],
+      permissions:{read:true,copy:false,edit:false},myPrefs:{push:'ask',receive:true},
+      member:{active:true,chapterIds:['chapter-one'],permissions:{read:true,copy:false,edit:false}},
     }],
   };
   const {p}=await setup(()=>data);
   await p.refresh();
   assert.deepEqual(p.data.authorRows.map((r:Def)=>r.name),['岱','Jane']);
-  assert.deepEqual(p.data.readerRows.map((r:Def)=>r.name),['老叔']);
+  assert.deepEqual(p.data.readerRows.map((r:Def)=>r.name),['阿明']);
+  assert.deepEqual(p.data.storyRows.map((r:Def)=>r.name),['老叔']);
   p.addPerson();
   assert.equal(p.data.copy,true,'新建邀请默认设为作者');
 

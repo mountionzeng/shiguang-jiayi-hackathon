@@ -7,7 +7,7 @@ import { renderBookImages, removeImageFiles } from '../../services/bookImageRend
 import { ImageLayoutMode, ImageFontSize } from '../../services/bookImageLayout';
 import { bookStoryId, mailboxReceiptId, mailboxShareToken, prepareBookFilmShare, receivedBookId } from '../../../../services/bookFilm';
 import { webRefOf } from '../../../../services/webShelf';
-import { sharingHome, storySharing, invitationPath } from '../../../../services/storySharing';
+import { sharingHome, storySharing, ambiguousCandidatesOf, describeInviteeCandidate, pickAmbiguousCandidate, invitationPath } from '../../../../services/storySharing';
 import { readSendContext, createWebInvite, revokeWebInvite, type SendContext } from '../../services/sendContext';
 import { encodeQrPng } from '../../services/qrcode';
 
@@ -201,7 +201,7 @@ Page({
   /** 书架直接打开的视频没有本地书稿版本，发送页改用网页端核验出的范围。 */
   filmStoryId: '', exportedAt: 0,
   snapshot: undefined as SendSnapshot | undefined,
-  familyId: '', authorInviteAvailable: false, invitationId: '',
+  familyId: '', authorInviteAvailable: false, invitationId: '', targetMemberId: '',
   /** 刚签发的那条网页邀请链接：撤销要用它自己的 id 与 ref，不靠外面再查一次。 */
   webInviteId: '', webInviteRef: '',
   /** 服务端核验的网页来源与可用动作；只读，绝不据此自行放开权限。 */
@@ -215,6 +215,7 @@ Page({
   renderTask: undefined as Promise<string[]> | undefined,
   albumSaveTimeoutMs: 15000,
   onLoad(options: { storyId?: string; revisionId?: string; version?: string; sourceView?: string; chapterId?: string; excerpt?: string; exportedAt?: string; mode?: string; mailboxId?: string; mailboxToken?: string } = {}) {
+    this.targetMemberId = '';
     const version = Number(options.version);
     if (options.storyId && options.revisionId && Number.isSafeInteger(version) && version >= 1) {
       this.expected = { storyId: options.storyId, revisionId: options.revisionId, version };
@@ -244,7 +245,7 @@ Page({
   },
   onShow() { this.hidden = false; void this.refresh(); },
   onHide() {
-    this.hidden = true; this.epoch++; this.genEpoch++; this.snapshot = undefined;
+    this.hidden = true; this.epoch++; this.genEpoch++; this.snapshot = undefined; this.targetMemberId = '';
     this.resetImages();
     this.watchProof = ''; this.sendContext = undefined;
     this.setData({ loading: false, exportBusy: false, albumSaving: false, locked: false, effective: 'book',
@@ -397,12 +398,14 @@ Page({
     if (this.busy()) return;
     const track = event.currentTarget.dataset.track;
     if (track !== 'private' && track !== 'public') return;
+    this.targetMemberId = '';
     this.resetImages();
     this.syncView({ track, useFull: track === 'private' && this.data.useFull, notice: '', inviteNotice: '', qrImagePath: '' });
     this.updateSelection();
   },
   enterInviteeName(event: WechatMiniprogram.Input) {
     if (this.data.inviteBusy) return;
+    this.targetMemberId = '';
     this.clearFamilyInvitation();
     this.setData({ inviteeName: event.detail.value });
   },
@@ -601,7 +604,8 @@ Page({
     const finish = startPerformanceMeasure('invite.prepare');
     let outcome: 'ok' | 'error' = 'error';
     try {
-      const person = { name, relation: this.data.relation.trim() || '朋友' };
+      const person = { name, relation: this.data.relation.trim() || '朋友',
+        ...(!publicTrack && this.targetMemberId ? { memberId: this.targetMemberId } : {}) };
       // 网页同步稿的本地编号只读本地快照；邀请由 storyBooks 按网页真稿重新核对范围。
       // 原生关联故事在「视频」页会勾选网页成片键（chapter-film-*），此时必须改传 context.ref 才能走 webBook 校验。
       const expectedRef = webRefOf(snapshot.storyId);
@@ -640,7 +644,22 @@ Page({
         inviteNotice: publicTrack ? '公开邀请已生成，24 小时内有效。对方扫码后须经你确认才能加入。' : '邀请已准备好，24 小时内有效。点下方按钮，在微信里选择这位亲友。' });
       outcome = 'ok';
     } catch (error) {
-      if (!this.hidden && this.epoch === epoch) this.setData({ inviteNotice: (error instanceof Error ? error.message : '暂时无法准备邀请。') });
+      if (this.hidden || this.epoch !== epoch) return;
+      const ambiguous = ambiguousCandidatesOf(error);
+      if (ambiguous) {
+        if (publicTrack) {
+          this.setData({ inviteNotice: `有不止一位亲友叫「${name}」。公开邀请不绑定指定亲友，请改用其他显示称呼，或切回「私发给亲友」再选人。` });
+          return;
+        }
+        this.setData({ inviteNotice: error instanceof Error ? error.message : '有不止一位同名亲友，请先选择要发给哪一位。' });
+        const picked = await pickAmbiguousCandidate(ambiguous);
+        if (picked && !this.hidden && this.epoch === epoch) {
+          this.targetMemberId = picked.memberId;
+          this.setData({ inviteNotice: `已选定「${describeInviteeCandidate(picked)}」，请再点一次「生成微信邀请」确认发送。` });
+        }
+        return;
+      }
+      this.setData({ inviteNotice: (error instanceof Error ? error.message : '暂时无法准备邀请。') });
     } finally { finish(outcome); if (!this.hidden && this.epoch === epoch) this.syncView({ inviteBusy: false }); }
   },
   /** 小程序码 base64 落盘成本地图片，供卡片绘制与预览。 */

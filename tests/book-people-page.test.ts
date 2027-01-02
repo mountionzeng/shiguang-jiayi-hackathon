@@ -46,10 +46,11 @@ test('book people saves selected chapters in one explicit request, refuses empty
   p.back();p.openPerson(row);assert.equal(p.data.chapters[1].checked,true);
 });
 test('person editing handles conflicts without a full-room reload or changed permissions',async()=>{
-  let conflict=true;const {p,calls}=await setup(data=>data.action==='inviteManage'?model():conflict?{error:'error',message:'名单里已经有这个名字'}:{ok:true});
+  let conflict=true;const {p,calls}=await setup(data=>data.action==='inviteManage'?model():conflict?{error:'error',message:'名单里已经有这个名字'}:{ok:true,storyId:'story-a',memberId:'person-a'});
   await p.refresh();p.openPerson(row);p.editPerson();p.enterName({detail:{value:'新称呼'}});
   await p.savePerson();assert.match(p.data.notice,/已经有/);assert.equal(p.data.editing,true);
-  conflict=false;await p.savePerson();assert.deepEqual(calls.map(c=>c.action),['inviteManage','memberUpdate','memberUpdate']);
+  conflict=false;await p.savePerson();assert.deepEqual(calls.map(c=>c.action),['inviteManage','bookPersonUpdate','bookPersonUpdate']);
+  assert.equal(calls[1].storyId,'story-a');assert.equal(calls[2].storyId,'story-a');
   assert.equal(p.data.people[0].name,'新称呼');assert.equal(p.data.editing,false);
 });
 test('late reads/writes cannot repopulate a hidden people page or leak an invitation token',async()=>{
@@ -75,10 +76,14 @@ test('a person from another book is selected by ID and only added to this book a
   assert.equal(calls[1].targetMemberId,'person-b');assert.equal(p.data.people.length,2);
 });
 test('editing a selected existing person refreshes the invitation label without changing their identity',async()=>{
-  const {p,calls}=await setup(data=>data.action==='inviteManage'?model():data.action==='memberUpdate'?{ok:true}:{invitationId:'i',token:'secret'});
-  await p.refresh();p.addPerson();p.chooseExisting({detail:{value:'0'}});p.editPerson();p.enterName({detail:{value:'远叔'}});await p.savePerson();
+  const {p,calls}=await setup(data=>data.action==='inviteManage'?model():data.action==='bookPersonUpdate'?{ok:true,storyId:'story-a',memberId:'person-b'}:{invitationId:'i',token:'secret'});
+  await p.refresh();p.addPerson();p.chooseExisting({detail:{value:'0'}});
+  assert.equal(p.data.canEditPerson,false);
   p.chooseChapters({detail:{value:['chapter-two']}});await p.saveAccess();
-  assert.equal(calls[2].targetMemberId,'person-b');assert.equal(p.data.people.find((person:Def)=>person.memberId==='person-b').name,'远叔');
+  assert.equal(calls[1].targetMemberId,'person-b');assert.equal(p.data.canEditPerson,true);
+  p.editPerson();p.enterName({detail:{value:'远叔'}});await p.savePerson();
+  assert.equal(calls[2].action,'bookPersonUpdate');assert.equal(calls[2].storyId,'story-a');assert.equal(calls[2].memberId,'person-b');
+  assert.equal(p.data.people.find((person:Def)=>person.memberId==='person-b').name,'远叔');
 });
 test('an inactive approved invitation must be revoked before creating another and never silently restores access',async()=>{
   const data=model();data.invitations=[{invitationId:'i',memberId:'person-a',status:'approved',chapterIds:['chapter-one'],member:{active:false,chapterIds:[],permissions:{read:false}}}];

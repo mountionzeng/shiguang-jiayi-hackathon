@@ -21,8 +21,8 @@ test("stories and index templates wire long-press management with zero net new b
 
   assert.match(storiesWxml, /bindlongpress="openBookMenu"/);
   assert.match(storiesWxml, /长按书脊管理/);
-  assert.doesNotMatch(storiesWxml, /<button wx:if="\{\{!item\.web\}\}" class="story-delete"/);
-  assert.match(storiesWxml, /<button class="story-delete" data-key="\{\{item\.key\}\}" bindtap="deleteSelectedStory"/);
+  assert.doesNotMatch(storiesWxml, /<button wx:if="\{\{!item\.web/);
+  assert.match(storiesWxml, /<button wx:if="\{\{!item\.shared\}\}" class="story-delete" data-key="\{\{item\.key\}\}" bindtap="deleteSelectedStory"/);
 
   assert.match(indexWxml, /bindlongpress="openCoverMenu"/);
   assert.match(indexWxml, /长按管理/);
@@ -103,6 +103,19 @@ test("stories long-press menu supports web story actions, permanent delete, and 
     assert.ok(calls.some(c => c.kind === "cloud" && c.payload.data.command.op === "delete" && c.payload.data.command.ref === WEB_REF));
     assert.equal(page.data.stories.length, 0);
     assert.ok(calls.some(c => c.kind === "toast" && c.payload === "已删除网页作品"));
+
+    // Shared book shows only open action and cannot be deleted
+    page.data.stories = [{
+      storyId: "", coverImageId: "", spineArtUrl: "", key: "shared:fam-1:story-9",
+      title: "亲友故事", bookTitle: "亲友故事", label: "Jane分享 · 2 章", excerpt: "",
+      memoryCount: 0, writingMode: "objective", chapterCount: 2, manuscriptMemberId: "",
+      shared: true, sharedFamilyId: "fam-1", sharedStoryId: "story-9", updatedAt: "2027-01-02T00:00:00.000Z",
+    }];
+    calls.length = 0;
+    page.openBookMenu({ currentTarget: { dataset: { key: "shared:fam-1:story-9" } } });
+    assert.deepEqual(calls.find(c => c.kind === "sheet")?.payload, ["打开亲友故事"]);
+    await page.deleteSelectedStory({ currentTarget: { dataset: { key: "shared:fam-1:story-9" } } });
+    assert.equal(calls.filter(c => c.kind === "modal").length, 0);
   } finally {
     (globalThis as any).wx = prevWx;
   }

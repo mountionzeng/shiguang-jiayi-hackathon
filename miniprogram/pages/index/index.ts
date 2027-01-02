@@ -1,7 +1,7 @@
 import { deleteWebWork, webRefOf, webSyncStoryId, workPath, readAccountShelf, sortByRecent, type ShelfSnapshot } from "../../services/webShelf";
 import { loadAccountActivity, type AccountActivity } from '../../services/accountActivity';
 import { loadCurrentAccount } from '../../services/accountService';
-import { sharedReadPath, storySharing, type FriendLetter, type SharedBook } from '../../services/storySharing';
+import { sharedReadPath, storySharing, visibleSharedBooks, type FriendLetter, type SharedBook } from '../../services/storySharing';
 import {dailyQuestionAvailable, dailyQuestionCache, dailyFailureText, generateDailyQuestion} from "../../services/dailyQuestion";
 import {homeReturnNotice, loadPendingReturns} from "../../services/storyReturnsInbox";
 import {hasAiConsent, requestAiConsent} from "../../services/aiConsent";
@@ -272,22 +272,6 @@ function mergeBookSlides(owned: BookSlideView[], shared: BookSlideView[]): BookS
     return [...sortByRecent([...(onlyEmptyLoose ? [] : owned), ...shared], slide => slide.updatedAt ?? ""), ...empty];
   }
   return onlyEmptyLoose && shared.length ? [...shared, ...owned] : [...owned, ...shared];
-}
-
-function receivedSourceKeys(stories?: FamilyRoomState["stories"]): Set<string> {
-  const keys = new Set<string>();
-  for (const story of stories ?? []) {
-    if (story.deletedAt) continue;
-    for (const src of story.receivedSources ?? []) {
-      if (src.sourceFamilyId && src.sourceStoryId) keys.add(`${src.sourceFamilyId}:${src.sourceStoryId}`);
-    }
-  }
-  return keys;
-}
-
-function visibleSharedBooks(books: SharedBook[], stories?: FamilyRoomState["stories"]): SharedBook[] {
-  const copied = receivedSourceKeys(stories);
-  return copied.size ? books.filter(book => !copied.has(book.id)) : books;
 }
 
 function prioritizeFriendLetters(letters: FriendLetter[], slide?: BookSlideView, stories?: FamilyRoomState["stories"]): FriendLetter[] {
