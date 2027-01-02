@@ -82,7 +82,7 @@
   aria-label="选择记录方式，点空白处关闭"
 >
   <view class="capture-panel" catchtap="keepChooserOpen">
-    <image class="capture-paper-texture" src="/assets/illustrations/story-paper.jpg" mode="aspectFill" aria-hidden="true"></image>
+    <image class="capture-paper-texture" src="/assets/illustrations/capture-xuanpaper-sheet.png" mode="scaleToFill" aria-hidden="true"></image>
     <view class="capture-heading">
       <view class="capture-title {{memoirOpen ? 'serif' : 'typewriter'}}">{{memoirOpen ? '想起了哪一段？' : '这次想留下什么？'}}</view>
       <view wx:if="{{!memoirOpen}}" class="capture-hint">记下当下的想法，或翻开过往的记忆接着写</view>
