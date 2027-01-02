@@ -115,6 +115,23 @@ test("home renders friend letters before the daily question only when letters ex
   assert.ok(lettersIndex < recommendedIndex, "friend-letters appears before daily question");
 });
 
+test("home book cover overlays reuse the hand-torn Xuan paper asset with smooth translucency", () => {
+  const cover = readFileSync("miniprogram/templates/story-book-cover.wxml", "utf8");
+  const coverStyles = readFileSync("miniprogram/styles/story-book-cover.wxss", "utf8");
+  const labelImages = cover.match(/class="book-label-paper"[^>]*\/>/g) || [];
+  assert.equal(labelImages.length, 2);
+  for (const tag of labelImages) {
+    assert.match(tag, /src="\/assets\/illustrations\/capture-xuanpaper-sheet\.png"/);
+    assert.doesNotMatch(tag, /home-paper\.jpg/);
+  }
+  const labelStyle = coverStyles.match(/\.book-label-paper\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.doesNotMatch(labelStyle, /clip-path:/);
+  assert.match(labelStyle, /border-radius:\s*0;/);
+  assert.match(labelStyle, /mask-image:/);
+  const toolsLabelStyle = coverStyles.match(/\.book-actions \.book-label-paper\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(toolsLabelStyle, /mask-image:/);
+});
+
 test("capture chooser uses hand-torn Xuan paper asset with nuanced translucency, boxless center-unfolding books, and zero new buttons", () => {
   assert.match(switcherMarkup, /class="capture-panel" catchtap="keepChooserOpen"/);
   assert.match(switcherMarkup, /class="capture-paper-texture"[\s\S]*src="\/assets\/illustrations\/capture-xuanpaper-sheet\.png"/);
