@@ -124,7 +124,7 @@ function webGrantPlan(
   scopes: SendContext['scopes'] | undefined,
   useFull: boolean,
 ): { ok: true; plan: WebGrantPlan; description: string } | { ok: false; reason: string } {
-  if (useFull) return { ok: true, plan: { scopeKind: 'full', chapterIds: [], filmExportedAts: [] }, description: '已有的完整共创权限（含原始素材与时间线）' };
+  if (useFull) return { ok: true, plan: { scopeKind: 'full', chapterIds: [], filmExportedAts: [] }, description: '完整工程共创（含分镜、素材与多轨时间线）' };
   const chapterKeys: string[] = [], filmKeys: string[] = [];
   for (const id of localIds) {
     if (/^chapter-film-[1-9]\d{0,15}$/.test(id)) filmKeys.push(id);
@@ -383,8 +383,14 @@ Page({
    */
   chooseFull() {
     if (this.busy() || !this.data.fullAvailable) return;
+    const next = !this.data.useFull;
     this.resetImages();
-    this.syncView({ useFull: !this.data.useFull, notice: '', codeNotice: '' });
+    this.syncView({
+      useFull: next,
+      notice: '',
+      codeNotice: '',
+      inviteNotice: next ? '已选完整工程共创（含分镜、素材与时间线），可直接生成微信邀请卡片。' : '',
+    });
     this.updateSelection();
   },
   chooseTrack(event: WechatMiniprogram.TouchEvent) {
@@ -429,7 +435,7 @@ Page({
       : row.checked && !(this.data.mode === 'card' && row.isFilm)).map(row => row.id);
   },
   grantedIds(): string[] {
-    if (this.data.useFull) return [];
+    if (this.data.useFull) return ['chapter-full-project'];
     if (this.effectiveScope() === 'text') { const chapter = this.selected()[0]; return chapter ? [chapter.id] : []; }
     return this.contentIds();
   },
@@ -439,13 +445,15 @@ Page({
     const filmCount = selected.filter(row => films.has(row.id)).length;
     const chapterCount = selected.length - filmCount;
     const characterCount = selected.reduce((sum, chapter) => sum + chapter.characterCount, 0);
-    const selectionSummary = this.data.useFull ? '完整共创' : this.effectiveScope() === 'text' ? characterCount + ' 字'
+    const selectionSummary = this.data.useFull ? '完整工程共创' : this.effectiveScope() === 'text' ? characterCount + ' 字'
       : [chapterCount && chapterCount + ' 章', characterCount && characterCount + ' 字', filmCount && filmCount + ' 部成片'].filter(Boolean).join(' · ');
     const preview = this.previewCopy(selected, selectionSummary);
     const ids = this.grantedIds();
     const plan = webGrantPlan(ids, this.sendContext?.scopes, this.data.useFull);
     this.syncView({ selectionSummary, characterCount,
-      grantKind: plan.ok ? plan.plan.scopeKind : '', inviteSelectionReady: this.effectiveScope() !== 'text' && ids.length > 0, ...preview });
+      grantKind: plan.ok ? plan.plan.scopeKind : '',
+      inviteSelectionReady: this.effectiveScope() !== 'text' && (this.data.useFull ? this.data.track === 'private' : ids.length > 0),
+      ...preview });
   },
   /** 卡片预览只渲染已授权内容；展示图模式绝不出现码或链接。 */
   previewCopy(selected: SendChapter[], summary: string) {
@@ -534,7 +542,10 @@ Page({
           checked: row.checked, isFilm: false, detail: row.detail || '正文章节' });
     const rows = [...chapterRows, ...filmRows];
     this.snapshot!.chapters = rows.map(row => ({ id: row.id, title: row.title, text: row.text, characterCount: row.characterCount }));
-    const fullAvailable = (context.collaborators || []).some(item => item.scopeKind === 'full');
+    const fullAvailable = Boolean(
+      context.fullProjectAvailable ||
+        (context.collaborators || []).some(item => item.scopeKind === 'full')
+    );
     this.setData({ chapters: rows, fullAvailable });
     this.updateSelection();
   },
@@ -576,6 +587,7 @@ Page({
     if (this.data.mode !== 'invite' || !this.snapshot) return;
     const scope = this.effectiveScope();
     if (scope === 'text') { this.setData({ inviteNotice: '邀请一起创作按整章授权。想分享选段，请改用「分享展示图」。' }); return; }
+    if (this.data.useFull && this.data.track === 'public') { this.setData({ inviteNotice: '完整工程共创仅支持私发给指定亲友，请切回「私发给亲友」。' }); return; }
     // 章节与指定成片共用一份勾选：网页书稿里成片也是一条本地章节键，能一起授权。
     const chapterIds = this.grantedIds();
     if (!chapterIds.length) { this.setData({ inviteNotice: '请先选择要开放的章节或成片版本。' }); return; }
@@ -593,7 +605,7 @@ Page({
       // 网页同步稿的本地编号只读本地快照；邀请由 storyBooks 按网页真稿重新核对范围。
       // 原生关联故事在「视频」页会勾选网页成片键（chapter-film-*），此时必须改传 context.ref 才能走 webBook 校验。
       const expectedRef = webRefOf(snapshot.storyId);
-      const isWebKey = (key: string) => /^chapter-(?:film-[1-9]\d{0,15}|web-.+)$/.test(key);
+      const isWebKey = (key: string) => key === 'chapter-full-project' || /^chapter-(?:film-[1-9]\d{0,15}|web-.+)$/.test(key);
       const hasWebKey = chapterIds.some(isWebKey);
       const hasNativeKey = chapterIds.some(key => !isWebKey(key));
       if (hasWebKey && hasNativeKey) {

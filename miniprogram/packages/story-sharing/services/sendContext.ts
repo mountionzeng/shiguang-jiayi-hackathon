@@ -20,7 +20,7 @@ export interface SendContext {
   defaultScope?: "book" | "chapter" | "film"; selectedChapterId?: number; selectedFilmCreatedAt?: number;
   scopes?: { chapters: Array<{ id: number; key: string; title: string; version: number }>;
     films: Array<{ createdAt: number; key: string; durationSec: number; shotCount: number; editable: boolean }> };
-  hasUnrenderedEdits?: boolean; collaborators?: SendContextCollaborator[];
+  hasUnrenderedEdits?: boolean; fullProjectAvailable?: boolean; collaborators?: SendContextCollaborator[];
   actions?: { inviteCollaborate?: SendContextAction; webInviteLink?: SendContextAction; shareFilm?: SendContextAction; showcaseCard?: SendContextAction };
 }
 
@@ -102,6 +102,7 @@ export async function readSendContext(ref: string, view?: "contents" | "chapter"
     ...(typeof value.defaultScope === "string" ? { defaultScope: value.defaultScope as SendContext["defaultScope"] } : {}),
     ...(value.scopes && typeof value.scopes === "object" ? { scopes: value.scopes as SendContext["scopes"] } : {}),
     ...(typeof value.hasUnrenderedEdits === "boolean" ? { hasUnrenderedEdits: value.hasUnrenderedEdits } : {}),
+    ...(typeof value.fullProjectAvailable === "boolean" ? { fullProjectAvailable: value.fullProjectAvailable } : {}),
     ...(Array.isArray(value.collaborators) ? { collaborators: value.collaborators as SendContextCollaborator[] } : {}),
     actions: {
       inviteCollaborate: readAction(actions.inviteCollaborate),

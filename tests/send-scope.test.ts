@@ -404,3 +404,51 @@ test('精简发送页：免填称呼可一键生成微信邀请，且按钮总�
   assert.ok(buttonCount < 20, `按钮数应严格少于旧版 20，当前为 ${buttonCount}`);
   assert.doesNotMatch(template, /回到书稿|重新选择内容/);
 });
+
+test('完整工程共创：主动勾选后可直接生成微信邀请卡片（chapter-full-project），公开档拒绝且混选拒绝', async () => {
+  const { scopeForKeys } = require('../cloudfunctions/storyBooks/collaborationScope.js');
+  assert.deepEqual(scopeForKeys(['chapter-full-project']), { scopeKind: 'full', chapterIds: [], filmExportedAts: [] });
+  assert.throws(() => scopeForKeys(['chapter-full-project', 'chapter-web-11']), (err: any) => err?.reason === 'full_with_other_scope');
+  assert.throws(() => scopeForKeys(['chapter-full-project', `chapter-film-${AT1}`]), (err: any) => err?.reason === 'full_with_other_scope');
+
+  const calls: any[] = [];
+  await sendPage(async ({ data }) => {
+    calls.push(data);
+    return {
+      result: data.action === 'inviteCreate'
+        ? { invitationId: 'inv-full-1', token: 'tok-full-1' }
+        : { codeBase64: 'YQ==' },
+    };
+  }, async p => {
+    const context = contextFor([draftChapter()], [film(AT1)], { fullProjectAvailable: true });
+    p.familyId = 'family_owner';
+    p.authorInviteAvailable = true;
+    p.sendContext = context;
+    p.snapshot = { storyId: 'story-native', chapters: [] };
+    p.data.mode = 'invite';
+    p.data.track = 'private';
+    p.data.fullAvailable = true;
+    p.data.useFull = false;
+    p.applyServerScopes(context, 1);
+    // 默认绝不自动开启 full
+    assert.equal(p.data.useFull, false);
+    assert.equal(p.data.fullAvailable, true);
+    // 主动切换为完整工程共创
+    p.chooseFull();
+    assert.equal(p.data.useFull, true);
+    assert.equal(p.data.grantKind, 'full');
+    assert.equal(p.data.inviteSelectionReady, true);
+    assert.deepEqual(p.grantedIds(), ['chapter-full-project']);
+    await p.prepareInvitation();
+    assert.equal(p.data.shareReady, true);
+    const created = calls.find(c => c.action === 'inviteCreate');
+    assert.ok(created);
+    assert.equal(created.storyId, context.ref);
+    assert.deepEqual(created.chapterIds, ['chapter-full-project']);
+    // 公开档禁止 full
+    p.data.track = 'public';
+    p.data.useFull = true;
+    p.updateSelection();
+    assert.equal(p.data.inviteSelectionReady, false);
+  });
+});

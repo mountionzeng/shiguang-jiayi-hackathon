@@ -52,10 +52,10 @@ async function webCollaborationRequest(repo, options, input) {
       { storyId: input.storyId, peerSubject, invitationId: input.invitationId, invitationStatus: 'approved',
         role: plan.role, scopeKind: scope.scopeKind,
         // full 由 scopeKind 表达；chapters/films 各自只传自己那一列，绝不补空数组。
-        ...(scope.scopeKind === 'films' ? {} : { chapterIds: scope.chapterIds }),
-        ...(scope.scopeKind === 'chapters' ? {} : { filmExportedAts: scope.filmExportedAts }),
-        // 改权场景必须显式允许覆盖，否则服务端按「已有范围不同」直接拒绝。
-        allowScopeUpdate: input.allowScopeUpdate === true,
+        ...(scope.scopeKind === 'full' || scope.scopeKind === 'films' ? {} : { chapterIds: scope.chapterIds }),
+        ...(scope.scopeKind === 'full' || scope.scopeKind === 'chapters' ? {} : { filmExportedAts: scope.filmExportedAts }),
+        // 改权场景或作者显式发出完整工程私发邀请卡时允许升级（B 端保留旧成片副本与回传）。
+        allowScopeUpdate: input.allowScopeUpdate === true || scope.scopeKind === 'full',
         ...(Number.isSafeInteger(input.grantVersion) && input.grantVersion > 0
           ? { grantVersion: input.grantVersion } : {}) },
     );

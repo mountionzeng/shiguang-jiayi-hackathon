@@ -40,7 +40,7 @@
         <checkbox class="excerpt-toggle" checked="{{useExcerpt}}" disabled="{{locked}}" bindtap="toggleExcerpt" color="#4f7f6b" />把选中的文字作卡片摘录
         <view class="selected-excerpt" wx:if="{{useExcerpt}}">{{excerptTeaser}}{{excerptOverflow ? '…' : ''}}</view>
       </view>
-      <button wx:if="{{mode === 'invite' && fullAvailable}}" class="text-action" bindtap="chooseFull" disabled="{{locked || track === 'public'}}">{{useFull ? '改回按所选内容开放' : '按已有完整共创开放（含原始素材与时间线）'}}</button>
+      <button wx:if="{{mode === 'invite' && fullAvailable}}" class="text-action" bindtap="chooseFull" disabled="{{locked || track === 'public'}}">{{useFull ? '改回按所选内容开放' : '完整工程共创（含分镜、素材与时间线）'}}</button>
     </view>
 
     <block wx:if="{{mode === 'invite'}}">
