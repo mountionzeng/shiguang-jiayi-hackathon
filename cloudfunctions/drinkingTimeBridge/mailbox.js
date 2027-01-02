@@ -41,13 +41,14 @@ function mailboxBody(event, context) {
       : op === "sendContext" ? /^story-[a-z0-9-]{1,100}$/.test((cmd || {}).ref || "")
         : op === "createWebInvite" ? /^(story-web-[1-9]\d{0,14}-[a-f0-9]{32}|story-[a-z0-9-]{1,100})$/.test((cmd || {}).ref || "")
           : /^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/.test((cmd || {}).ref || "");
-    const WORKSPACE_OPS = ["shelf","read","chapter","write","subtitle","media","updates","unread","review","dismiss","adopt","place","prefs","sendContext","createWebInvite","revokeWebInvite"];
+    const WORKSPACE_OPS = ["shelf","read","chapter","write","subtitle","media","updates","unread","review","dismiss","adopt","place","prefs","sendContext","createWebInvite","revokeWebInvite","delete"];
     if (!cmd || typeof cmd !== "object" || Array.isArray(cmd) ||
         !WORKSPACE_OPS.includes(cmd.op) ||
         Object.keys(cmd).some(k => !(cmd.op==="prefs" ? ["op","ref","threadId","field","enabled"] :
           cmd.op==="sendContext" ? ["op","ref","view","chapterId","exportedAt"] :
           cmd.op==="createWebInvite" ? ["op","ref","mode","scopeKind","chapterIds","filmExportedAts","requireApproval","requestId"] :
           cmd.op==="revokeWebInvite" ? ["op","ref","inviteId"] :
+          cmd.op==="delete" ? ["op","ref"] :
           ["op","ref","offset","scope","version","chapterId","text","cueId","textRevision","threadId","clipId","revision","entryId"]).includes(k)) ||
         Object.entries(cmd).some(([key,v]) =>
           (cmd.op === "createWebInvite" && ["chapterIds","filmExportedAts","requireApproval"].includes(key)) ? false

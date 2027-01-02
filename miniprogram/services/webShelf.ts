@@ -78,6 +78,21 @@ export async function writeWebWorkChapter(ref: string, input: { chapterId: numbe
   }
 }
 
+export async function deleteWebWork(ref: string): Promise<void> {
+  if (!isWebWork(ref)) throw new Error("作品地址无效");
+  let result: unknown;
+  try {
+    result = (await wx.cloud.callFunction({
+      name: "drinkingTimeBridge",
+      data: { action: "mailboxWorkspace", command: { op: "delete", ref } },
+    })).result;
+  } catch (error) {
+    throw new Error(friendlyWebError(error, "删除网页作品失败，请重试"));
+  }
+  const reply = result as { status?: string } | undefined;
+  if (reply?.status !== "ok") throw new Error("删除网页作品失败，请重试");
+}
+
 export function parseWebShelfPage(page: unknown): { unlinked: boolean; books: WebShelfBook[]; next: number | null } {
   const value = page as { status?: string; books?: unknown; nextOffset?: number | null } | undefined;
   if (value?.status === "unlinked") return { unlinked: true, books: [], next: null };

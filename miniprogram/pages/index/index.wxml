@@ -59,7 +59,9 @@
           <view class="book-slide-inner {{bookOpening && activeBookIndex === index ? 'book-slide-opening' : ''}}">
             <view
               class="book {{bookOpening && activeBookIndex === index ? 'book-opening' : ''}}"
+              data-key="{{item.key}}"
               bindtap="openMemoryArchive"
+              bindlongpress="openCoverMenu"
               role="button"
               aria-label="打开故事 {{item.title}}"
             >
@@ -71,7 +73,7 @@
           </view>
         </swiper-item>
       </swiper>
-      <view class="book-open-label typewriter">{{bookSlides.length > 1 ? '左右滑动换一本书 · 轻触打开' : '轻触打开这个故事'}}</view>
+      <view class="book-open-label typewriter">{{bookSlides.length > 1 ? '左右滑动换书 · 轻触打开 · 长按管理' : '轻触打开 · 长按管理'}}</view>
     </view>
 
     <view class="home-setup" wx:if="{{!homeLoading && !homeLoadError && !hasProfile}}">
