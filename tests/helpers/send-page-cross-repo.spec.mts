@@ -146,12 +146,17 @@ describe('actual send and receive page handlers across A and B', () => {
           await expect(service(peer, { action: 'inviteAccept', token })).rejects.toMatchObject({ code: 'STORY_INVITE_APPROVAL_REQUIRED' });
         }
         await receive.accept();
-        expect(receive.data.status.status, receive.data.notice).toBe('pending');
         expect(actions.filter(row => ['inviteApply', 'inviteAccept'].includes(row.action)).at(-1).action).toBe(track === 'public' ? 'inviteApply' : 'inviteAccept');
-        const { applicantId, verificationCode } = receive.data.status;
-        const inspection = await client.inspectCollaboration(owner, ref, peerSubject);
-        expect(inspection.alreadyCollaborating).toBe(false);
-        await service(owner, { action: 'inviteDecide', familyId, storyId: ref, invitationId, applicantId, verificationCode, decision: 'approve' });
+        if (track === 'public') {
+          expect(receive.data.status.status, receive.data.notice).toBe('pending');
+          const { applicantId, verificationCode } = receive.data.status;
+          const inspection = await client.inspectCollaboration(owner, ref, peerSubject);
+          expect(inspection.alreadyCollaborating).toBe(false);
+          await service(owner, { action: 'inviteDecide', familyId, storyId: ref, invitationId, applicantId, verificationCode, decision: 'approve' });
+        } else {
+          expect(receive.data.status.status, receive.data.notice).toBe('approved');
+          expect(receive.data.status.verificationCode).toBe('');
+        }
         expect((await client.inspectCollaboration(owner, ref, peerSubject)).alreadyCollaborating).toBe(true);
         return invitationId;
       }

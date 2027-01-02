@@ -174,16 +174,29 @@ async function webBook(repo, ctx, input, options, canary) {
   // web story has a valid empty film scope, but bookFilm can return unavailable.
   let catalog;
   let fullProjectAvailable = false;
+  let fullFilm = null;
   if (!reading) {
     const context = await read({ op: "sendContext" });
     requireValid(context.linked === true && context.ref === id);
     catalog = { versions: context.scopes?.films };
     fullProjectAvailable = context.fullProjectAvailable === true;
   } else {
-    catalog = ids.some((key) => key.startsWith("chapter-film-"))
-      ? await film()
-      : { versions: [] };
     fullProjectAvailable = ids.includes("chapter-full-project");
+    if (ids.some((key) => key.startsWith("chapter-film-"))) {
+      catalog = await film();
+    } else if (fullProjectAvailable) {
+      catalog = { versions: [] };
+      try {
+        const latest = await film();
+        if (latest?.film && /^https:\/\//.test(latest.film.url || "")) {
+          fullFilm = latest.film;
+        }
+      } catch {
+        // 文本工程或暂无成片时照常返回完整工程共创入口。
+      }
+    } else {
+      catalog = { versions: [] };
+    }
   }
   requireValid(Array.isArray(catalog.versions));
   const versions = new Map();
@@ -206,7 +219,12 @@ async function webBook(repo, ctx, input, options, canary) {
   const draft = { title, chapters, ...core.flatten(chapters) };
   core.validateDraft(draft, story);
   const fullEntry = fullProjectAvailable && !copy
-    ? [{ id: "chapter-full-project", title: "完整工程共创（含分镜、素材与时间线）", content: [], memoryIds: [] }]
+    ? [{
+        id: "chapter-full-project",
+        title: "完整工程共创（含分镜、素材与时间线）",
+        content: [{ text: "已获得完整工程共创权限。可直接观看成片，或在电脑网页端登录拾光家忆逐镜编辑分镜、音轨与字幕并寄回。" }],
+        memoryIds: [],
+      }]
     : [];
   if (!copy) draft.chapters = [...chapters, ...versions.values(), ...fullEntry];
   const revisionId = "revision-web-" + hash(JSON.stringify([id, title, rows]));
@@ -249,6 +267,10 @@ async function webBook(repo, ctx, input, options, canary) {
     },
     async attachFilms(result) {
       for (const chapter of result.chapters) {
+        if (chapter.id === "chapter-full-project" && fullFilm) {
+          chapter.filmUrl = fullFilm.url;
+          continue;
+        }
         if (!versions.has(chapter.id)) continue;
         const stamp = Number(chapter.id.slice("chapter-film-".length));
         const selected =

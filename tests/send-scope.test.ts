@@ -452,3 +452,58 @@ test('完整工程共创：主动勾选后可直接生成微信邀请卡片（ch
     assert.equal(p.data.inviteSelectionReady, false);
   });
 });
+
+test('私发完整工程共创：接受邀请即自动加入并同步 full，sharedRead 附带最新可播放成片且无成片也不失败', async () => {
+  const { fixture } = require('./helpers/story-access-fixture');
+  const { createStoryService } = require('../cloudfunctions/storyBooks/service');
+  const storyId = 'story-web-9-' + 'c'.repeat(32);
+  const runCase = async (filmResult: () => Promise<any>) => {
+    const { repo, account } = fixture();
+    account('owner');
+    account('friend');
+    account('other');
+    const synced: any[] = [];
+    const service = createStoryService(repo, {
+      accessEnabled: true,
+      rulesReady: true,
+      invitationsEnabled: true,
+      copyReceiveEnabled: true,
+      bootstrapAppId: 'wx-original',
+      sharedReadFamilyIds: ['family_owner'],
+      approveChapterText: async () => true,
+      webRead: async (_ctx: any, cmd: any) => cmd.op === 'sendContext'
+        ? { status: 'ok', linked: true, ref: storyId, fullProjectAvailable: true, scopes: { films: [{ createdAt: AT1, durationSec: 99 }] } }
+        : { status: 'ok', title: '满城', chapters: [{ id: 1, title: '第一章', version: 1 }] },
+      webFilm: filmResult,
+      syncCollaboration: async (_ctx: any, input: any) => { synced.push(input); return { status: 'ok', state: 'active' }; },
+    });
+    const call = (who: string, action: string, data: any = {}) =>
+      service({ APPID: 'wx-original', OPENID: who }, { action, ...data });
+    const created = await call('owner', 'inviteCreate', {
+      familyId: 'family_owner', storyId, chapterIds: ['chapter-full-project'],
+      permissions: { read: true, copy: true }, inviteeName: 'Jane', relation: '朋友',
+    });
+    const accepted = await call('friend', 'inviteAccept', { token: created.token });
+    assert.equal(accepted.status, 'approved');
+    assert.equal(accepted.verificationCode, '');
+    await assert.rejects(call('other', 'inviteAccept', { token: created.token }), { code: 'STORY_FORBIDDEN' });
+    assert.equal(synced.length, 1);
+    assert.equal(synced[0].scopeKind, 'full');
+    assert.equal('chapterIds' in synced[0], false);
+    assert.equal('filmExportedAts' in synced[0], false);
+    return call('friend', 'sharedRead', { familyId: 'family_owner', storyId });
+  };
+
+  const withFilm = await runCase(async () => ({
+    versions: [{ createdAt: AT1, durationSec: 99 }],
+    film: { exportedAt: AT1, url: 'https://test.invalid/mancheng-99s.mp4' },
+  }));
+  assert.equal(withFilm.chapters[0].id, 'chapter-full-project');
+  assert.equal(withFilm.chapters[0].filmUrl, 'https://test.invalid/mancheng-99s.mp4');
+  assert.equal(withFilm.chapters[0].canKeepFilm, undefined);
+  assert.doesNotMatch(JSON.stringify(withFilm.chapters[0].content), /https?:\/\//);
+
+  const withoutFilm = await runCase(async () => { throw new Error('no film'); });
+  assert.equal(withoutFilm.chapters[0].id, 'chapter-full-project');
+  assert.equal(withoutFilm.chapters[0].filmUrl, undefined);
+});

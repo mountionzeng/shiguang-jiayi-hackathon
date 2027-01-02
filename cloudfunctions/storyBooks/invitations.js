@@ -383,7 +383,7 @@ function createInvitationService(repo, options = {}) {
     await assertCurrentIdentity(tx, ctx);
     // 看邀请、接受邀请只凭一份有效邀请通行（邀请所属的主人家庭仍必须在名单里，见下方
     // inv.familyId 检查）。其余动作要求调用者自己在名单里，或已被邀请接纳。
-    const byInvitation = input.action === 'inviteGet' || input.action === 'inviteAccept' || input.action === 'inviteLeave';
+    const byInvitation = input.action === 'inviteGet' || input.action === 'inviteApply' || input.action === 'inviteAccept' || input.action === 'inviteLeave';
     // 扫码落地时只带着短 scene，尚未持有 token，按邀请本身放行。
     const byScene = input.action === 'inviteSceneResolve';
     const byRelationship = input.action === 'inviteSetPrefs' || input.action === 'inviteLeave';
@@ -771,15 +771,6 @@ function createInvitationService(repo, options = {}) {
       const accountName = rawAccountName && rawAccountName.length <= 30 && !NAME_BAD.test(rawAccountName) ? rawAccountName : '';
       const target = inv.targetMemberId ? await targetMember(tx,inv.familyId,inv.targetMemberId) : undefined;
       if (target?.accountId && target.accountId !== recipient.accountId) fail();
-      if(web && !target?.accountId && !confirming){
-        if(previous)return ownStatus(inv,principalId);
-        if(inv.applicants.length>=8)fail('STORY_INVITE_LIMIT');
-        await rate(tx,principalId,time);
-        inv.applicants.push({id:crypto.randomBytes(12).toString('hex'),principalId,displayName:accountName||DEFAULT_INVITEE,
-          verificationCode:crypto.randomBytes(4).toString('hex'),status:'pending'});
-        await tx.set('story_invitations',id,inv);
-        return ownStatus(inv,principalId);
-      }
       const chapters = await currentChapters(tx, story);
       if (inv.chapterIds.some(chapterId => !chapters.some(c => c.id === chapterId))) fail();
       const gid = grantIdFor(inv.familyId, inv.storyId, principalId), earlier = await tx.get('story_grants', gid);
