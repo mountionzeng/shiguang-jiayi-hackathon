@@ -18,6 +18,7 @@ import { shelfStoryLabel, storyShelf } from "../../services/storyShelf";
 import { loadCurrentStoryId, loadCurrentStoryTitle, saveCurrentStoryId, saveCurrentStoryTitle } from "../../services/storySelection";
 import { logLoadError } from "../../services/loadErrorLog";
 import { createStoryBook, ensureStoryBooks } from "../../services/storyBooks";
+import { sharedReadPath, storySharing, visibleSharedBooks, type SharedBook } from "../../services/storySharing";
 
 import { storyCoverApi } from "../../services/storyCoverService";
 import { bookSpineKey, renderBookSpine } from "../../services/bookFrameColor";
@@ -37,6 +38,9 @@ interface StoryRow {
   chapterCount: number;
   manuscriptMemberId: string;
   web?: boolean;
+  shared?: boolean;
+  sharedFamilyId?: string;
+  sharedStoryId?: string;
   updatedAt?: string;
 }
 
@@ -57,11 +61,15 @@ Page({
   longPressedAt: 0,
   webStale: true,
   webSnapshot: undefined as ShelfSnapshot | undefined,
+  sharedStale: true,
+  sharedBooks: [] as SharedBook[],
   onHide() {
     this.spineRefreshId++;
     this.webStale = true;
-    if (this.data.stories.some(row => row.web)) {
-      this.setData({ stories: this.data.stories.filter(row => !row.web) });
+    this.sharedStale = true;
+    this.sharedBooks = [];
+    if (this.data.stories.some(row => row.web || row.shared)) {
+      this.setData({ stories: this.data.stories.filter(row => !row.web && !row.shared) });
     }
   },
   onUnload() { this.spineRefreshId++; },
@@ -90,6 +98,7 @@ Page({
 
   onShow() {
     this.webStale = true;
+    this.sharedStale = true;
     const staged = takeStagedRoomStateForStories();
     // Keep the visible snapshot usable while a return visit refreshes it.
     void this.refresh(staged).then(() => { if (this.openCreateOnShow) { this.openCreateOnShow = false; this.openCreate(); } }).catch((error) => { logLoadError("stories", error); this.setData({ loadError: "故事暂时未加载成功，请重试。" }); });
@@ -104,13 +113,31 @@ Page({
     const shelf = storyShelf(state);
     const covers = new Map((state.stories ?? []).map(story => [story.id, story.coverImageId || ""]));
     const selected = shelf.find(story => story.key === this.data.selectedKey);
-    // Read the web works once per visit; in-page redraws reuse them.
+    // Read web works and accepted shared books concurrently once per visit.
+    const tasks: Array<Promise<void>> = [];
     if (this.webStale) {
-      const { failed, snapshot } = await readAccountShelf(this.webSnapshot);
+      tasks.push(readAccountShelf(this.webSnapshot).then(({ failed, snapshot }) => {
+        if (refreshId !== this.spineRefreshId) return;
+        this.webStale = false;
+        this.webSnapshot = snapshot;
+        this.setData({ webError: failed });
+      }));
+    }
+    if (this.sharedStale) {
+      tasks.push(storySharing.homeFeed().then((feed) => {
+        if (refreshId !== this.spineRefreshId) return;
+        this.sharedBooks = feed.sharedBooks;
+        this.sharedStale = false;
+      }).catch((error) => {
+        if (refreshId !== this.spineRefreshId) return;
+        this.sharedBooks = [];
+        this.sharedStale = false;
+        logLoadError("stories-shared", error);
+      }));
+    }
+    if (tasks.length) {
+      await Promise.all(tasks);
       if (refreshId !== this.spineRefreshId) return;
-      this.webStale = false;
-      this.webSnapshot = snapshot;
-      this.setData({ webError: failed });
     }
     const web = this.webSnapshot?.books ?? [];
     const nativeRows = shelf.map(story => ({
@@ -130,8 +157,15 @@ Page({
         memoryCount: 0, bookTitle: book.title, writingMode: "objective" as const, chapterCount: 0,
         manuscriptMemberId: "", web: true, updatedAt: book.updatedAt,
       }));
+    const sharedRows: StoryRow[] = visibleSharedBooks(this.sharedBooks, state.stories).map(book => ({
+        storyId: "", coverImageId: "", spineArtUrl: "", key: `shared:${book.id}`, title: book.title,
+        label: `${book.ownerName}分享 · ${book.chapterCount} 章`, excerpt: "",
+        memoryCount: 0, bookTitle: book.title, writingMode: "objective" as const, chapterCount: book.chapterCount,
+        manuscriptMemberId: "", shared: true, sharedFamilyId: book.familyId, sharedStoryId: book.storyId,
+        updatedAt: book.updatedAt || "",
+      }));
     this.setData({
-      stories: sortByRecent([...nativeRows, ...webRows], row => row.updatedAt ?? ""),
+      stories: sortByRecent([...nativeRows, ...webRows, ...sharedRows], row => row.updatedAt ?? ""),
       deletedStories: (state.deletedStories ?? []).map((story) => ({
         key: story.key, title: story.title, deletedLabel: deletedLabel(story.deletedAt),
       })),
@@ -171,6 +205,10 @@ Page({
     }
   },
   async openStoryByRow(row: StoryRow) {
+    if (row.shared && row.sharedFamilyId && row.sharedStoryId) {
+      wx.navigateTo({ url: sharedReadPath(row.sharedFamilyId, row.sharedStoryId) });
+      return;
+    }
     if (row.web) { wx.navigateTo({ url: workPath(row.key) }); return; }
     if (row.storyId) { this.openManuscript(row.storyId); return; }
     if (row.manuscriptMemberId) { this.openLegacyManuscript(row.manuscriptMemberId); return; }
@@ -188,6 +226,13 @@ Page({
     const key = event?.currentTarget?.dataset?.key;
     const row = key ? this.data.stories.find(story => story.key === key) : undefined;
     if (!row || this.data.deletingStoryKey) return;
+    if (row.shared) {
+      wx.showActionSheet({
+        itemList: ["打开亲友故事"],
+        success: ({ tapIndex }) => { if (tapIndex === 0) void this.openStoryByRow(row); },
+      });
+      return;
+    }
     const itemList = row.web ? ["打开本书", "查看成片", "删除网页作品"] : ["打开本书", "删除这本书"];
     wx.showActionSheet({
       itemList,
@@ -220,6 +265,7 @@ Page({
     const requestedKey = event?.currentTarget.dataset.key;
     const row = requestedKey ? this.data.stories.find(story => story.key === requestedKey) : undefined;
     if (requestedKey && !row) return Promise.resolve();
+    if (row?.shared) return Promise.resolve();
     const key = row?.key || this.data.selectedKey;
     const title = row?.title || this.data.selectedTitle;
     const displayTitle = row?.bookTitle || this.data.selectedBookTitle || title;

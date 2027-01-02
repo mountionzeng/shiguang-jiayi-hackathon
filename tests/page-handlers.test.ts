@@ -5802,3 +5802,81 @@ test('retained-copy daily question carries storyId, chapterId, chapterTitle and 
  assert.equal(book.data.articleSessionId, '');
  assert.equal(book.data.articleStatus, '已保存到云端 · 已通知原作者');
 });
+
+test('stories shelf displays accepted shared books, deduplicates local copies, blocks deletion, clears on hide, and degrades on feed failure', async context => {
+ const state = createInitialRoomState();
+ state.contributions = [];
+ state.stories = [];
+ const storage = installWxMock(state);
+ context.after(storage.restore);
+
+ const { storySharing, sharedReadPath } = await import('../miniprogram/services/storySharing');
+ const originalFeed = storySharing.homeFeed;
+ let feedResult: () => Promise<{ letters: any[]; sharedBooks: any[] }> = async () => ({
+  letters: [],
+  sharedBooks: [
+   { id: 'fam-owner:story-alpha', familyId: 'fam-owner', storyId: 'story-alpha', title: '验收甲书73', ownerName: '岱', chapterCount: 1, updatedAt: '2027-01-02T15:00:00.000Z', canCopy: false, canEdit: false },
+   { id: 'fam-owner:story-beta', familyId: 'fam-owner', storyId: 'story-beta', title: '验收乙书73', ownerName: '岱', chapterCount: 1, updatedAt: '2027-01-02T14:00:00.000Z', canCopy: false, canEdit: false },
+  ],
+ });
+ storySharing.homeFeed = () => feedResult();
+ context.after(() => { storySharing.homeFeed = originalFeed; });
+
+ const shelf = instantiate(await pageDefinition('stories'));
+ await callPage(shelf, 'refresh');
+
+ const shown = shelf.data.stories as any[];
+ assert.equal(shown.length, 2);
+ assert.equal(shown[0].title, '验收甲书73');
+ assert.equal(shown[0].shared, true);
+ assert.equal(shown[0].label, '岱分享 · 1 章');
+ assert.equal(shown[1].title, '验收乙书73');
+
+ // Opening a shared book navigates to the shared reading page
+ await callPage(shelf, 'openStory', { currentTarget: { dataset: { key: 'shared:fam-owner:story-alpha' } } });
+ assert.equal(last(storage.navigations), sharedReadPath('fam-owner', 'story-alpha'));
+
+ // Shared books cannot be deleted from shelf management, and template hides delete button
+ let modalCalled = false;
+ (wx as any).showModal = () => { modalCalled = true; };
+ await callPage(shelf, 'deleteSelectedStory', { currentTarget: { dataset: { key: 'shared:fam-owner:story-alpha' } } });
+ assert.equal(modalCalled, false);
+ const template = readFileSync('miniprogram/pages/stories/stories.wxml', 'utf8');
+ assert.match(template, /wx:if="\{\{!item\.web && !item\.shared\}\}"/);
+
+ // onHide clears shared rows so stale books never flash across accounts or revocations
+ callPage(shelf, 'onHide');
+ assert.equal((shelf.data.stories as any[]).length, 0);
+ assert.equal(shelf.sharedStale, true);
+
+ // Deduplicate shared book when a non-deleted local copy already references it
+ const withCopy = createInitialRoomState();
+ withCopy.contributions = [];
+ withCopy.stories = [{
+  id: 'story-copy-alpha', title: '验收甲书73（副本）', writingMode: 'objective', memoryIds: [], version: 1,
+  receivedSources: [{ sourceFamilyId: 'fam-owner', sourceStoryId: 'story-alpha', sourceChapterId: 'chapter-1', sourceRevisionId: 'r1' }],
+ }] as any;
+ await callPage(shelf, 'refresh', withCopy);
+ const afterCopy = shelf.data.stories as any[];
+ assert.equal(afterCopy.some(row => row.key === 'shared:fam-owner:story-alpha'), false);
+ assert.equal(afterCopy.some(row => row.key === 'shared:fam-owner:story-beta'), true);
+
+ // Revocation on subsequent visit removes the revoked book
+ callPage(shelf, 'onHide');
+ feedResult = async () => ({
+  letters: [],
+  sharedBooks: [
+   { id: 'fam-owner:story-alpha', familyId: 'fam-owner', storyId: 'story-alpha', title: '验收甲书73', ownerName: '岱', chapterCount: 1, updatedAt: '2027-01-02T15:00:00.000Z', canCopy: false, canEdit: false },
+  ],
+ });
+ await callPage(shelf, 'refresh', state);
+ assert.deepEqual((shelf.data.stories as any[]).map(row => row.key), ['shared:fam-owner:story-alpha']);
+
+ // Feed failure degrades gracefully without breaking own stories
+ callPage(shelf, 'onHide');
+ feedResult = async () => { throw new Error('network down'); };
+ await callPage(shelf, 'refresh', withCopy);
+ assert.equal((shelf.data.stories as any[]).some(row => row.storyId === 'story-copy-alpha'), true);
+ assert.equal((shelf.data.stories as any[]).some(row => row.shared), false);
+ assert.equal(shelf.data.loadError, '');
+});

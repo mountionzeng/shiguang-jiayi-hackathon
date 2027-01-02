@@ -117,6 +117,19 @@ export interface SharedBook {
   canCopy: boolean;
   canEdit: boolean;
 }
+export function visibleSharedBooks(
+  books: SharedBook[],
+  stories?: Array<{ deletedAt?: string; receivedSources?: Array<{ sourceFamilyId?: string; sourceStoryId?: string }> }>,
+): SharedBook[] {
+  const copied = new Set<string>();
+  for (const story of stories ?? []) {
+    if (story.deletedAt) continue;
+    for (const src of story.receivedSources ?? []) {
+      if (src.sourceFamilyId && src.sourceStoryId) copied.add(`${src.sourceFamilyId}:${src.sourceStoryId}`);
+    }
+  }
+  return copied.size ? books.filter(book => !copied.has(book.id)) : books;
+}
 export interface SharedExcerptInput {storyId:string;revisionId:string;expectedVersion:number;chapterId:string;text:string;recipientMemberIds:string[];requestId:string}
 export const sharingHome = {title:'拾光家忆｜把重要的故事慢慢写下来',path:'/pages/index/index',imageUrl:'/assets/illustrations/story-book-cover.png'};
 export const invitationPath = (token:string) => '/packages/story-sharing/pages/invite/index?token='+encodeURIComponent(token);
