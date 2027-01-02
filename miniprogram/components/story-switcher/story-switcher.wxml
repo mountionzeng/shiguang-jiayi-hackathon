@@ -81,89 +81,101 @@
   role="dialog"
   aria-label="选择记录方式，点空白处关闭"
 >
-  <view class="capture-heading">
-    <view class="capture-title {{memoirOpen ? 'serif' : 'typewriter'}}">{{memoirOpen ? '想起了哪一段？' : '这次想留下什么？'}}</view>
-    <view wx:if="{{!memoirOpen}}" class="capture-hint">发张照片、一段文字或录音，小忆帮你读一读、理一理</view>
-  </view>
+  <view class="capture-panel" catchtap="keepChooserOpen">
+    <view class="capture-heading">
+      <view class="capture-title {{memoirOpen ? 'serif' : 'typewriter'}}">{{memoirOpen ? '想起了哪一段？' : '这次想留下什么？'}}</view>
+      <view wx:if="{{!memoirOpen}}" class="capture-hint">记下当下的想法，或翻开过往的记忆接着写</view>
+    </view>
 
-  <!-- 回忆录：先挑一段已经讲过的，再接着聊 -->
-  <scroll-view class="capture-recall" scroll-y wx:if="{{memoirOpen}}">
-    <view class="capture-memory-stack">
+    <!-- 回忆录：先挑一段已经讲过的，再接着聊 -->
+    <scroll-view class="capture-recall" scroll-y wx:if="{{memoirOpen}}">
+      <view class="capture-memory-stack">
+        <button
+          class="capture-memory {{index % 2 === 1 ? 'capture-memory-even' : ''}} {{index % 3 === 2 ? 'capture-memory-third' : ''}}"
+          wx:for="{{recent}}"
+          wx:key="id"
+          data-id="{{item.id}}"
+          data-title="{{item.storyTitle}}"
+          catchtap="continueMemory"
+          hover-class="capture-memory-pressed"
+          aria-label="接着聊{{item.title}}"
+        >
+          <image
+            class="capture-memory-paper"
+            src="/assets/illustrations/memory-recall-sheet.png"
+            mode="scaleToFill"
+            aria-hidden="true"
+          ></image>
+          <view class="capture-memory-index">{{index + 1 < 10 ? '0' : ''}}{{index + 1}}</view>
+          <view class="capture-memory-copy">
+            <view class="capture-memory-title serif">{{item.title}}</view>
+            <view class="capture-memory-excerpt">{{item.excerpt}}</view>
+            <view class="capture-memory-meta">{{item.storyLabel}}</view>
+          </view>
+          <view class="capture-memory-next">接着聊 <text class="capture-memory-next-arrow" aria-hidden="true">›</text></view>
+        </button>
+
+        <view class="capture-empty" wx:if="{{recentError}}">{{recentError}}</view>
+        <view class="capture-empty" wx:elif="{{!recentLoaded}}">正在找你讲过的回忆…</view>
+        <view class="capture-empty" wx:elif="{{!recent.length}}">还没有留过往事，先去「随手记」记下第一段，以后都会汇进回忆录。</view>
+
+        <button
+          class="capture-all"
+          catchtap="openAllMemories"
+          hover-class="capture-all-pressed"
+          aria-label="从全部回忆里挑一段"
+        >
+          <view class="capture-all-icon" aria-hidden="true"><view class="capture-all-icon-sheet capture-all-icon-sheet-back"></view><view class="capture-all-icon-sheet capture-all-icon-sheet-front"></view></view>
+          <view class="capture-all-copy"><text class="capture-all-title">全部回忆</text><text class="capture-all-description">从所有回忆里挑一段</text></view>
+          <text class="capture-all-arrow" aria-hidden="true">›</text>
+        </button>
+      </view>
+    </scroll-view>
+
+    <view class="capture-options" wx:else>
       <button
-        class="capture-memory {{index % 2 === 1 ? 'capture-memory-even' : ''}} {{index % 3 === 2 ? 'capture-memory-third' : ''}}"
-        wx:for="{{recent}}"
-        wx:key="id"
-        data-id="{{item.id}}"
-        data-title="{{item.storyTitle}}"
-        catchtap="continueMemory"
-        hover-class="capture-memory-pressed"
-        aria-label="接着聊{{item.title}}"
+        class="capture-choice capture-choice-note"
+        bindtap="startQuickNote"
+        hover-class="none"
+        aria-label="随手记，记下当下想法，发照片、语音或几句话立刻保存"
       >
-        <image
-          class="capture-memory-paper"
-          src="/assets/illustrations/memory-recall-sheet.png"
-          mode="scaleToFill"
-          aria-hidden="true"
-        ></image>
-        <view class="capture-memory-index">{{index + 1 < 10 ? '0' : ''}}{{index + 1}}</view>
-        <view class="capture-memory-copy">
-          <view class="capture-memory-title serif">{{item.title}}</view>
-          <view class="capture-memory-excerpt">{{item.excerpt}}</view>
-          <view class="capture-memory-meta">{{item.storyLabel}}</view>
+        <view class="capture-art-stage" aria-hidden="true">
+          <image
+            class="capture-art capture-art-note"
+            src="/assets/illustrations/capture-note-paper.png"
+            mode="aspectFit"
+            aria-hidden="true"
+          ></image>
         </view>
-        <view class="capture-memory-next">接着聊 <text class="capture-memory-next-arrow" aria-hidden="true">›</text></view>
+        <view class="capture-copy">
+          <view class="capture-choice-title typewriter">随手记</view>
+          <view class="capture-choice-role">记当下想法</view>
+          <view class="capture-choice-desc">发照片、语音或几句话，立刻留下来</view>
+          <view class="capture-choice-action">立即开始 ›</view>
+        </view>
       </button>
 
-      <view class="capture-empty" wx:if="{{recentError}}">{{recentError}}</view>
-      <view class="capture-empty" wx:elif="{{!recentLoaded}}">正在找你讲过的回忆…</view>
-      <view class="capture-empty" wx:elif="{{!recent.length}}">暂未找到可以接着聊的个人回忆。</view>
-
       <button
-        class="capture-all"
-        catchtap="openAllMemories"
-        hover-class="capture-all-pressed"
-        aria-label="从全部回忆里挑一段"
+        class="capture-choice capture-choice-memoir"
+        bindtap="openMemoir"
+        hover-class="none"
+        aria-label="回忆录，汇集往日记忆，挑一段聊过的往事接着写成书"
       >
-        <view class="capture-all-icon" aria-hidden="true"><view class="capture-all-icon-sheet capture-all-icon-sheet-back"></view><view class="capture-all-icon-sheet capture-all-icon-sheet-front"></view></view>
-        <view class="capture-all-copy"><text class="capture-all-title">全部回忆</text><text class="capture-all-description">从所有回忆里挑一段</text></view>
-        <text class="capture-all-arrow" aria-hidden="true">›</text>
+        <view class="capture-art-stage" aria-hidden="true">
+          <image
+            class="capture-art capture-art-memoir"
+            src="/assets/illustrations/capture-memoir-book.png"
+            mode="aspectFit"
+            aria-hidden="true"
+          ></image>
+        </view>
+        <view class="capture-copy">
+          <view class="capture-choice-title typewriter">回忆录</view>
+          <view class="capture-choice-role">汇集往日记忆</view>
+          <view class="capture-choice-desc">挑一段记过的往事，接着聊成书</view>
+          <view class="capture-choice-action">翻看往事 ›</view>
+        </view>
       </button>
     </view>
-  </scroll-view>
-
-  <view class="capture-options" wx:else catchtap="keepChooserOpen">
-    <button
-      class="capture-choice capture-choice-note"
-      bindtap="startQuickNote"
-      hover-class="none"
-      aria-label="随手记，发图片、一段文字或录音让小忆整理"
-    >
-      <image
-        class="capture-art capture-art-note"
-        src="/assets/illustrations/capture-note-paper.png"
-        mode="aspectFit"
-        aria-hidden="true"
-      ></image>
-      <view class="capture-copy capture-copy-note">
-        <view class="capture-choice-title typewriter">随手记</view>
-      </view>
-    </button>
-
-    <button
-      class="capture-choice capture-choice-memoir"
-      bindtap="openMemoir"
-      hover-class="none"
-      aria-label="回忆录，挑一段接着聊"
-    >
-      <image
-        class="capture-art capture-art-memoir"
-        src="/assets/illustrations/capture-memoir-book.png"
-        mode="aspectFit"
-        aria-hidden="true"
-      ></image>
-      <view class="capture-copy capture-copy-memoir">
-        <view class="capture-choice-title typewriter">回忆录</view>
-      </view>
-    </button>
   </view>
 </view>
