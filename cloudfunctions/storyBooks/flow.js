@@ -7,7 +7,10 @@ const { measurePerformance } = require('./performance');
 const { ownNamesByAccount } = require('./displayNames');
 const { assertLegacyWritable, protocolError } = require('./provenance');
 const {getMemory}=require('./memoryExports');
+const { resolveBookProfile, collectBookMemberIds, authorizedCopySourcePeople } = require('./bookPeople');
+const { webId } = require('./webBook');
 const docId = (familyId,id) => familyId+'_'+id;
+const memberIdFor = invitationId => 'wx_' + String(invitationId || '').slice(0, 24);
 const MIGRATION_BATCH_SIZE=80;
 const memberForClient = member => ({
   id:member.memberId || member.id,
@@ -135,7 +138,82 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     });
     return {ok:true,memberId:id};
   }
+  async function bookPersonUpdate(ctx,event) {
+    const id=memberId(event.memberId),name=memberText(event.name,'名字',{required:true}),relation=memberText(event.relation,'关系') || '家人';
+    const rawStoryId = typeof event.storyId === 'string' ? event.storyId.trim() : '';
+    if(!rawStoryId || !core.STORY_ID.test(rawStoryId))memberError('STORY_NOT_FOUND','故事编号无效');
+    if(webId.test(rawStoryId)) {
+      const avatarText = Array.from(name)[0] || '忆';
+      await repo.transaction(async tx=>{
+        const storedMember=await tx.get('family_members',docId(ctx.familyId,id));
+        if(!storedMember || storedMember.familyId!==ctx.familyId || storedMemberId(storedMember)!==id || storedMember.deletedAt)memberError('MEMBER_NOT_FOUND','没有找到这个人，请刷新后重试');
+        const directory=await tx.get('story_invite_indexes',docId(ctx.familyId,rawStoryId));
+        const invIds=Array.isArray(directory?.ids)?directory.ids:[];
+        const entries=[];
+        for(const invId of invIds) {
+          const inv=await tx.get('story_invitations',invId);
+          if(!inv || inv.familyId!==ctx.familyId || inv.storyId!==rawStoryId || inv.status==='revoked')continue;
+          const linkedId=inv.targetMemberId || (inv.status==='approved' ? memberIdFor(invId) : '');
+          entries.push({invId,inv,linkedId});
+        }
+        const matched=entries.filter(item=>item.linkedId===id);
+        if(!matched.length && storedMember.role!=='owner')memberError('MEMBER_NOT_FOUND','这个人尚未关联到这本书');
+        const duplicate=entries.find(item=>item.linkedId!==id && (item.inv.bookProfile?.name || item.inv.inviteeName)===name);
+        if(duplicate)memberError('MEMBER_CONFLICT','这本书的人物名单里已经有这个名字');
+        const bookProfile={name,relation,avatarText};
+        for(const item of matched) {
+          await tx.set('story_invitations',item.invId,{...item.inv,inviteeName:name,relation,bookProfile});
+        }
+      });
+      return {ok:true,memberId:id,storyId:rawStoryId};
+    }
+    const [story,members,directory]=await Promise.all([
+      repo.get('stories',docId(ctx.familyId,rawStoryId)),
+      repo.all('family_members',ctx.familyId),
+      repo.get('story_invite_indexes',docId(ctx.familyId,rawStoryId)),
+    ]);
+    if(!story || story.familyId!==ctx.familyId || story.deletedAt)memberError('STORY_NOT_FOUND','没有找到这本故事');
+    if(story.sourcePolicyRequired===true)memberError('STORY_FORBIDDEN','这份副本的人物资料不可直接编辑');
+    const member=members.find(item=>storedMemberId(item)===id);
+    if(!member)memberError('MEMBER_NOT_FOUND','没有找到这个人，请刷新后重试');
+    if(member.deletedAt)memberError('MEMBER_DELETED','这个人在「最近删除」里，请先恢复');
+    const invIds=Array.isArray(directory?.ids)?directory.ids:[];
+    const linkedInvitations=[];
+    for(const invId of invIds) {
+      const inv=await repo.get('story_invitations',invId);
+      if(!inv || inv.familyId!==ctx.familyId || inv.storyId!==rawStoryId || inv.status==='revoked')continue;
+      linkedInvitations.push({
+        memberId:inv.targetMemberId || (inv.status==='approved' ? memberIdFor(invId) : ''),
+        bookProfile:inv.bookProfile,
+      });
+    }
+    const bookIds=await collectBookMemberIds(repo,story,linkedInvitations);
+    if(member.role==='owner')bookIds.add(id);
+    if(!bookIds.has(id))memberError('MEMBER_NOT_FOUND','这个人尚未关联到这本书，请先邀请后再编辑资料');
+    const duplicate=members.find(item=>!item.deletedAt && storedMemberId(item)!==id && bookIds.has(storedMemberId(item)) &&
+      resolveBookProfile(story,item,linkedInvitations).name===name);
+    if(duplicate)memberError('MEMBER_CONFLICT','这本书的人物名单里已经有这个名字');
+    const avatarText=Array.from(name)[0] || '忆';
+    await repo.transaction(async tx=>{
+      const storedStory=await tx.get('stories',docId(ctx.familyId,rawStoryId));
+      const storedMember=await tx.get('family_members',docId(ctx.familyId,id));
+      if(!storedStory || storedStory.familyId!==ctx.familyId || storedStory.deletedAt)memberError('STORY_NOT_FOUND','没有找到这本故事');
+      if(storedStory.sourcePolicyRequired===true)memberError('STORY_FORBIDDEN','这份副本的人物资料不可直接编辑');
+      if(!storedMember || storedMember.familyId!==ctx.familyId || storedMemberId(storedMember)!==id || storedMember.deletedAt)memberError('MEMBER_CONFLICT','人物资料已变化，请刷新后重试');
+      const nextProfiles={...(storedStory.peopleProfiles || {}),[id]:{name,relation,avatarText}};
+      await tx.set('stories',docId(ctx.familyId,rawStoryId),{...storedStory,peopleProfiles:nextProfiles});
+      const storedDir=await tx.get('story_invite_indexes',docId(ctx.familyId,rawStoryId));
+      for(const invId of Array.isArray(storedDir?.ids)?storedDir.ids:[]) {
+        const inv=await tx.get('story_invitations',invId);
+        if(!inv || inv.familyId!==ctx.familyId || inv.storyId!==rawStoryId || inv.status==='revoked')continue;
+        const linkedId=inv.targetMemberId || (inv.status==='approved' ? memberIdFor(invId) : '');
+        if(linkedId===id)await tx.set('story_invitations',invId,{...inv,inviteeName:name,relation});
+      }
+    });
+    return {ok:true,memberId:id,storyId:rawStoryId};
+  }
   async function memberUpdate(ctx,event) {
+    if(event.storyId !== undefined && event.storyId !== '')memberError('INVALID_INPUT','书内人物编辑请使用专用保存接口');
     const id=memberId(event.memberId),name=memberText(event.name,'名字',{required:true}),relation=memberText(event.relation,'关系') || '家人';
     const [family,members]=await Promise.all([
       repo.get('families',ctx.familyId),repo.all('family_members',ctx.familyId),
@@ -388,7 +466,7 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
           const principals=new Set();
           for(const invId of dir.ids) {
             const inv=await repo.get('story_invitations',invId);
-            if(inv?.status==='approved' && inv.recipientPrincipalId && inv.recipientPrincipalId!==skipPrincipal)principals.add(inv.recipientPrincipalId);
+            if(inv?.status==='approved' && inv.familyId===famId && inv.storyId===stId && inv.recipientPrincipalId && inv.recipientPrincipalId!==skipPrincipal)principals.add(inv.recipientPrincipalId);
           }
           return principals.size;
         } catch { return 0; }
@@ -406,64 +484,18 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
           : -1;
         const rev=revIndex>=0 ? manuscriptRevisions[revIndex] : undefined;
         const needsIntro=Boolean(rev?.draft && rev.draft.introduction===undefined);
-        const sources=[...new Map(story.receivedSources
-          .filter(src=>src?.sourceFamilyId && src?.sourceStoryId)
-          .map(src=>[`${src.sourceFamilyId}:${src.sourceStoryId}`,{sourceFamilyId:src.sourceFamilyId,sourceStoryId:src.sourceStoryId}])).values()];
-        if(sources.length!==1)continue;
-        const {sourceFamilyId,sourceStoryId}=sources[0];
-        const chapterIds=[...new Set(story.receivedSources.map(src=>src?.sourceChapterId).filter(Boolean))];
-        if(!chapterIds.length)continue;
         try {
-          const [space,sourceStory,grant]=await Promise.all([
-            repo.get('story_principal_spaces',sourceFamilyId),
-            repo.get('stories',docId(sourceFamilyId,sourceStoryId)),
-            repo.get('story_grants',grantIdFor(sourceFamilyId,sourceStoryId,ctx.principalId)),
-          ]);
-          if(space?.status!=='active' || !sourceStory || sourceStory.deletedAt || !grant)continue;
-          if(!evaluateStoryAccess({principalId:ctx.principalId,ownerPrincipalId:space.principalId,story:sourceStory,grant,action:'read',chapterIds}))continue;
-          const sourceRevId=sourceStory.currentRevisionId || story.receivedSources[0].sourceRevisionId;
-          if(!sourceRevId)continue;
-          const sourceRev=await repo.get('biography_drafts',docId(sourceFamilyId,sourceRevId));
-          const intro=sourceRev?.revision?.draft?.introduction;
+          const info=await authorizedCopySourcePeople(repo,ctx,story);
+          if(!info)continue;
+          const intro=info.sourceRev?.revision?.draft?.introduction;
           if(needsIntro && typeof intro==='string' && intro.trim()) {
             if(!clonedRevs){manuscriptRevisions=manuscriptRevisions.slice();clonedRevs=true;}
             manuscriptRevisions[revIndex]={...rev,draft:{...rev.draft,introduction:intro}};
           }
-          const allowedChapters=new Set(chapterIds);
-          const srcMemIds=[...new Set((sourceRev?.revision?.draft?.chapters || [])
-            .filter(chapter=>allowedChapters.has(chapter?.id))
-            .flatMap(chapter=>Array.isArray(chapter?.memoryIds) ? chapter.memoryIds : [])
-            .filter(id=>typeof id==='string' && id))].slice(0,30);
-          const [srcMembers,srcMemories,joined]=await Promise.all([
-            repo.all('family_members',sourceFamilyId),
-            srcMemIds.length ? Promise.all(srcMemIds.map(id=>repo.get('memories',docId(sourceFamilyId,id)))) : [],
-            countApproved(sourceFamilyId,sourceStoryId,space.principalId),
-          ]);
-          const peopleIds=new Set(Array.isArray(sourceStory.protagonistMemberIds) ? sourceStory.protagonistMemberIds : []);
-          for(const memory of srcMemories) {
-            if(!memory || memory.deletedAt)continue;
-            for(const id of Array.isArray(memory.relatedMemberIds) ? memory.relatedMemberIds : [])peopleIds.add(id);
-          }
-          const seen=new Set();
-          const sourcePeople=[];
-          const ownerMember=(Array.isArray(srcMembers) ? srcMembers : []).find(member=>member && !member.deletedAt && member.role==='owner');
-          if(ownerMember?.name) {
-            const ownerName=String(ownerMember.name).trim();
-            if(ownerName) {
-              seen.add(ownerName);
-              sourcePeople.push({name:ownerName,relation:'原作者',avatarText:ownerMember.avatarText || Array.from(ownerName)[0] || '作'});
-            }
-          }
-          for(const member of (Array.isArray(srcMembers) ? srcMembers : [])) {
-            if(!member || member.deletedAt || !peopleIds.has(storedMemberId(member)))continue;
-            const name=String(member.name || '').trim();
-            if(!name || seen.has(name))continue;
-            seen.add(name);
-            sourcePeople.push({name,relation:String(member.relation || ''),avatarText:member.avatarText || Array.from(name)[0] || '忆'});
-          }
+          const joined=await countApproved(info.sourceFamilyId,info.sourceStoryId,info.space.principalId);
           setStoryField(storyIndex,{
             participantCount:Math.max(2,1+joined),
-            ...(sourcePeople.length ? {sourcePeopleCount:sourcePeople.length,sourcePeople} : {}),
+            ...(info.sourcePeople.length ? {sourcePeopleCount:info.sourcePeople.length,sourcePeople:info.sourcePeople} : {}),
           });
         } catch {
           // Read-only enrichment must never block loading the owner's room state.
@@ -775,6 +807,6 @@ function createHandlers(repo, {migrationReady = false, migrationFamilyIds = null
     if(!Array.isArray(requested) || requested.some(id=>!story.memoryIds.includes(id)))throw new Error('不能引用其他故事的记忆');
     return {story,draft:core.current(loaded,story.id).draft,memories:loaded.contributions.filter(m=>requested.includes(m.id) && !m.deletedAt && m.scope==='personal'),fingerprint:core.fingerprint(loaded,story.id)};
   }
-  return {state,command,migrate,aiContext,memberAdd,memberUpdate,memberDelete,memberRestore,roomProfileUpdate};
+  return {state,command,migrate,aiContext,memberAdd,memberUpdate,bookPersonUpdate,memberDelete,memberRestore,roomProfileUpdate};
 }
 module.exports={createHandlers};

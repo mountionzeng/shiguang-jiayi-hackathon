@@ -16,7 +16,9 @@ async function prepareInvitation(repo, ctx, event, invitations, options) {
     {approve:options.approveShareCard,sign:options.signMedia});
   const descriptor=material.descriptor;
   const invitation=await invitations(ctx,{action:'inviteCreate',renewPending:true,resendAccepted:true,familyId:ctx.familyId,storyId:descriptor.storyId,
-    chapterIds:descriptor.chapters.map(c=>c.id),permissions:{read:true,copy:true,edit:false,forward:false},inviteeName:event.inviteeName},
+    chapterIds:descriptor.chapters.map(c=>c.id),permissions:{read:true,copy:true,edit:false,forward:false},inviteeName:event.inviteeName,
+    ...(event.relation !== undefined ? {relation:event.relation} : {}),
+    ...(event.targetMemberId !== undefined ? {targetMemberId:event.targetMemberId} : {})},
   async (tx,story)=>{
     await verifyAccount(tx);
     if (story.currentRevisionId!==descriptor.revisionId || story.version!==descriptor.storyVersion)

@@ -6,7 +6,7 @@ export function createStoryCaller(unavailable: string, failure: string) {
     if (!wx.cloud) throw new Error(unavailable);
     const request = async () => {
       const response = await wx.cloud.callFunction({ name: 'storyBooks', data: { ...data, action } });
-      return response.result as { error?: string; code?: string; message?: string } | undefined;
+      return response.result as { error?: string; code?: string; message?: string; candidates?: unknown[] } | undefined;
     };
     let result = await request();
     // A share link can be the first entry into the app, bypassing home login.
@@ -17,7 +17,10 @@ export function createStoryCaller(unavailable: string, failure: string) {
       result = await request();
     }
     if (!result || typeof result !== 'object' || Array.isArray(result) || result.error) {
-      throw Object.assign(new Error(result?.message || failure), { code: result?.code });
+      throw Object.assign(new Error(result?.message || failure), {
+        code: result?.code,
+        ...(Array.isArray(result?.candidates) ? { candidates: result.candidates } : {}),
+      });
     }
     return result as T;
   };

@@ -364,6 +364,7 @@ function createStoryService(repo, options = {}) {
     else if (action === 'context') result = await handlers.aiContext(ctx, event);
     else if (action === 'memberAdd') result = await handlers.memberAdd(ctx, event);
     else if (action === 'memberUpdate') result = await handlers.memberUpdate(ctx, event);
+    else if (action === 'bookPersonUpdate') result = await handlers.bookPersonUpdate(ctx, event);
     else if (action === 'memberDelete') result = await handlers.memberDelete(ctx, event);
     else if (action === 'memberRestore') result = await handlers.memberRestore(ctx, event);
     else if (action === 'roomProfileUpdate') result = await handlers.roomProfileUpdate(ctx, event);

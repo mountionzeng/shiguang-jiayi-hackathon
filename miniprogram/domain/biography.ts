@@ -311,7 +311,9 @@ export interface Story {
   /** Read-only source people metadata enriched for authorized retained copies. */
   participantCount?: number;
   sourcePeopleCount?: number;
-  sourcePeople?: Array<{ name: string; relation: string; avatarText: string }>;
+  sourcePeople?: Array<{ name: string; relation: string; avatarText: string; roleType?: "author" | "story" }>;
+  /** Book-scoped display profiles keyed by memberId; overrides global directory names in this book only. */
+  peopleProfiles?: Record<string, { name: string; relation: string; avatarText: string }>;
   id: string;
   familyId: string;
   /** 同一账号内不重名（去掉首尾空格后比较，不含已删除的故事）。 */

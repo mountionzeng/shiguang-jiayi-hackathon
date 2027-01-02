@@ -22,6 +22,20 @@
         <text class="chevron">›</text>
       </button>
     </view>
+    <view class="people-list" wx:if="{{storyRows.length}}">
+      <view class="caption">故事人物</view>
+      <block wx:for="{{storyRows}}" wx:key="key">
+        <button wx:if="{{!isCopyView}}" class="person-row" data-key="{{item.key}}" bindtap="openPerson" disabled="{{!ready || busy}}" aria-label="{{item.name}}，{{item.label}}，查看资料与邀请">
+          <view class="person-avatar serif">{{item.avatar}}</view>
+          <view class="person-copy"><view class="person-name serif">{{item.name}}<text class="person-relation">{{item.relation}}</text></view><view class="caption">{{item.label}}</view></view>
+          <text class="chevron">›</text>
+        </button>
+        <view wx:else class="person-row person-row--flat">
+          <view class="person-avatar serif">{{item.avatar}}</view>
+          <view class="person-copy"><view class="person-name serif">{{item.name}}<text class="person-relation">{{item.relation}}</text></view><view class="caption">{{item.label}}</view></view>
+        </view>
+      </block>
+    </view>
     <view class="people-list" wx:if="{{webRows.length}}">
       <view class="caption">网页上的协作者</view>
       <!--
@@ -41,14 +55,6 @@
       </block>
       <view class="caption">对得上身份的点开就能看更新、缩小范围或移除；身份暂时对不上的只显示，等对方登录网页后即可管理。</view>
     </view>
-    <view class="people-list" wx:if="{{!isCopyView && candidateRows.length}}">
-      <view class="caption">其他亲友（点一下直接邀请）</view>
-      <button class="person-row" wx:for="{{candidateRows}}" wx:key="key" data-key="{{item.key}}" bindtap="openPerson" disabled="{{!ready || busy}}" aria-label="{{item.name}}，{{item.label}}，直接邀请">
-        <view class="person-avatar serif">{{item.avatar}}</view>
-        <view class="person-copy"><view class="person-name serif">{{item.name}}<text class="person-relation">{{item.relation}}</text></view><view class="caption">{{item.label}}</view></view>
-        <text class="chevron">›</text>
-      </button>
-    </view>
     <view class="empty intro" wx:if="{{ready && !people.length && !webRows.length}}">这本书还没有关联的人物。可以先邀请一位家人或朋友。</view>
     <button wx:if="{{!isCopyView}}" class="primary" bindtap="addPerson" disabled="{{!ready || loading || busy}}">邀请一位亲友</button>
     <view class="caption">{{isCopyView ? '点原作者可调整你们之间的推送与接收提醒，或退出这本书的协作。' : '出现在故事里，不代表能读原稿。只有本人接受邀请后，选中的章节才会开放。'}}</view>
@@ -61,10 +67,10 @@
       <picker wx:if="{{isNew && candidates.length}}" range="{{candidates}}" range-key="name" bindchange="chooseExisting" disabled="{{busy}}"><view class="text-action existing-choice">从已有的人物中选择 ›</view></picker>
       <label class="field-label">{{isNew ? '称呼（选填，留空将在对方打开后自动同步）' : '称呼'}}<input class="name-input" value="{{name}}" bindinput="enterName" maxlength="12" disabled="{{busy}}" placeholder="{{isNew ? '可不填，对方打开后自动更新' : '例如：小岚'}}"/></label>
       <label class="field-label">关系<input class="name-input" value="{{relation}}" bindinput="enterRelation" maxlength="12" disabled="{{busy}}" placeholder="例如：朋友"/></label>
-      <view class="caption" wx:if="{{!isNew}}">这份人物资料在你的其他故事中也会同步更新，已有授权不变。</view>
+      <view class="caption" wx:if="{{!isNew}}">只修改在本书中的称呼和关系，不影响其他故事和已有授权。</view>
       <button wx:if="{{!isNew}}" class="primary" bindtap="savePerson" loading="{{busy}}" disabled="{{busy}}">保存人物资料</button>
     </block>
-    <view wx:else class="person-summary"><text class="intro">{{relation || '家人'}}{{isOwner ? ' · 主笔' : ''}}{{webCollaborating ? ' · 网页已协作' : ''}}</text><button wx:if="{{!isCopyView && memberId}}" class="text-action" bindtap="editPerson" disabled="{{busy}}">编辑资料</button></view>
+    <view wx:else class="person-summary"><text class="intro">{{relation || '家人'}}{{isOwner ? ' · 主笔' : ''}}{{webCollaborating ? ' · 网页已协作' : ''}}</text><button wx:if="{{canEditPerson}}" class="text-action" bindtap="editPerson" disabled="{{busy}}">编辑资料</button></view>
     <!-- 网页协作的最新状态：沿用文字回信那种逐条读的形式，不复制网页复杂时间线。 -->
     <block wx:if="{{webRelation}}">
       <view class="section-head"><view class="section-title serif">网页上的协作</view></view>

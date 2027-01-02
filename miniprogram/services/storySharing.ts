@@ -8,7 +8,29 @@ export interface Invitation { returnedFilm?:string; requireApproval?:boolean; in
   /** 网页侧已有协作关系时的展示状态；只用于标注，不参与任何权限判断。 */
   webState?:string }
 export interface ManagedStory { story:{id:string;title:string}; chapters:Array<{id:string;title:string}>; invitations:Invitation[] }
-export interface BookPerson { id:string; name:string; relation:string; avatarText:string; isOwner:boolean; bound?:boolean; roleType?:'author'|'reader' }
+export interface BookPerson { id:string; name:string; globalName?:string; relation:string; avatarText:string; isOwner:boolean; bound?:boolean; roleType?:'author'|'reader'|'story' }
+export interface AmbiguousInviteeCandidate { memberId:string; name:string; globalName?:string; relation?:string; inBook?:boolean; bound?:boolean }
+export function describeInviteeCandidate(item:AmbiguousInviteeCandidate):string {
+  const alias=item.globalName && item.globalName!==item.name?`（通讯录：${item.globalName}）`:'';
+  const tags=[item.relation || '家人',item.inBook?'本书人物':'其他书/通讯录',item.bound?'已绑定微信':'未绑定'].join(' · ');
+  return `${item.name}${alias} · ${tags}`;
+}
+export function ambiguousCandidatesOf(error:unknown):AmbiguousInviteeCandidate[]|null {
+  const value=error as {code?:string;candidates?:unknown}|null;
+  if(value?.code!=='STORY_INVITEE_AMBIGUOUS' || !Array.isArray(value.candidates))return null;
+  const list=value.candidates.filter((item):item is AmbiguousInviteeCandidate=>
+    Boolean(item && typeof (item as AmbiguousInviteeCandidate).memberId==='string' && typeof (item as AmbiguousInviteeCandidate).name==='string'));
+  return list.length>1?list:null;
+}
+export function pickAmbiguousCandidate(candidates:AmbiguousInviteeCandidate[]):Promise<AmbiguousInviteeCandidate|undefined> {
+  if(typeof wx?.showActionSheet!=='function' || candidates.length<2)return Promise.resolve(undefined);
+  const items=candidates.slice(0,6);
+  return new Promise(resolve=>wx.showActionSheet({
+    itemList:items.map(describeInviteeCandidate),
+    success:res=>resolve(items[res.tapIndex]),
+    fail:()=>resolve(undefined),
+  }));
+}
 /**
  * 网页侧已经在协作、但本地没有对应邀请的人。
  *
@@ -120,16 +142,18 @@ const inviteCred = (token:string, sceneCode?:string) => sceneCode ? {sceneCode} 
 
 export const storySharing = {
   capabilities:()=>measurePerformance('invite.capabilities',()=>call<{invitations:boolean;sharedEdit:boolean;copy:boolean;familyId?:string;preparedInvitation?:boolean}>('capabilities')),
-  prepare:(selection:import('./bookExport').StoryBookExportSelection,descriptorId:string,expectedAccountScope:string,inviteeName:string)=>
-    measurePerformance('invite.create',()=>call<{token:string;invitationId:string;descriptorId:string;imageUrl:string}>('invitePrepare',{selection:{...selection,descriptorId},expectedAccountScope,inviteeName})),
+  prepare:(selection:import('./bookExport').StoryBookExportSelection,descriptorId:string,expectedAccountScope:string,inviteeName:string,targetMemberId?:string)=>
+    measurePerformance('invite.create',()=>call<{token:string;invitationId:string;descriptorId:string;imageUrl:string;memberId?:string;inviteeName?:string;relation?:string}>('invitePrepare',{selection:{...selection,descriptorId},expectedAccountScope,inviteeName,...(targetMemberId?{targetMemberId}:{})})),
   webCollaborator:(input:WebCollaboratorInput)=>call<WebCollaboratorReply>('webCollaborator',{...input}),
   manage:(familyId:string,storyId:string)=>call<ManagedStory>('inviteManage',{familyId,storyId}),
   people:(storyId:string,familyId?:string)=>measurePerformance('book.people',()=>call<ManagedBookPeople>('inviteManage',{storyId,familyId,includePeople:true})),
-  updatePerson:(memberId:string,name:string,relation:string)=>call<{ok:true}>('memberUpdate',{memberId,name,relation}),
-  invitePerson:(familyId:string,storyId:string,chapterIds:string[],copy:boolean,person:{memberId?:string;name:string;relation:string})=>
-    measurePerformance('invite.create',()=>call<{token:string;invitationId:string}>('inviteCreate',{familyId,storyId,chapterIds,
+  updateBookPerson:(storyId:string,memberId:string,name:string,relation:string)=>call<{ok:true;storyId:string;memberId:string}>('bookPersonUpdate',{storyId,memberId,name,relation}),
+  invitePerson:(familyId:string,storyId:string,chapterIds:string[],copy:boolean,person:{memberId?:string;name:string;relation:string;autoName?:boolean;resolveUniqueByName?:boolean})=>
+    measurePerformance('invite.create',()=>call<{token:string;invitationId:string;memberId?:string;inviteeName?:string;relation?:string}>('inviteCreate',{familyId,storyId,chapterIds,
       permissions:{read:true,forward:false,edit:false,copy},inviteeName:person.name,relation:person.relation || '家人',
-      ...(person.memberId?{targetMemberId:person.memberId}:{})})),
+      ...(person.memberId?{targetMemberId:person.memberId}:{}),
+      ...(person.autoName?{autoName:true}:{}),
+      ...(person.resolveUniqueByName?{resolveUniqueByName:true}:{})})),
   /** 公开邀请（requireApproval）只能由主人发起；私发沿用原有默认。 */
   invitePublic:(familyId:string,storyId:string,chapterIds:string[],copy:boolean,person:{name:string;relation:string})=>
     measurePerformance('invite.create',()=>call<{token:string;invitationId:string;requireApproval:boolean}>('inviteCreate',{familyId,storyId,chapterIds,
@@ -138,7 +162,7 @@ export const storySharing = {
   inviteQrCode:(invitationId:string)=>measurePerformance('invite.qrcode',()=>call<{sceneCode:string;codeBase64:string}>('inviteQrCode',{invitationId})),
   /** 扫码落地：把短 scene 换成真实邀请引用，再由本页按 token 走原有流程。 */
   sceneResolve:(sceneCode:string)=>call<SceneResolution>('inviteSceneResolve',{sceneCode}),
-  create:(familyId:string,storyId:string,chapterIds:string[],forward:boolean,edit=false,copy=false,inviteeName?:string,relation?:string)=>measurePerformance('invite.create',()=>call<{token:string;invitationId:string}>('inviteCreate',{renewPending:true,resendAccepted:true,familyId,storyId,chapterIds,permissions:{read:true,forward,edit,copy},...(inviteeName?{inviteeName}:{}),...(relation?{relation}:{})})),
+  create:(familyId:string,storyId:string,chapterIds:string[],forward:boolean,edit=false,copy=false,inviteeName?:string,relation?:string,targetMemberId?:string)=>measurePerformance('invite.create',()=>call<{token:string;invitationId:string;memberId?:string;inviteeName?:string;relation?:string}>('inviteCreate',{renewPending:true,resendAccepted:true,familyId,storyId,chapterIds,permissions:{read:true,forward,edit,copy},...(inviteeName?{inviteeName}:{}),...(relation?{relation}:{}),...(targetMemberId?{targetMemberId}:{})})),
   status:(token:string,sceneCode?:string)=>call<InviteStatus>('inviteGet',inviteCred(token,sceneCode)),
   accept:(token:string,sceneCode?:string)=>call<InviteStatus>('inviteAccept',inviteCred(token,sceneCode)),
   /** 公开邀请：提交申请进入 pending，等主人核对码放行后才拿到授权。 */

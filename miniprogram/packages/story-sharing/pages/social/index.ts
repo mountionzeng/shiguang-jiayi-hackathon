@@ -5,7 +5,7 @@ import { storyCoverApi, ShareCoverCandidate } from '../../../../services/storyCo
 import { bookExportApi, bookExportSelection, memoryBookExportSelection, BookExportSelection, BookExportDescriptor } from '../../../../services/bookExport';
 import { renderBookImages, removeImageFiles } from '../../services/bookImageRenderer';
 import { ImageLayoutMode, ImageFontSize } from '../../services/bookImageLayout';
-import { sharingHome, storySharing, invitationPath } from '../../../../services/storySharing';
+import { sharingHome, storySharing, ambiguousCandidatesOf, describeInviteeCandidate, pickAmbiguousCandidate, invitationPath } from '../../../../services/storySharing';
 import { memoryExportApi, MemoryExportSource } from '../../../../services/memoryExport';
 
 const saveImageToAlbum = (filePath: string, timeoutMs = 15000) => new Promise<void>((resolve, reject) => {
@@ -55,8 +55,10 @@ Page({
   renderTask: undefined as Promise<string[]> | undefined,
   returningFromCover: false,
   familyShare: undefined as { title: string; imageUrl: string; path: string } | undefined,
+  targetMemberId: '',
   albumSaveTimeoutMs: 15000,
   onLoad(options: { storyId?: string; revisionId?: string; version?: string; memoryId?: string; destination?: string } = {}) {
+    this.targetMemberId = '';
     this.setData({ destination: options.destination === 'family' ? 'family' : 'social' });
     const version = Number(options.version);
     if (options.memoryId) {
@@ -74,6 +76,7 @@ Page({
   },
   onHide() {
     clearTimeout(this.regenerateTimer);
+    this.targetMemberId = '';
     this.hidden = true; this.epoch++; this.editorSeed++; this.snapshot = undefined; this.memorySource = undefined; this.resetImages();
     this.editor?.clear();
     this.editor = undefined;
@@ -323,6 +326,7 @@ Page({
   preparedInvitationAvailable: false,
   enterInviteeName(event: WechatMiniprogram.Input) {
     if (this.data.invitationBusy) return;
+    this.targetMemberId = '';
     this.clearFamilyInvitation();
     this.setData({ inviteeName: event.detail.value });
   },
@@ -353,7 +357,9 @@ Page({
     try {
       if (this.preparedInvitationAvailable && !('memoryId' in selection)) {
         creating = true;
-        const invitation=await storySharing.prepare(selection,descriptor.id,snapshot.accountScope,name);
+        const invitation=this.targetMemberId
+          ? await storySharing.prepare(selection,descriptor.id,snapshot.accountScope,name,this.targetMemberId)
+          : await storySharing.prepare(selection,descriptor.id,snapshot.accountScope,name);
         if (!active()) return;
         if (invitation.descriptorId!==descriptor.id) throw new Error('图文预览已失效，请重新生成。');
         const imageUrl=invitation.imageUrl || sharingHome.imageUrl;
@@ -384,7 +390,9 @@ Page({
       if (material.descriptor.id !== descriptor.id) throw new Error('图文预览已失效，请重新生成。');
       await this.verifySnapshot(snapshot); if (!active()) return;
       creating = true;
-      const invitation = await storySharing.create(caps.familyId, snapshot.storyId, chapterIds, false, false, true, name);
+      const invitation = this.targetMemberId
+        ? await storySharing.create(caps.familyId, snapshot.storyId, chapterIds, false, false, true, name, undefined, this.targetMemberId)
+        : await storySharing.create(caps.familyId, snapshot.storyId, chapterIds, false, false, true, name);
       if (!active()) return;
       const imageUrl = material.coverUrls?.[0] || material.coverUrl || sharingHome.imageUrl;
       this.familyShare = { title: snapshot.title, imageUrl, path: invitationPath(invitation.token) };
@@ -392,7 +400,18 @@ Page({
         familyInviteNotice: '邀请已准备好，24 小时内有效。点下方按钮，在微信里选择这位亲友。' });
       outcome = 'ok';
     } catch (error) {
-      if (!this.hidden && this.epoch === epoch) this.setData({ familyInviteNotice: (error instanceof Error ? error.message : '暂时无法准备邀请。')
+      if (this.hidden || this.epoch !== epoch) return;
+      const ambiguous = ambiguousCandidatesOf(error);
+      if (ambiguous) {
+        this.setData({ familyInviteNotice: error instanceof Error ? error.message : '有不止一位同名亲友，请先选择要发给哪一位。' });
+        const picked = await pickAmbiguousCandidate(ambiguous);
+        if (picked && !this.hidden && this.epoch === epoch) {
+          this.targetMemberId = picked.memberId;
+          this.setData({ familyInviteNotice: `已选定「${describeInviteeCandidate(picked)}」，请再点一次「确认预览，准备邀请」。` });
+        }
+        return;
+      }
+      this.setData({ familyInviteNotice: (error instanceof Error ? error.message : '暂时无法准备邀请。')
         + (creating ? ' 可以直接重试准备邀请。' : '') });
     } finally { finish(outcome); if (!this.hidden && this.epoch === epoch) this.setData({ invitationBusy: false }); }
   },

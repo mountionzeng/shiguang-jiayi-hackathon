@@ -3,9 +3,9 @@ import { deleteMemberRemoteFirst } from "./roomRepository";
 
 function deleteMessage(member: FamilyMember): string {
   if (member.kind === "person") {
-    return `会把「${member.name}」从记忆的「涉及的人」和「谁可以看」里去掉，记忆本身不删。ta 会放进「最近删除」，恢复后这些需要重新设置。`;
+    return `会把「${member.name}」从记忆之家的通讯录及记忆的「涉及的人」「谁可以看」里去掉，记忆本身不删；ta 会放进「最近删除」，恢复后这些需要重新设置。不会自动撤销已授予单本故事书的阅读或共创权限，如需停读请到对应书的「人物」页移除。`;
   }
-  return `「${member.name}」的书稿和所有版本会放进「最近删除」，不再显示，随时可以恢复。书里用到的记忆都还在记忆库里，其他书照样能用。`;
+  return `「${member.name}」的书稿和所有版本会放进「最近删除」，不再显示，随时可以恢复。书里用到的记忆都还在记忆库里，其他书照样能用。不会自动撤销已授予单本故事书的阅读或共创权限，如需停读请到对应书的「人物」页移除。`;
 }
 
 /**

@@ -3,7 +3,7 @@ const { assertCurrentIdentity, assertSpaceOwner, identityError, FAMILY_ID } = re
 const { evaluateStoryAccess, grantIdFor } = require('./access');
 const { ADMISSIONS, isRolledOut, createCanaryGate } = require('./rollout');
 const core = require('./core');
-const { bookPeople } = require('./bookPeople');
+const { bookPeople, resolveBookProfile, authorizedCopySourcePeople } = require('./bookPeople');
 const { ownNamesByPrincipal } = require('./displayNames');
 const { relationshipPrefs, sanitizePrefsPatch, FRIEND_LETTER_INBOX } = require('./updatePrefs');
 const { webCollaborationRequest, webRevokeRequest, webGrantWatermark, inspectWebCollaborators, listWebOnlyCollaborators, webStoryCollaborators } = require('./peopleCollaboration');
@@ -92,6 +92,49 @@ async function targetMember(tx, familyId, memberId) {
   return member;
 }
 const alreadyThere = () => fail('STORY_INVITEE_EXISTS');
+async function findNameCandidates(tx, story, space, family, directoryIds, name) {
+  const byId = new Map();
+  let deletedHolder = false;
+  const addActive = (id, member, bookProf, inBook) => {
+    if (!member || member.familyId !== story.familyId || member.deletedAt) return;
+    if (member.role === 'owner' || member.relation === '自己' || member.accountId === space.accountId) return;
+    if (byId.has(id)) return;
+    byId.set(id, {
+      memberId: id,
+      member,
+      name: bookProf?.name || member.name,
+      globalName: member.name,
+      relation: bookProf?.relation || member.relation || DEFAULT_RELATION,
+      inBook: Boolean(inBook),
+      bound: Boolean(member.accountId),
+    });
+  };
+  for (const [id, profile] of Object.entries(story.peopleProfiles || {})) {
+    if (!profile || profile.name !== name) continue;
+    const member = await tx.get('family_members', `${story.familyId}_${id}`);
+    addActive(id, member, profile, true);
+  }
+  for (const invId of Array.isArray(directoryIds) ? directoryIds : []) {
+    const existing = await tx.get('story_invitations', invId);
+    if (!existing || existing.familyId !== story.familyId || existing.storyId !== story.id || existing.status === 'revoked') continue;
+    if (existing.bookProfile?.name !== name) continue;
+    const linkedId = existing.targetMemberId || (existing.status === 'approved' ? memberIdFor(invId) : '');
+    if (!linkedId || byId.has(linkedId)) continue;
+    const member = await tx.get('family_members', `${story.familyId}_${linkedId}`);
+    addActive(linkedId, member, existing.bookProfile, true);
+  }
+  const claim = family?.memberNameClaims?.[claimKey(name)];
+  if (claim && claim.name === name && claim.memberId) {
+    const holder = await tx.get('family_members', `${story.familyId}_${claim.memberId}`);
+    if (holder?.deletedAt) deletedHolder = true;
+    else if (holder && !byId.has(claim.memberId)) {
+      const bookProf = story.peopleProfiles?.[claim.memberId];
+      const inBook = Boolean(bookProf || (story.protagonistMemberIds || []).includes(claim.memberId) || story.legacy?.memberId === claim.memberId);
+      addActive(claim.memberId, holder, bookProf, inBook);
+    }
+  }
+  return { candidates: [...byId.values()], deletedHolder };
+}
 const ownStatus = (inv, principalId) => {
   const applicant = inv.applicants.find(item => item.principalId === principalId);
   return { status: inv.status === 'revoked' ? 'revoked' : applicant?.status || 'unrequested', expiresAtMs: inv.expiresAtMs,
@@ -450,10 +493,24 @@ function createInvitationService(repo, options = {}) {
             }
           }
           if (!matchedInv) fail();
-          const names = await ownNamesByPrincipal(tx, [srcSpace.principalId, ctx.principalId]);
+          const grant = await tx.get('story_grants', grantIdFor(srcStory.familyId, srcStory.id, ctx.principalId));
+          if (grant?.status !== 'active' || grant.invitationId !== matchedId) fail();
+          const names = await ownNamesByPrincipal(repo, [srcSpace.principalId, ctx.principalId]);
           const ownerName = names.get(srcSpace.principalId) || '原作者';
           const myName = names.get(ctx.principalId) || '我';
           const sides = relationshipPrefs(matchedInv);
+          const copyInfo = await authorizedCopySourcePeople(repo, ctx, copyStory, { serial: true });
+          const storyChars = (copyInfo?.sourcePeople || [])
+            .filter(person => person?.name && person.roleType !== 'author' && person.relation !== '原作者')
+            .map((person, index) => ({
+              id: 'source:' + index,
+              name: person.name,
+              relation: person.relation || '故事人物',
+              avatarText: person.avatarText || Array.from(person.name)[0] || '忆',
+              isOwner: false,
+              bound: false,
+              roleType: 'story',
+            }));
           return {
             isCopyView: true,
             bookPeople: true,
@@ -466,6 +523,7 @@ function createInvitationService(repo, options = {}) {
             people: [
               { id: 'owner', name: myName, relation: '自己', avatarText: Array.from(myName)[0] || '我', isOwner: true, bound: true, roleType: 'author' },
               { id: 'source-owner', name: ownerName, relation: '原作者', avatarText: Array.from(ownerName)[0] || '作', isOwner: false, bound: true, roleType: 'author' },
+              ...storyChars,
             ],
             availablePeople: [],
             invitations: [{
@@ -494,7 +552,7 @@ function createInvitationService(repo, options = {}) {
         if (!owner) fail();
         await assertSpaceOwner(tx, ctx);
         const chapters = story.currentRevisionId ? await currentChapters(tx, story) : [];
-        const invitations = [], webRoster = [];
+        const invitations = [], webRoster = [], bookPeopleInvitations = [];
         for (const id of directory.ids) {
           const inv = await tx.get('story_invitations', id);
           if (!inv || inv.familyId !== story.familyId || inv.storyId !== story.id) fail();
@@ -503,11 +561,14 @@ function createInvitationService(repo, options = {}) {
             webRoster.push({ invitationId: id, recipientPrincipalId: inv.recipientPrincipalId });
           const linkedId = inv.targetMemberId || (inv.status === 'approved' ? memberIdFor(id) : '');
           const linked = linkedId ? await tx.get('family_members', `${story.familyId}_${linkedId}`) : undefined;
+          const profile = linked ? resolveBookProfile(story, linked, [{ ...inv, memberId: linkedId }]) : null;
+          const displayName = profile?.name || inv.bookProfile?.name || inv.inviteeName || DEFAULT_INVITEE;
+          const displayRelation = profile?.relation || inv.bookProfile?.relation || inv.relation || DEFAULT_RELATION;
           const sides = relationshipPrefs(inv);
           const myPrefs = ctx.principalId === inv.ownerPrincipalId ? sides.ownerPrefs
             : ctx.principalId === inv.recipientPrincipalId ? sides.recipientPrefs : null;
-          invitations.push({ invitationId:id, status:inv.status === 'pending' && inv.expiresAtMs <= time ? 'expired' : inv.status,
-            inviteeName:linked?.name || inv.inviteeName || DEFAULT_INVITEE, relation:linked?.relation || inv.relation || DEFAULT_RELATION,
+          const invView = { invitationId:id, status:inv.status === 'pending' && inv.expiresAtMs <= time ? 'expired' : inv.status,
+            inviteeName:displayName, relation:displayRelation,
             ...(linked && !linked.deletedAt ? {memberId:linkedId} : {}),
             expiresAtMs:inv.expiresAtMs, chapterIds:inv.chapterIds, permissions:inv.permissions,
             // 网页那一侧有没有跟上，只有主人需要知道（改权是他做的）。
@@ -519,15 +580,17 @@ function createInvitationService(repo, options = {}) {
               : {}),
             ...(inv.requireApproval === true ? { requireApproval:true } : {}),
             applicants:inv.applicants.map(a=>({applicantId:a.id,displayName:a.displayName,verificationCode:story.webBook?'':a.verificationCode,status:a.status})),
-            ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(linked ? {name:linked.name} : {})} } : {}),
+            ...(inv.status === 'approved' ? { member:{...await memberView(tx, inv, id),...(profile?.name ? {name:profile.name} : {})} } : {}),
             ...(story.webBook && ctx.principalId===inv.ownerPrincipalId && inv.status==='approved' &&
               inv.returnedFilm && sides.ownerPrefs.receive && sides.recipientPrefs.push!=='off'
               ? {returnedFilm:inv.returnedFilm.id} : {}),
-            ...(inv.status === 'approved' && myPrefs ? { myPrefs } : {}) });
+            ...(inv.status === 'approved' && myPrefs ? { myPrefs } : {}) };
+          invitations.push(invView);
+          bookPeopleInvitations.push(inv.bookProfile ? { ...invView, bookProfile: inv.bookProfile } : invView);
         }
         const result = { story:{id:story.id,title:story.title}, chapters:chapters.map(c=>({id:c.id,title:c.title})), invitations,
           ...(input.includePeople === true ? {bookPeople:true,familyId:story.familyId,copyAvailable:copyReceiveEnabled === true,
-            ...await bookPeople(repo,story,invitations,await repo.all('family_members',story.familyId,
+            ...await bookPeople(repo,story,bookPeopleInvitations,await repo.all('family_members',story.familyId,
               {familyId:true,memberId:true,id:true,name:true,relation:true,avatarText:true,role:true,accountId:true,deletedAt:true}))} : {}) };
         // 网页协作只有在有故事引用时才可能对上；把花名册带出去，提交后再核验。
         // webBook 决定要不要额外列出「本地没有邀请、但网页上已经在协作」的人：
@@ -563,54 +626,92 @@ function createInvitationService(repo, options = {}) {
       if (input.chapterIds.some(id=>!chapters.some(c=>c.id===id))) fail();
       // Optional server-only preparation guard runs inside the write transaction.
       if (verifyCreate) await verifyCreate(tx,story);
-      const retained = [];
+      const retained = [], retainedInvitations = [];
       for (const id of directory.ids) {
         const old = await tx.get('story_invitations', id);
-        if (old && old.status !== 'revoked' && (old.status === 'approved' || old.expiresAtMs > time)) retained.push(id);
+        if (old && old.status !== 'revoked' && (old.status === 'approved' || old.expiresAtMs > time)) {
+          retained.push(id);
+          const linkedId = old.targetMemberId || (old.status === 'approved' ? memberIdFor(id) : '');
+          retainedInvitations.push(linkedId ? { ...old, memberId: linkedId } : old);
+        }
       }
       let targetId = input.targetMemberId;
       let target = targetId !== undefined ? await targetMember(tx,story.familyId,targetId) : undefined;
       if (target && (!owner || target.accountId === space.accountId)) fail();
-      const name = inviteeName(target ? target.name : input.inviteeName), relation = inviteeRelation(target ? target.relation : input.relation);
-      // The owner's existing share action may select an existing person by their
-      // unique directory name. Acceptance still checks the bound account ID.
+      const explicitName = typeof input.inviteeName === 'string' && input.inviteeName.trim().length > 0 && input.autoName !== true;
+      const lookupName = !target && explicitName ? inviteeName(input.inviteeName) : '';
       const family = await tx.get('families', story.familyId);
-      const claim = family?.memberNameClaims?.[claimKey(name)];
-      if (input.resendAccepted === true && owner && !target && claim?.name === name) {
-        targetId = claim.memberId;
-        target = await targetMember(tx,story.familyId,targetId);
-        if (target.accountId === space.accountId) fail();
+      if (!target && owner && explicitName) {
+        const { candidates, deletedHolder } = await findNameCandidates(tx, story, space, family, directory.ids, lookupName);
+        if (candidates.length > 1) {
+          throw Object.assign(new Error(`有不止一位亲友叫「${lookupName}」，请先明确选择要发给哪一位`), {
+            code: 'STORY_INVITEE_AMBIGUOUS',
+            candidates: candidates.map(item => ({
+              memberId: item.memberId,
+              name: item.name,
+              globalName: item.globalName,
+              relation: item.relation,
+              inBook: item.inBook,
+              bound: item.bound,
+            })),
+          });
+        }
+        if (candidates.length === 1) {
+          if (input.resendAccepted === true || (input.resolveUniqueByName === true && story.webBook !== true)) {
+            targetId = candidates[0].memberId;
+            target = candidates[0].member;
+          } else {
+            alreadyThere();
+          }
+        } else if (deletedHolder) {
+          alreadyThere();
+        }
       }
+      // Compute display name and relation AFTER target resolution so typed global names
+      // and direct picks always use this book's authoritative profile.
+      const targetProfile = target ? resolveBookProfile(story, target, retainedInvitations) : null;
+      const name = inviteeName(targetProfile ? targetProfile.name : input.inviteeName);
+      const relation = inviteeRelation(targetProfile ? targetProfile.relation : input.relation);
       // Resending a book to its already-bound recipient updates that grant and
-      // rotates the card. A name alone must never bind a different WeChat account.
-      if (input.resendAccepted === true && owner && claim?.name === name) {
-        const member = await targetMember(tx, story.familyId, claim.memberId);
+      // rotates the card strictly by targetMemberId. A name alone never overrides an explicit choice.
+      if (input.resendAccepted === true && owner && target) {
         for (const previousId of directory.ids) {
           const previous = await tx.get('story_invitations', previousId);
           if (!['approved','revoked'].includes(previous?.status) || !previous.recipientPrincipalId || previous.creatorPrincipalId !== ctx.principalId ||
-              (previous.targetMemberId || memberIdFor(previousId)) !== claim.memberId) continue;
+              (previous.targetMemberId || memberIdFor(previousId)) !== targetId) continue;
           const recipient = await tx.get('story_principals', previous.recipientPrincipalId);
           const gid = grantIdFor(story.familyId, story.id, previous.recipientPrincipalId);
           const grant = await tx.get('story_grants', gid);
-          if (!member.accountId || recipient?.status !== 'active' || recipient.accountId !== member.accountId ||
+          if (!target.accountId || recipient?.status !== 'active' || recipient.accountId !== target.accountId ||
               !['active','revoked'].includes(grant?.status) || grant.invitationId !== previousId) continue;
           await rate(tx,ctx.principalId,time);
           const token = crypto.randomBytes(24).toString('hex'), id = digest(token);
+          const updatedApplicants = Array.isArray(previous.applicants)
+            ? previous.applicants.map(a =>
+              a && a.principalId === previous.recipientPrincipalId && a.status === 'approved'
+                ? { ...a, displayName: name }
+                : a)
+            : [];
           await tx.set('story_invitations', previousId, {...previous,status:'revoked'});
-          await tx.set('story_invitations', id, withPrefs({...previous,status:'approved',targetMemberId:claim.memberId,
+          await tx.set('story_invitations', id, withPrefs({...previous,status:'approved',targetMemberId:targetId,
+            inviteeName:name,relation,autoSyncName:false,applicants:updatedApplicants,
             chapterIds:[...input.chapterIds],permissions,expiresAtMs:time+TTL}));
           await tx.set('story_grants', gid, {...grant,status:'active',version:grant.version+1,invitationId:id,
             scope:{type:'chapters',chapterIds:[...input.chapterIds]},permissions});
           await tx.set('story_invite_indexes',directoryId,{ids:[...retained.filter(oldId=>oldId!==previousId),id]});
-          return {invitationId:id,token,expiresAtMs:time+TTL};
+          return {invitationId:id,token,expiresAtMs:time+TTL,memberId:targetId,inviteeName:name,relation};
         }
       }
-      if (claim && claim.name === name && claim.memberId !== targetId && await tx.get('family_members', `${story.familyId}_${claim.memberId}`)) alreadyThere();
       const replaced = [];
       for (const id of retained) {
         const waiting = await tx.get('story_invitations', id);
-        if (waiting && ((waiting.status === 'pending' && waiting.inviteeName === name) ||
-            (target && waiting.targetMemberId === targetId && ['pending','approved'].includes(waiting.status)))) {
+        if (!waiting) continue;
+        const waitingMemberId = waiting.targetMemberId || (waiting.status === 'approved' ? memberIdFor(id) : '');
+        const collides = target
+          ? (waitingMemberId === targetId && ['pending','approved'].includes(waiting.status)) ||
+            (!waiting.targetMemberId && waiting.status === 'pending' && (waiting.inviteeName === name || (lookupName && waiting.inviteeName === lookupName)))
+          : (waiting.status === 'pending' && waiting.inviteeName === name);
+        if (collides) {
           // Only the owner may replace their own unaccepted card. Never replace
           // an accepted grant or infer an existing person's identity from a name.
           if (input.renewPending === true && owner && waiting.creatorPrincipalId === ctx.principalId &&
@@ -624,14 +725,16 @@ function createInvitationService(repo, options = {}) {
       await rate(tx,ctx.principalId,time);
       for (const item of replaced) await tx.set('story_invitations',item.id,{...item.invitation,status:'revoked'});
       const token = crypto.randomBytes(24).toString('hex'), id = digest(token);
+      const autoSyncName = !target && !explicitName;
       const inv = withPrefs({familyId:story.familyId,storyId:story.id,ownerPrincipalId:space.principalId,creatorPrincipalId:ctx.principalId,
         chapterIds:[...input.chapterIds],permissions,inviteeName:name,relation,status:'pending',expiresAtMs:time+TTL,applicants:[],
+        autoSyncName,
         ...(requireApproval ? {requireApproval:true} : {}),
         ...(target ? {targetMemberId:targetId} : {}), ...(parentGrantVersion ? {parentGrantVersion} : {}),
         ...NEW_INVITE_PREFS});
       await tx.set('story_invitations',id,withPrefs(inv));
       await tx.set('story_invite_indexes',directoryId,{ids:[...activeIds,id]});
-      return {invitationId:id,token,expiresAtMs:inv.expiresAtMs,requireApproval};
+      return {invitationId:id,token,expiresAtMs:inv.expiresAtMs,requireApproval,inviteeName:name,relation,...(target?{memberId:targetId}:{})};
     }
     const relationshipCall = action === 'inviteSetPrefs' || action === 'inviteLeave';
     // 阅读页没有邀请票据：只带 (familyId, storyId)，在事务内反查自己的关系。
@@ -741,7 +844,27 @@ function createInvitationService(repo, options = {}) {
     // Existing-person binding is only completed by the accepting account.
     const web=story.webBook===true;
     if (inv.targetMemberId && (action==='inviteApply' || (!web && action==='inviteDecide'))) fail();
-    if (action === 'inviteGet') return ownStatus(inv,ctx.principalId);
+    const resolveCurrentInviteDisplay = async () => {
+      const linkedMemberId = inv.targetMemberId || (inv.status === 'approved' ? memberIdFor(id) : '');
+      const hasStoryOverride = Boolean(linkedMemberId && typeof story?.peopleProfiles?.[linkedMemberId]?.name === 'string' && story.peopleProfiles[linkedMemberId].name.trim());
+      const hasInviteOverride = Boolean(typeof inv?.bookProfile?.name === 'string' && inv.bookProfile.name.trim());
+      if (!linkedMemberId || (!hasStoryOverride && !hasInviteOverride)) {
+        return { hasBookOverride: false, viewInv: inv, name: inv.inviteeName || DEFAULT_INVITEE, relation: inv.relation || DEFAULT_RELATION };
+      }
+      const linkedMember = await tx.get('family_members', `${inv.familyId}_${linkedMemberId}`);
+      const profile = resolveBookProfile(
+        story,
+        linkedMember || { id: linkedMemberId, name: inv.inviteeName || DEFAULT_INVITEE, relation: inv.relation || DEFAULT_RELATION },
+        [inv],
+      );
+      const name = profile.name || inv.inviteeName || DEFAULT_INVITEE;
+      const relation = profile.relation || inv.relation || DEFAULT_RELATION;
+      return { hasBookOverride: true, viewInv: { ...inv, inviteeName: name, relation }, name, relation };
+    };
+    if (action === 'inviteGet') {
+      const current = await resolveCurrentInviteDisplay();
+      return ownStatus(current.viewInv, ctx.principalId);
+    }
     if (action === 'inviteAccept' || (web && action==='inviteDecide')) {
       const confirming=action==='inviteDecide';
       // 公开邀请（requireApproval）绝不允许被邀请方直接加入变 approved；
@@ -760,7 +883,13 @@ function createInvitationService(repo, options = {}) {
       const previous = inv.applicants.find(a => a.principalId === principalId);
       if (previous?.status === 'rejected') fail();
       if (inv.status === 'approved' && inv.recipientPrincipalId !== ctx.principalId) fail();
-      if (inv.status === 'approved') return { ...ownStatus(inv, ctx.principalId), displayName: previous?.displayName || inv.inviteeName || DEFAULT_INVITEE };
+      if (inv.status === 'approved') {
+        const current = await resolveCurrentInviteDisplay();
+        const displayName = current.hasBookOverride
+          ? current.name
+          : (inv.requireApproval === true ? (previous?.displayName || inv.inviteeName || DEFAULT_INVITEE) : (inv.inviteeName || previous?.displayName || DEFAULT_INVITEE));
+        return { ...ownStatus(current.viewInv, ctx.principalId), displayName };
+      }
       const recipient = await tx.get('story_principals', principalId);
       const allowedByPilot = !peoplePilot || (hasScopedWebBook
         ? (!web || webBookPublicRollout || webBookFamilyIds.includes(recipient?.familyId))
@@ -780,15 +909,19 @@ function createInvitationService(repo, options = {}) {
       await tx.set('story_grants', gid, { familyId:inv.familyId, storyId:inv.storyId, principalId,
         ownerPrincipalId:inv.ownerPrincipalId, status:'active', version:grantVersion,
         scope:{ type:'chapters', chapterIds:inv.chapterIds }, permissions:inv.permissions, invitationId:id });
-      const memberId = inv.targetMemberId || memberIdFor(id), relation = target?.relation || inv.relation || DEFAULT_RELATION;
+      const targetProfile = target ? resolveBookProfile(story, target, [inv]) : null;
+      const memberId = inv.targetMemberId || memberIdFor(id), relation = targetProfile?.relation || inv.relation || DEFAULT_RELATION;
       const existingMember = await tx.get('family_members', `${inv.familyId}_${memberId}`);
       const ownerFamily = await tx.get('families', inv.familyId);
       const claims = { ...(ownerFamily?.memberNameClaims || {}) };
-      const baseName = target?.name || inv.inviteeName || DEFAULT_INVITEE;
+      const baseName = targetProfile?.name || inv.inviteeName || DEFAULT_INVITEE;
       let displayName = baseName;
       let renamedFromDefault = false;
-      // 邀请未手填称呼（默认「亲友」）时，自动采用对方账号已设的真实称呼并避免撞名。
-      if (baseName === DEFAULT_INVITEE && accountName) {
+      // 仅对「新增人物且发送时留空（autoSyncName !== false）」自动采用对方真实称呼；
+      // 明确填写了「亲友」或已有档案/本书专称时，绝不改写全局姓名、关系、头像或占用表。
+      const canAutoName = !target && !existingMember && !story.peopleProfiles?.[memberId]?.name &&
+        baseName === DEFAULT_INVITEE && Boolean(accountName) && inv.autoSyncName !== false;
+      if (canAutoName) {
         const nextKey = claimKey(accountName), held = claims[nextKey];
         const holder = held && held.memberId !== memberId ? await tx.get('family_members', `${inv.familyId}_${held.memberId}`) : undefined;
         if (!holder) { displayName = accountName; renamedFromDefault = true; }
@@ -798,24 +931,11 @@ function createInvitationService(repo, options = {}) {
       inv.status = 'approved'; inv.recipientPrincipalId = principalId; inv.acceptedAtMs = time;
       await tx.set('story_invitations', id, inv);
       if (target) {
-        const updatedTarget = { ...target, accountId: recipient.accountId, ...(renamedFromDefault ? { name: displayName, avatarText: Array.from(displayName)[0] || '忆' } : {}) };
-        await tx.set('family_members', `${inv.familyId}_${memberId}`, updatedTarget);
-        if (renamedFromDefault) {
-          const oldKey = claimKey(target.name);
-          if (claims[oldKey]?.memberId === memberId) delete claims[oldKey];
-          claims[claimKey(displayName)] = { name: displayName, memberId };
-          await tx.set('families', inv.familyId, { ...ownerFamily, memberNameClaims: claims });
+        if (!target.accountId) {
+          await tx.set('family_members', `${inv.familyId}_${memberId}`, { ...target, accountId: recipient.accountId });
         }
-      } else if (existingMember && (!existingMember.accountId || renamedFromDefault)) {
-        const updatedMember = { ...existingMember, accountId: existingMember.accountId || recipient.accountId,
-          ...(renamedFromDefault ? { name: displayName, avatarText: Array.from(displayName)[0] || '忆' } : {}) };
-        await tx.set('family_members', `${inv.familyId}_${memberId}`, updatedMember);
-        if (renamedFromDefault) {
-          const oldKey = claimKey(existingMember.name);
-          if (claims[oldKey]?.memberId === memberId) delete claims[oldKey];
-          claims[claimKey(displayName)] = { name: displayName, memberId };
-          await tx.set('families', inv.familyId, { ...ownerFamily, memberNameClaims: claims });
-        }
+      } else if (existingMember && !existingMember.accountId) {
+        await tx.set('family_members', `${inv.familyId}_${memberId}`, { ...existingMember, accountId: recipient.accountId });
       }
       if (!existingMember) {
         const key = claimKey(displayName), held = claims[key];
